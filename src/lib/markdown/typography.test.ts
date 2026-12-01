@@ -210,3 +210,24 @@ describe("the keys of a Markdown letter", () => {
     focused.mockRestore();
   });
 });
+
+describe("undo and redo of a Markdown letter by the key's place (#207)", () => {
+  /** Ctrl and the key at `code`, as the Russian layout gives it: «я» on KeyZ, «н» on KeyY. */
+  const pressAt = (view: EditorView, k: string, code: string, shift = false) => {
+    const e = new KeyboardEvent("keydown", { key: k, code, ctrlKey: true, shiftKey: shift, bubbles: true, cancelable: true });
+    view.contentDOM.dispatchEvent(e);
+    return e;
+  };
+
+  it("takes back the typing and gives it again with the Russian layout", () => {
+    const { view } = editorOf("", () => []);
+    view.dispatch({ changes: { from: 0, insert: "привет" }, userEvent: "input.type" });
+    expect(pressAt(view, "я", "KeyZ").defaultPrevented).toBe(true);
+    expect(view.state.doc.toString()).toBe("");
+    pressAt(view, "Я", "KeyZ", true);
+    expect(view.state.doc.toString()).toBe("привет");
+    pressAt(view, "я", "KeyZ");
+    pressAt(view, "н", "KeyY");
+    expect(view.state.doc.toString()).toBe("привет");
+  });
+});

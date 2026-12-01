@@ -83,13 +83,39 @@ export function engineKey(e: KeyboardEvent, release: boolean): boolean {
 }
 
 /**
+ * The undo or redo a press asks for, by the key's place: with the Russian layout Ctrl+Z gives
+ * «я», still on KeyZ (#207). Null for any other press.
+ */
+export function editKey(e: KeyboardEvent): "undo" | "redo" | null {
+  if (!(e.ctrlKey || e.metaKey) || e.altKey) return null;
+  if (e.code === "KeyZ") return e.shiftKey ? "redo" : "undo";
+  return e.code === "KeyY" && !e.shiftKey ? "redo" : null;
+}
+
+/** Fields whose undo is the engine's. The Markdown editor keeps a history of its own (markdownEditor.ts). */
+const ENGINE_UNDO = "input:not([type=checkbox], [type=radio], [type=button], [type=color]), textarea, [contenteditable]";
+
+/** Runs the engine's undo or redo of a field; false when the press is not one or not in such a field. */
+function runEditKey(e: KeyboardEvent, doc: Document): boolean {
+  const want = editKey(e);
+  const field = e.target as Element | null;
+  if (!want || !field?.matches?.(ENGINE_UNDO) || field.closest(".cm-editor")) return false;
+  e.preventDefault();
+  doc.execCommand(want);
+  return true;
+}
+
+/**
  * Keeps the keys of the document and of the app apart in `doc`, for the whole window: `Ctrl+A`
  * stops at the text the user may select, and a built app has no page to reload. The app's own
  * commands (`Ctrl+A` chooses every letter, `Ctrl+P` prints the open one) run as they did: this
- * listener only takes the engine's default, it does not stop the event. Returns the way to undo it.
+ * listener only takes the engine's default, it does not stop the event. With `ownUndo` the
+ * window runs undo and redo of its fields itself: WebKitGTK binds no key to them (#207).
+ * Returns the way to undo it.
  */
-export function keepEngineHandsOff(doc: Document = document, release = true): () => void {
+export function keepEngineHandsOff(doc: Document = document, release = true, ownUndo = false): () => void {
   const onKey = (e: KeyboardEvent) => {
+    if (ownUndo && runEditKey(e, doc)) return;
     const selectAll = (e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "a";
     if (selectAll ? !selectAllWanted(e.target) : engineKey(e, release)) e.preventDefault();
   };
