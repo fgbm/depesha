@@ -4,7 +4,7 @@
 // it: that is where cut, copy, paste and the spelling corrections live.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { rulesFor, useStyles } from "./cssTesting";
-import { EDITORS, engineKey, engineMenuWanted, keepEngineHandsOff, keepEngineMenuOut, SELECTABLE, selectAllWanted, selectZone, textZone } from "./engine";
+import { EDITORS, editKey, engineKey, engineMenuWanted, keepEngineHandsOff, keepEngineMenuOut, SELECTABLE, selectAllWanted, selectZone, textZone } from "./engine";
 
 /** The elements of the window the engine's own things are asked about. */
 function element(html: string): HTMLElement {
@@ -104,6 +104,53 @@ describe("the keys of the document", () => {
     const release = keepEngineHandsOff(document, true);
     expect(pressOn(document.body, "F5").defaultPrevented).toBe(true);
     expect(pressOn(document.body, "p", true).defaultPrevented).toBe(false);
+    release();
+  });
+});
+
+describe("undo and redo in a field (#207)", () => {
+  /** A press by the key's place: with the Russian layout Ctrl+Z gives «я» on KeyZ. */
+  const press = (el: EventTarget, key: string, code: string, shift = false) => {
+    const e = new KeyboardEvent("keydown", { key, code, bubbles: true, cancelable: true, ctrlKey: true, shiftKey: shift });
+    el.dispatchEvent(e);
+    return e;
+  };
+  let exec: ReturnType<typeof vi.fn>;
+  beforeEach(() => {
+    exec = vi.fn(() => true);
+    document.execCommand = exec as unknown as typeof document.execCommand;
+  });
+
+  it("are asked for by the key's place, whatever the layout", () => {
+    const at = (key: string, code: string, shift = false) => editKey(new KeyboardEvent("keydown", { key, code, ctrlKey: true, shiftKey: shift }));
+    expect([at("z", "KeyZ"), at("я", "KeyZ"), at("Z", "KeyZ", true), at("y", "KeyY"), at("н", "KeyY")]).toEqual(["undo", "undo", "redo", "redo", "redo"]);
+    expect(at("a", "KeyA")).toBeNull();
+    expect(editKey(new KeyboardEvent("keydown", { key: "z", code: "KeyZ" }))).toBeNull();
+    expect(editKey(new KeyboardEvent("keydown", { key: "z", code: "KeyZ", ctrlKey: true, altKey: true }))).toBeNull();
+  });
+
+  it("are run by the window where the engine binds no key to them, in every kind of field", () => {
+    const release = keepEngineHandsOff(document, true, true);
+    for (const html of ["<input>", "<textarea></textarea>", "<div contenteditable='true'></div>"]) {
+      const field = element(html);
+      expect(press(field, "я", "KeyZ").defaultPrevented, html).toBe(true);
+      expect(exec).toHaveBeenLastCalledWith("undo");
+      press(field, "Z", "KeyZ", true);
+      expect(exec).toHaveBeenLastCalledWith("redo");
+    }
+    release();
+  });
+
+  it("are left to the engine that binds them, to the Markdown editor's history, and to the app outside a field", () => {
+    const own = keepEngineHandsOff(document, true, false);
+    expect(press(element("<input>"), "z", "KeyZ").defaultPrevented).toBe(false);
+    own();
+    const release = keepEngineHandsOff(document, true, true);
+    const markdown = element("<div class='cm-editor'><div class='cm-content' contenteditable='true'></div></div>");
+    expect(press(markdown.firstElementChild!, "z", "KeyZ").defaultPrevented).toBe(false);
+    expect(press(element("<input type='checkbox'>"), "z", "KeyZ").defaultPrevented).toBe(false);
+    expect(press(element("<div class='row'></div>"), "z", "KeyZ").defaultPrevented).toBe(false);
+    expect(exec).not.toHaveBeenCalled();
     release();
   });
 });

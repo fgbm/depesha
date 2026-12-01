@@ -4,12 +4,13 @@
 
 import { Compartment, EditorSelection, EditorState, Prec, StateEffect, StateField, type Extension } from "@codemirror/state";
 import { Decoration, EditorView, WidgetType, keymap, placeholder, type DecorationSet } from "@codemirror/view";
-import { defaultKeymap, history, historyKeymap } from "@codemirror/commands";
+import { defaultKeymap, history, historyKeymap, redo, undo } from "@codemirror/commands";
 import { HighlightStyle, syntaxHighlighting, syntaxTree } from "@codemirror/language";
 import { markdownKeymap } from "@codemirror/lang-markdown";
 import { tags } from "@lezer/highlight";
 import type { Replacement } from "@depesha/plugin-api";
 import { composeAction } from "../composeKeys";
+import { editKey } from "../engine";
 import { t } from "../i18n.svelte";
 import { markdownSupport } from "./dialect";
 import { editSpec, formatsAt, inTableAt } from "./field";
@@ -534,6 +535,20 @@ function typing(o: EditorOptions): Extension {
   });
 }
 
+/**
+ * Undo and redo by the key's place. The keymap knows them by letter, and with the Russian layout
+ * Ctrl+Z is «я», which WebKitGTK gives no Latin key code to fall back on (#207).
+ */
+const historyByPlace: Extension = EditorView.domEventHandlers({
+  keydown: (e, view) => {
+    const want = editKey(e);
+    if (!want) return false;
+    e.preventDefault();
+    (want === "undo" ? undo : redo)(view);
+    return true;
+  },
+});
+
 /** The editor as the text field the window and the formatting row know. */
 function fieldOf(view: EditorView): MarkdownField {
   return {
@@ -603,7 +618,7 @@ export function createEditor(o: EditorOptions): MarkdownEditorHandle {
       extensions: [
         mode.init(() => ({ focused: false, markup: o.markup })),
         livePreview,
-        Prec.highest([typing(o), windowEvents(o)]),
+        Prec.highest([typing(o), windowEvents(o), historyByPlace]),
         history(),
         markdownSupport(),
         Prec.high(keymap.of([...markdownKeymap, { key: "ArrowDown", run: intoTable(true) }, { key: "ArrowUp", run: intoTable(false) }, { key: "Enter", run: typedTable }])),
