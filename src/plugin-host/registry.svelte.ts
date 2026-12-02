@@ -4,7 +4,7 @@
 
 import type { Component } from "svelte";
 import type { FileViewer } from "../lib/viewer";
-import type { Banner, Command, KeyBinding, ComposeContext, ComposeDraft, ListFilter, MessageAction, MessageRow, OpenedMessage, PluginContext, Rendered, Replacement, RowAction, RowTag, View } from "../plugin-api";
+import type { Banner, Command, KeyBinding, ComposeContext, ComposeDraft, ListFilter, MessageAction, MessageRow, OpenedMessage, PluginContext, Rendered, Replacement, RowAction, RowTag, SearchContext, SearchSuggestion, View } from "../plugin-api";
 
 export interface Owned<T> {
   owner: string;
@@ -39,6 +39,7 @@ interface Lists {
   rowTags: Owned<(row: MessageRow) => RowTag | null>[];
   views: Owned<View>[];
   listFilters: Owned<ListFilter>[];
+  searchSuggests: Owned<(c: SearchContext) => SearchSuggestion[]>[];
   composeControls: Owned<ComposeControl>[];
   sendChecks: Owned<(draft: ComposeDraft, accountEmail: string) => string[]>[];
   composeReplacements: Owned<Replacement[]>[];
@@ -60,6 +61,7 @@ const empty = (): Lists => ({
   rowTags: [],
   views: [],
   listFilters: [],
+  searchSuggests: [],
   composeControls: [],
   sendChecks: [],
   composeReplacements: [],
@@ -104,6 +106,19 @@ class Registry {
       try {
         const v = e.item(arg);
         if (v) out.push(v);
+      } catch (err) {
+        console.error(`plugin ${e.owner}:`, err);
+      }
+    }
+    return out;
+  }
+
+  /** The rows plugins add to the search box; a provider that throws only loses its own. */
+  suggestions(c: SearchContext): SearchSuggestion[] {
+    const out: SearchSuggestion[] = [];
+    for (const e of this.lists.searchSuggests) {
+      try {
+        out.push(...e.item(c));
       } catch (err) {
         console.error(`plugin ${e.owner}:`, err);
       }

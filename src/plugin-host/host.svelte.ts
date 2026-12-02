@@ -136,6 +136,7 @@ function context(plugin: Plugin, disposers: (() => void)[]): PluginContext {
       rowTag: (p) => registry.add("rowTags", id, p),
       view: (v) => registry.add("views", id, v),
       listFilter: (f) => registry.add("listFilters", id, f),
+      searchSuggest: (p) => registry.add("searchSuggests", id, p),
       composeControl: (c) => registry.add("composeControls", id, c),
       composeReplacements: (t) => registry.add("composeReplacements", id, t),
       sendCheck: (c) => registry.add("sendChecks", id, c),

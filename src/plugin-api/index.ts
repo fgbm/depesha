@@ -195,6 +195,36 @@ export interface Replacement {
   to: string;
 }
 
+/** What the search box holds when a plugin is asked for its suggestions. */
+export interface SearchContext {
+  /** The text in the box, as typed. */
+  text: string;
+  lang: Lang;
+  /** Searches the user ran last, newest first. */
+  recent: string[];
+}
+
+/** A row a plugin adds to the search box's suggestions, under its group heading. */
+export interface SearchSuggestion {
+  id: string;
+  title: string;
+  /** The quiet text on the right, e.g. what the query searches. */
+  detail?: string;
+  /** The text that replaces what stands in the box; `run` alone leaves the box as it is. */
+  insert?: string;
+  /**
+   * `token` (default `text`): `insert` replaces the word being typed, not the whole box —
+   * an operator chosen while a query is half-written lands where the word was.
+   */
+  mode?: "token" | "text";
+  /** The whole query run on choice. */
+  run?: string;
+  /** The heading the row stands under; rows of one group stay together. */
+  group?: string;
+  order?: number;
+  icon?: Component;
+}
+
 /** The compose window as plugins see it. */
 export interface ComposeContext {
   /**
@@ -322,6 +352,8 @@ export interface PluginContext {
     view(v: View): void;
     /** Which messages lists show; lists without mail from outside (Sent, Drafts) do not offer it. */
     listFilter(f: ListFilter): void;
+    /** Rows under the search box's own suggestions, grouped by `group`. */
+    searchSuggest(provider: (c: SearchContext) => SearchSuggestion[]): void;
     /** Controls in the compose window; the core adds the `compose` prop to `props`. */
     composeControl(c: {
       component: Component<{ compose: ComposeContext; ctx: PluginContext }>;
