@@ -14,6 +14,7 @@ import { app } from "../lib/store.svelte";
 import { recentSearches } from "../lib/recentSearches.svelte";
 import { i18n } from "../lib/i18n.svelte";
 import { resetFakes, settings } from "../lib/testing";
+import { registry } from "../plugin-host/registry.svelte";
 
 let view: ReturnType<typeof mount> | null = null;
 
@@ -26,6 +27,7 @@ afterEach(() => {
   if (view) unmount(view);
   view = null;
   document.body.innerHTML = "";
+  registry.removeOwner("test-hints");
 });
 
 describe("the highlighted suggestion", () => {
@@ -111,5 +113,51 @@ describe("the folders the box suggests (А11)", () => {
     const row = document.querySelector<HTMLElement>(".sg")!;
     expect(row.querySelector("code")?.textContent).toBe("в:Входящие");
     expect(row.title).toBe("INBOX");
+  });
+});
+
+describe("the operators a plugin offers inline", () => {
+  const hints = () => [
+    { id: "op:from", title: "от:", insert: "от:", mode: "token" as const, group: "Все операторы" },
+    { id: "op:to", title: "кому:", insert: "кому:", mode: "token" as const, group: "Все операторы" },
+    { id: "op:subject", title: "тема:", insert: "тема:", mode: "token" as const, group: "Все операторы" },
+  ];
+
+  function mountBox() {
+    registry.add("searchSuggests", "test-hints", () => hints());
+    const props = $state<{ input: HTMLInputElement | null }>({ input: null });
+    view = mount(SearchBox, { target: document.body, props });
+    flushSync();
+    return props.input!;
+  }
+
+  function type(input: HTMLInputElement, v: string) {
+    input.value = v;
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    flushSync();
+  }
+
+  it("keeps every operator on screen while a query is typed", () => {
+    const input = mountBox();
+    type(input, "от");
+    const rows = [...document.querySelectorAll(".sg")].map((r) => r.textContent ?? "");
+    expect(rows.some((r) => r.includes("кому:"))).toBe(true);
+    expect(rows.some((r) => r.includes("тема:"))).toBe(true);
+  });
+
+  it("says an operator once when the core already offers it", () => {
+    const input = mountBox();
+    type(input, "тема");
+    const count = [...document.querySelectorAll(".sg")].filter((r) => r.textContent?.includes("тема:")).length;
+    expect(count).toBe(1);
+  });
+
+  it("replaces the half-typed word with the chosen operator", () => {
+    const input = mountBox();
+    type(input, "тема");
+    const to = [...document.querySelectorAll<HTMLElement>(".sg")].find((r) => r.textContent?.includes("кому:"))!;
+    to.click();
+    flushSync();
+    expect(input.value).toBe("кому:");
   });
 });

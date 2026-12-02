@@ -15,8 +15,11 @@
   import { i18n, t } from "../lib/i18n.svelte";
   import { readyQueries, threshold } from "../lib/largeMail";
   import { recentSearches } from "../lib/recentSearches.svelte";
-  import { NEW_OPERATORS, OPERATORS, applyCompletion, awaitsValue, completions, type Completion } from "../lib/searchSuggest";
+  import { NEW_OPERATORS, OPERATORS, applyCompletion, awaitsValue, completions, lastToken, type Completion } from "../lib/searchSuggest";
   import { labels as labelStore } from "../lib/labels.svelte";
+  import { registry } from "../plugin-host/registry.svelte";
+  import type { SearchSuggestion } from "@depesha/plugin-api";
+  import Search from "@lucide/svelte/icons/search";
 
   let { input = $bindable() }: { input: HTMLInputElement | null } = $props();
   /** The box's own ids: the input names its listbox and the highlighted option by them. */
@@ -33,7 +36,8 @@
   });
   let timer: ReturnType<typeof setTimeout> | null = null;
 
-  type Item = { kind: "query"; title: string; text: string; icon: "large" | "files" | "recent" } | { kind: "completion"; c: Completion };
+  type SuggestionItem = { kind: "suggestion"; s: SearchSuggestion };
+  type Item = { kind: "query"; title: string; text: string; icon: "large" | "files" | "recent" } | { kind: "completion"; c: Completion } | SuggestionItem;
 
   const mb = $derived(threshold(app.settingsCtl.settings.large_mb));
   const ready = $derived(readyQueries(mb).map((q) => ({ kind: "query" as const, title: q.title, text: q.text, icon: q.id === "files" ? ("files" as const) : ("large" as const) })));
@@ -50,8 +54,27 @@
       : [],
   );
   const empty = $derived(!text.trim());
-  const items = $derived<Item[]>(empty ? [...ready, ...recent] : typed);
-  const shown = $derived(open && (empty || typed.length > 0));
+  // Core completions the box already offers: a plugin row for the same token would say it twice.
+  const coreTokens = $derived(new Set(typed.flatMap((i) => (i.kind === "completion" ? [i.c.token] : []))));
+  // A plugin's rows stand after the core's own: the box searches with or without them.
+  const extra = $derived(
+    registry
+      .suggestions({ text, lang: i18n.lang, recent: recentSearches.list })
+      .filter((s) => !(s.mode === "token" && s.insert && coreTokens.has(s.insert)))
+      .slice()
+      .sort((a, b) => (a.order ?? 50) - (b.order ?? 50)),
+  );
+  const pluginItems = $derived<SuggestionItem[]>(extra.map((s) => ({ kind: "suggestion" as const, s })));
+  const items = $derived<Item[]>(empty ? [...ready, ...recent, ...pluginItems] : [...typed, ...pluginItems]);
+  const shown = $derived(open && (empty || items.length > 0));
+
+  /** A heading stands only over the first row of its group. */
+  function heads(i: number): boolean {
+    const it = items[i];
+    if (it.kind !== "suggestion" || !it.s.group) return false;
+    const before = items[i - 1];
+    return !before || before.kind !== "suggestion" || before.s.group !== it.s.group;
+  }
 
   // The box shows the search the list shows, however it was started ("Mail from", Ctrl+K).
   $effect(() => {
@@ -89,8 +112,24 @@
     input?.focus();
   }
 
+  function choose(s: SearchSuggestion) {
+    if (s.run) return run(s.run);
+    if (s.insert === undefined) return;
+    if (s.mode === "token") {
+      const { start, token } = lastToken(text);
+      // A finished condition keeps its colon and the operator joins it; a half-typed word is replaced.
+      text = token.includes(":") ? `${text.trimEnd()} ${s.insert}` : text.slice(0, start) + s.insert;
+    } else {
+      text = s.insert;
+    }
+    open = true;
+    onInput();
+    input?.focus();
+  }
+
   function pick(item: Item, search: boolean) {
     if (item.kind === "query") return run(item.text);
+    if (item.kind === "suggestion") return choose(item.s);
     if (search) {
       run(applyCompletion(text, item.c));
       return;
@@ -143,6 +182,16 @@
   </button>
 {/snippet}
 
+{#snippet suggestion(item: SuggestionItem, i: number)}
+  {@const Icon = item.s.icon ?? Search}
+  {#if heads(i)}<div class="head">{item.s.group}</div>{/if}
+  <button class="sg" class:active={i === active} id={optionId(i)} role="option" aria-selected={i === active} tabindex="-1" onpointermove={() => (active = i)} onclick={() => pick(item, true)}>
+    <Icon size={14} />
+    <span class="title">{item.s.title}</span>
+    {#if item.s.detail}<span class="detail">{item.s.detail}</span>{/if}
+  </button>
+{/snippet}
+
 <div class="search">
   <input
     class="input"
@@ -172,6 +221,8 @@
           <div class="head">{t("suggest.recent")}</div>
           {#each recent as item, i (item.text)}{@render query(item, ready.length + i)}{/each}
         {/if}
+        {#if pluginItems.length}<hr />{/if}
+        {#each pluginItems as item, i (item.s.id)}{@render suggestion(item, ready.length + recent.length + i)}{/each}
         <hr />
         <div class="ops">
           <span class="muted">{t("suggest.operators")}</span>
@@ -193,6 +244,7 @@
             </button>
           {/if}
         {/each}
+        {#each pluginItems as item, i (item.s.id)}{@render suggestion(item, typed.length + i)}{/each}
         <hr />
         <div class="keys muted">{t("suggest.keys")}</div>
       {/if}

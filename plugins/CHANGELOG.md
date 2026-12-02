@@ -2,6 +2,11 @@
 
 Changes of `@depesha/plugin-api`, the contract plugins live by. The exact surface is `docs/plugin-api.snapshot.d.ts`; CI fails when the API differs from it. After a deliberate change run `npm run plugin-api:update` and add a line here.
 
+## Unreleased
+
+- `ctx.ui.searchSuggest` and the types `SearchContext` and `SearchSuggestion`: a plugin adds rows under the search box's own suggestions, grouped by a heading, and chooses what a row does — `insert` puts text into the box, `run` searches, both together search at once. `mode: "token"` replaces the word being typed instead of the whole box, so an operator chosen mid-query lands where the word was. A plugin that gives none is unaffected; the box keeps its ready queries, recents and operator completion.
+- The built-in plugin `search-help` gives every search operator under the box while a query is typed, with its explanation; choosing one puts the operator into the query. `Mod+/` opens the same sheet with examples and rules.
+
 ## 0.8.20
 
 No plugin API changes.

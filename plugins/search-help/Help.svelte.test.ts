@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// The panel opens from the plugin's state and filters the operators by what is typed.
+// The panel opens from the plugin's state and always lists every operator and example.
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { flushSync, mount, unmount } from "svelte";
 import type { PluginContext } from "@depesha/plugin-api";
@@ -33,16 +33,12 @@ describe("the search help panel", () => {
     expect(document.body.textContent).toContain("в:Работа/*");
   });
 
-  it("narrows the list to what is typed", () => {
+  it("keeps every operator on screen, nothing is filtered away", () => {
     view = mount(Help, { target: document.body, props: { ctx } });
     flushSync();
-    const input = document.querySelector(".q") as HTMLInputElement;
-    input.value = "влож";
-    input.dispatchEvent(new Event("input", { bubbles: true }));
-    flushSync();
-    const rows = [...document.querySelectorAll(".row")].map((r) => r.textContent ?? "");
-    expect(rows.some((r) => r.includes("есть:вложение"))).toBe(true);
-    expect(rows.some((r) => r.includes("больше:"))).toBe(false);
+    for (const word of ["от:", "кому:", "тема:", "ящик:", "метка:", "старше:"]) {
+      expect(document.body.textContent).toContain(word);
+    }
   });
 
   it("draws nothing when closed", () => {

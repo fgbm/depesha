@@ -1,6 +1,6 @@
 <script lang="ts">
   import type { PluginContext, Text } from "@depesha/plugin-api";
-  import { exampleText, filterExamples, filterOperators, operatorText } from "./help";
+  import { exampleText, EXAMPLES, OPERATORS, operatorText } from "./help";
   import { searchHelp } from "./state.svelte";
   import { S } from "./strings";
 
@@ -13,24 +13,11 @@
     { ru: "Даты — ГГГГ-ММ-ДД, размеры — 25М или 1Г.", en: "Dates are YYYY-MM-DD, sizes 25M or 1G." },
   ];
 
-  let query = $state("");
-  let input = $state<HTMLInputElement | null>(null);
-  // Another query starts at the first row.
-  let active = $derived.by(() => {
-    void query;
-    return 0;
-  });
-
-  const ops = $derived(searchHelp.open ? filterOperators(query, ctx.lang()) : []);
-  const examples = $derived(searchHelp.open ? filterExamples(query, ctx.lang()) : []);
-  const rows = $derived([...ops.map((op) => operatorText(op, ctx.lang())), ...examples.map((ex) => exampleText(ex, ctx.lang()))]);
-
-  $effect(() => {
-    if (searchHelp.open) {
-      query = "";
-      queueMicrotask(() => input?.focus());
-    }
-  });
+  let active = $state(0);
+  const rows = $derived([
+    ...OPERATORS.map((op) => operatorText(op, ctx.lang())),
+    ...EXAMPLES.map((ex) => exampleText(ex, ctx.lang())),
+  ]);
 
   /** Copies the row into the clipboard: the search box itself is core's and takes a paste. */
   async function copy(text: string) {
@@ -51,6 +38,7 @@
   }
 
   function onKey(e: KeyboardEvent) {
+    if (!searchHelp.open) return;
     if (e.key === "Escape") {
       e.preventDefault();
       searchHelp.open = false;
@@ -68,40 +56,33 @@
   }
 </script>
 
+<svelte:window onkeydown={onKey} />
+
 {#if searchHelp.open}
   <div class="backdrop" role="presentation" onpointerdown={(e) => e.target === e.currentTarget && (searchHelp.open = false)}>
     <div class="panel" role="dialog" aria-modal="true" aria-label={ctx.t(S.title)}>
       <header>
         <h2>{ctx.t(S.title)}</h2>
         <p class="lead muted">{ctx.t(S.lead)}</p>
-        <input class="q" bind:this={input} bind:value={query} onkeydown={onKey} placeholder={ctx.t(S.filter)} />
       </header>
 
       <div class="body">
-        {#if ops.length}
-          <div class="group muted">{ctx.t(S.operators)}</div>
-          {#each ops as op, i (op.id)}
-            <button class="row" class:active={i === active} onpointermove={() => (active = i)} onclick={() => copy(operatorText(op, ctx.lang()))}>
-              <code>{operatorText(op, ctx.lang())}</code>
-              <span class="about">{ctx.t(op.about)}</span>
-            </button>
-          {/each}
-        {/if}
+        <div class="group muted">{ctx.t(S.operators)}</div>
+        {#each OPERATORS as op, i (op.id)}
+          <button class="row" class:active={i === active} onpointermove={() => (active = i)} onclick={() => copy(operatorText(op, ctx.lang()))}>
+            <code>{operatorText(op, ctx.lang())}</code>
+            <span class="about">{ctx.t(op.about)}</span>
+          </button>
+        {/each}
 
-        {#if examples.length}
-          <div class="group muted">{ctx.t(S.examples)}</div>
-          {#each examples as ex, j (ex.id)}
-            {@const i = ops.length + j}
-            <button class="row" class:active={i === active} onpointermove={() => (active = i)} onclick={() => copy(exampleText(ex, ctx.lang()))}>
-              <code>{exampleText(ex, ctx.lang())}</code>
-              <span class="about"><b>{ctx.t(ex.title)}.</b> {ctx.t(ex.about)}</span>
-            </button>
-          {/each}
-        {/if}
-
-        {#if !ops.length && !examples.length}
-          <div class="empty muted">{ctx.t(S.empty)}</div>
-        {/if}
+        <div class="group muted">{ctx.t(S.examples)}</div>
+        {#each EXAMPLES as ex, j (ex.id)}
+          {@const i = OPERATORS.length + j}
+          <button class="row" class:active={i === active} onpointermove={() => (active = i)} onclick={() => copy(exampleText(ex, ctx.lang()))}>
+            <code>{exampleText(ex, ctx.lang())}</code>
+            <span class="about"><b>{ctx.t(ex.title)}.</b> {ctx.t(ex.about)}</span>
+          </button>
+        {/each}
 
         <div class="group muted">{ctx.t(S.tips)}</div>
         {#each TIPS as tip (tip.ru)}
@@ -148,21 +129,9 @@
   }
 
   .lead {
-    margin: 0 0 10px;
+    margin: 0;
     font-size: 12.5px;
     line-height: 1.45;
-  }
-
-  .q {
-    width: 100%;
-    border: 1px solid var(--line);
-    border-radius: 7px;
-    padding: 8px 10px;
-    font: inherit;
-    font-size: 14px;
-    background: var(--paper);
-    color: var(--ink);
-    outline: none;
   }
 
   .body {
@@ -220,11 +189,6 @@
     line-height: 1.45;
   }
 
-  .empty {
-    padding: 14px 10px;
-    font-size: 13px;
-  }
-
   footer {
     border-top: 1px solid var(--line);
     padding: 8px 18px;
@@ -239,6 +203,9 @@
     .row {
       grid-template-columns: 1fr;
       gap: 2px;
+    }
+    .backdrop {
+      padding-top: 4vh;
     }
   }
 </style>

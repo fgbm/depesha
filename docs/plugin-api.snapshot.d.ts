@@ -353,6 +353,7 @@ export interface PluginContext {
         rowTag(provider: (row: MessageRow) => RowTag | null): void;
         view(v: View): void;
         listFilter(f: ListFilter): void;
+        searchSuggest(provider: (c: SearchContext) => SearchSuggestion[]): void;
         composeControl(c: {
             component: Component<{
                 compose: ComposeContext;
@@ -443,6 +444,24 @@ export interface RowTag {
     alert?: boolean;
     good?: boolean;
     info?: boolean;
+}
+
+export interface SearchContext {
+    text: string;
+    lang: Lang;
+    recent: string[];
+}
+
+export interface SearchSuggestion {
+    id: string;
+    title: string;
+    detail?: string;
+    insert?: string;
+    mode?: "token" | "text";
+    run?: string;
+    group?: string;
+    order?: number;
+    icon?: Component;
 }
 
 export declare const Select: Component<SelectProps<any>, object, "value">;
