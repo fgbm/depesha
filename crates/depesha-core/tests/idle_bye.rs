@@ -147,8 +147,11 @@ async fn a_polled_connection_that_selected_has_worked() {
 /// What a server does with an IDLE it has started.
 #[derive(Clone, Copy)]
 enum Idling {
+    Notify,
     /// Sends `* OK Still here` every 100 ms; closes after `cut` of the IDLE, answers DONE before that.
-    Keepalive { cut: Duration },
+    Keepalive {
+        cut: Duration,
+    },
     /// Closes the link at once.
     Cut,
     /// Takes the IDLE and closes the link when DONE comes.
@@ -193,6 +196,9 @@ async fn serve(sock: TcpStream, idling: Idling, select_dies: bool) {
                 if w.write_all(b"+ idling\r\n").await.is_err() {
                     return;
                 }
+                if matches!(idling, Idling::Notify) && w.write_all(b"* 1 EXISTS\r\n").await.is_err() {
+                    return;
+                }
                 let began = Instant::now();
                 loop {
                     match idling {
@@ -235,6 +241,42 @@ async fn connect_to(port: u16) -> imap::Conn {
     imap::connect(&server, &Credentials::new("u", "p"))
         .await
         .expect("login")
+}
+
+#[tokio::test]
+async fn a_short_notification_between_scattered_eofs_preserves_the_polling_threshold() {
+    use depesha_core::idle_pace::DropInfo;
+
+    let port = fake_servers(Idling::Notify, false).await;
+    let store = Store::open_in_memory().unwrap();
+    let mut pace = IdlePace::with(Tuning {
+        poll_after: 2,
+        ..Tuning::default()
+    });
+    for (i, wait) in [99, 161, 83, 98].into_iter().enumerate() {
+        let conn = connect_to(port).await;
+        pace.take_resync();
+        let (_, outcome) = mail::wait_for_changes(
+            Conn::Imap(conn),
+            &store,
+            "a",
+            Duration::from_secs(1),
+            &mut pace,
+            Instant::now(),
+        )
+        .await
+        .map_err(|d| d.error)
+        .unwrap();
+        assert!(matches!(outcome, IdleOutcome::Changed));
+        let verdict = pace.dropped(&DropInfo {
+            cause: DropCause::Eof,
+            since_wait: Duration::from_secs(wait),
+            since_connect: Duration::from_secs(wait + 1),
+            renew: Some(pace.renew()),
+            worked: true,
+        });
+        assert_eq!(verdict.to_poll, i == 3, "drop {}", i + 1);
+    }
 }
 
 /// The server sends a keep-alive line every 100 ms and would cut the link after 3 s: the

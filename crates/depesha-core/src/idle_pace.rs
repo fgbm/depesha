@@ -133,6 +133,14 @@ impl Default for Tuning {
     }
 }
 
+#[derive(Debug, Default)]
+enum PollProbe {
+    #[default]
+    Inactive,
+    Pending,
+    StartedAtAge(Duration),
+}
+
 #[derive(Debug)]
 pub struct IdlePace {
     tune: Tuning,
@@ -154,12 +162,13 @@ pub struct IdlePace {
     /// Drops in a row that came before any renewal went through: the link does not hold
     /// an IDLE, and neither a shorter renewal nor a longer pause mended it.
     quick: u32,
+    short_closes: u32,
     /// The inbox is polled, not held with IDLE.
     polling: bool,
     poll_count: u32,
     /// IDLE was just tried again after the polls: the connection that carried them is old,
     /// and its age says nothing about whether this IDLE holds.
-    after_poll: bool,
+    poll_probe: PollProbe,
     /// The switch to polling was told in the log, and nothing has held since.
     poll_told: bool,
     /// Closes in a row at our own renewal under a shortened one: no renewal and no other
@@ -221,9 +230,10 @@ impl IdlePace {
             mark: None,
             lifetime: None,
             quick: 0,
+            short_closes: 0,
             polling: false,
             poll_count: 0,
-            after_poll: false,
+            poll_probe: PollProbe::Inactive,
             poll_told: false,
             renewal_cuts: 0,
             no_shorten: false,
@@ -258,23 +268,24 @@ impl IdlePace {
         if self.poll_count >= self.tune.poll_rounds {
             self.poll_count = 0;
             self.polling = false;
-            self.after_poll = true;
+            self.poll_probe = PollProbe::Pending;
             self.quick = self.tune.poll_after.saturating_sub(1);
         }
     }
 
     /// A failed connection for the post-poll IDLE probe resumes the polling cycle.
     pub fn probe_connect_failed(&mut self) {
-        if std::mem::take(&mut self.after_poll) {
+        if !matches!(std::mem::take(&mut self.poll_probe), PollProbe::Inactive) {
             self.polling = true;
         }
     }
 
     /// A renewal went through with the connection alive.
     pub fn renewed(&mut self) {
+        self.short_closes = 0;
         self.probing = false;
         self.quick = 0;
-        self.after_poll = false;
+        self.poll_probe = PollProbe::Inactive;
         self.poll_told = false;
         self.renewal_cuts = 0;
         self.survived += 1;
@@ -285,13 +296,26 @@ impl IdlePace {
         }
     }
 
+    pub(crate) fn start_imap_wait(&mut self, since_connect: Duration) {
+        if matches!(self.poll_probe, PollProbe::Pending) {
+            self.poll_probe = PollProbe::StartedAtAge(since_connect);
+        }
+    }
+
+    pub(crate) fn notified(&mut self, since_connect: Duration) {
+        if self.stable_session(Duration::ZERO, since_connect) {
+            self.renewed();
+        }
+    }
+
     pub fn dropped(&mut self, info: &DropInfo) -> Dropped {
         self.survived = 0;
         self.resync = true;
+        let stable_imap = info.renew.is_some() && self.stable_session(info.since_wait, info.since_connect);
         // Healthy by the age it had before this wait began: a wait that was cut at its own
         // 600th second proves nothing about the connection before it. Nor does the age of a
         // connection that spent the polls: the first IDLE after them is judged on its own.
-        let after_poll = std::mem::take(&mut self.after_poll);
+        let after_poll = !matches!(std::mem::take(&mut self.poll_probe), PollProbe::Inactive);
         if !after_poll && info.since_connect.saturating_sub(info.since_wait) >= self.tune.healthy {
             self.drops = 0;
             self.quick = 0;
@@ -300,9 +324,43 @@ impl IdlePace {
             self.renewal_cuts = 0;
             self.no_shorten = false;
         }
-        if let Some(renew) = info.renew.filter(|renew| info.since_wait >= *renew) {
-            return self.at_renewal(info, renew);
+        if stable_imap {
+            self.quick = 0;
         }
+        let probe = self.probing;
+        let mut drop = match info.renew.filter(|renew| info.since_wait >= *renew) {
+            Some(renew) => self.at_renewal(info, renew),
+            None => self.before_renewal(info, stable_imap),
+        };
+        let expected = (drop.at_renewal && info.renew == Some(self.tune.max))
+            || self.lifetime.is_some_and(|age| near(info.since_connect, age));
+        let short_close = !expected && !stable_imap && !probe && info.renew.is_some() && info.cause.teaches();
+        if stable_imap || expected {
+            self.short_closes = 0;
+        } else if short_close {
+            self.short_closes = self.short_closes.saturating_add(1);
+        }
+        let exhausted = !drop.at_renewal && self.quick >= self.tune.poll_after;
+        // Scattered closes can keep a shorter renewal looking possible without ever finding one.
+        let scattered = short_close && (after_poll || self.short_closes >= self.tune.poll_after.saturating_mul(2));
+        if !self.polling && (exhausted || scattered) {
+            self.polling = true;
+            self.poll_count = 0;
+            drop.to_poll = !std::mem::replace(&mut self.poll_told, true);
+        }
+        drop
+    }
+
+    fn stable_session(&self, since_wait: Duration, since_connect: Duration) -> bool {
+        let age = match self.poll_probe {
+            PollProbe::Inactive => since_connect,
+            PollProbe::Pending => since_wait,
+            PollProbe::StartedAtAge(start) => since_connect.saturating_sub(start),
+        };
+        age >= self.tune.healthy
+    }
+
+    fn before_renewal(&mut self, info: &DropInfo, stable_imap: bool) -> Dropped {
         let probe = std::mem::take(&mut self.probing);
         self.renewal_cuts = 0;
         if !probe {
@@ -335,7 +393,7 @@ impl IdlePace {
         }
         // A cut by the age of the connection is the server's way and does not wear the link out.
         let aged = by_age || self.lifetime.is_some_and(|age| near(info.since_connect, age));
-        if !probe && !aged && info.cause.teaches() && info.since_wait < self.tune.healthy {
+        if !stable_imap && !probe && !aged && info.cause.teaches() && info.since_wait < self.tune.healthy {
             // A cut that a shorter renewal can still mend is the pace's to learn from; only
             // the ones it cannot mend wear the link out.
             let unmendable = self.no_shorten
@@ -344,12 +402,6 @@ impl IdlePace {
                 || self.renew <= self.tune.floor;
             self.quick = if unmendable { self.quick + 1 } else { 0 };
         }
-        let to_poll = !self.polling && self.quick >= self.tune.poll_after;
-        if to_poll {
-            self.polling = true;
-            self.poll_count = 0;
-        }
-        let first_poll = to_poll && !std::mem::replace(&mut self.poll_told, true);
         // Connections that broke before doing any work push the next try away, and so do
         // drops that come one after another with no renewal between them.
         let pause = self
@@ -365,7 +417,7 @@ impl IdlePace {
             shortened,
             by_age,
             at_renewal: false,
-            to_poll: first_poll,
+            to_poll: false,
             restored: false,
         }
     }
@@ -500,6 +552,7 @@ mod tests {
             "{logged:?}"
         );
         assert_eq!(p.renew(), IDLE_RENEW, "the renewal does not stick at the floor");
+        assert!(!p.polling());
         assert!(
             drops.iter().all(|d| d.pause == s(5)),
             "a connection that worked is cut by the server, not failing: {drops:?}"
@@ -780,6 +833,92 @@ mod tests {
         let second = p.dropped(&renewal_cut(&p));
         assert!(second.restored && second.log, "{second:?}");
         assert_eq!(p.renew(), IDLE_RENEW, "back to the longest renewal");
+    }
+
+    #[test]
+    fn scattered_recorded_eofs_switch_to_polling_and_a_failed_probe_returns_to_it() {
+        let mut pace = IdlePace::new();
+        let waits = [99, 161, 83, 98, 157, 118, 71, 81, 21, 73, 87, 158];
+        for (i, &wait) in waits.iter().enumerate() {
+            let drop = pace.dropped(&idle_cut(wait, &pace).unwrap());
+            assert_eq!(pace.polling(), i + 1 == waits.len(), "drop {}", i + 1);
+            assert_eq!(drop.to_poll, pace.polling());
+        }
+        for _ in 0..Tuning::default().poll_rounds {
+            pace.polled();
+        }
+        assert!(!pace.polling());
+        let mut probe = idle_cut(110, &pace).unwrap();
+        probe.since_connect += s(1800);
+        assert!(!pace.dropped(&probe).to_poll);
+        assert!(pace.polling());
+        for _ in 0..Tuning::default().poll_rounds {
+            pace.polled();
+        }
+        pace.renewed();
+        assert!(!pace.dropped(&idle_cut(222, &pace).unwrap()).to_poll);
+        assert!(!pace.polling());
+    }
+
+    #[test]
+    fn a_full_renewal_or_a_healthy_connection_ends_a_run_of_scattered_eofs() {
+        let before_limit = || {
+            let mut pace = IdlePace::with(Tuning {
+                poll_after: 2,
+                ..Tuning::default()
+            });
+            for wait in [99, 161, 83] {
+                assert!(!pace.dropped(&idle_cut(wait, &pace).unwrap()).to_poll);
+            }
+            pace
+        };
+        let mut renewed = before_limit();
+        renewed.renewed();
+        let mut long_wait = before_limit();
+        long_wait.dropped(&idle_cut(310, &long_wait).unwrap());
+        let mut long_session = before_limit();
+        let mut healthy = idle_cut(21, &long_session).unwrap();
+        healthy.since_connect = s(350);
+        long_session.dropped(&healthy);
+        for mut pace in [renewed, long_wait, long_session] {
+            assert!(!pace.polling());
+            assert!(!pace.dropped(&idle_cut(98, &pace).unwrap()).to_poll);
+            assert!(!pace.polling());
+        }
+    }
+
+    #[test]
+    fn a_healthy_imap_probe_counts_the_time_between_its_short_notifications() {
+        for minutes in [1, 20] {
+            let mut pace = IdlePace::new();
+            for _ in 0..Tuning::default().poll_after {
+                pace.dropped(&idle_cut(1, &pace).unwrap());
+            }
+            assert!(pace.polling());
+            for _ in 0..Tuning::default().poll_rounds {
+                pace.polled();
+            }
+            for minute in 1..=minutes {
+                pace.start_imap_wait(s(1800 + (minute - 1) * 60));
+                pace.notified(s(1800 + minute * 60));
+            }
+            let mut eof = idle_cut(5, &pace).unwrap();
+            eof.since_connect = s(1800 + minutes * 60 + 5);
+            pace.dropped(&eof);
+            assert_eq!(pace.polling(), minutes == 1, "{minutes} minutes in IDLE");
+        }
+    }
+
+    #[test]
+    fn a_healthy_imap_session_with_an_early_notification_ends_the_quick_close_streak() {
+        let mut pace = IdlePace::new();
+        for _ in 0..Tuning::default().poll_after {
+            pace.notified(s(298));
+            let mut eof = idle_cut(5, &pace).unwrap();
+            eof.since_connect = s(303);
+            pace.dropped(&eof);
+            assert!(!pace.polling());
+        }
     }
 
     #[test]

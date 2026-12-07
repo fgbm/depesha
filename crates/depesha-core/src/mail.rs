@@ -1180,6 +1180,7 @@ pub async fn wait_for_changes(
     let (result, renew) = match (ended, conn) {
         (Some(r), conn) => (r.map(|o| (conn, o)), None),
         (None, Conn::Imap(c)) => {
+            pace.start_imap_wait(connected.elapsed());
             let renew = pace.renew();
             worked = Some(c.worked.clone());
             let r = imap::wait_for_changes(c, "INBOX", poll, renew).await;
@@ -1196,7 +1197,10 @@ pub async fn wait_for_changes(
             if polling {
                 pace.polled();
             } else if waited {
-                pace.renewed();
+                match (&done.0, &done.1) {
+                    (Conn::Imap(_), IdleOutcome::Changed) => pace.notified(connected.elapsed()),
+                    _ => pace.renewed(),
+                }
             }
             Ok(done)
         }

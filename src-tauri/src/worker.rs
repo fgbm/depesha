@@ -193,6 +193,36 @@ pub enum Work {
     },
 }
 
+impl Work {
+    fn log_name(&self) -> &'static str {
+        match self {
+            Self::SyncAll => "sync_all",
+            Self::SyncFolder(_) => "sync_folder",
+            Self::LoadBody { .. } => "load_body",
+            Self::SetFlag { .. } => "set_flag",
+            Self::Move { .. } => "move",
+            Self::Delete { .. } => "delete",
+            Self::Append { .. } => "append",
+            Self::CopyToSent { .. } => "copy_to_sent",
+            Self::LoadOlder { .. } => "load_older",
+            Self::Search { .. } => "search",
+            Self::CreateFolder { .. } => "create_folder",
+            Self::UserPhoto(_) => "user_photo",
+            Self::Prefetch => "prefetch",
+            Self::Snippets => "snippets",
+            Self::MoveByMessageId { .. } => "move_by_message_id",
+            Self::Quota => "quota",
+            Self::FolderCount(_) => "folder_count",
+            Self::EmptyFolder(_) => "empty_folder",
+            Self::SetLabels { .. } => "set_labels",
+            Self::FolderProps(_) => "folder_props",
+            Self::CheckLabels { .. } => "check_labels",
+            Self::StripLabel { .. } => "strip_label",
+            Self::RenameCategory { .. } => "rename_category",
+        }
+    }
+}
+
 pub enum Output {
     None,
     Body(Vec<u8>),
@@ -981,6 +1011,53 @@ enum Op<'a> {
     PassFolder(&'a str),
 }
 
+impl Op<'_> {
+    fn log_failure(self, account_id: &str, stage: &'static str, attempt: u8, reconnect_retry: bool, error: &Error) {
+        let work = match self {
+            Self::Work(work) => work.log_name(),
+            Self::PassFolder(_) => "sync_pass_folder",
+        };
+        tracing::debug!(
+            account = %mailbox_tag(account_id),
+            work,
+            stage,
+            attempt,
+            reconnect_retry,
+            kind = error.kind().as_str(),
+            tag = error.tag(),
+            "operation failure detail"
+        );
+    }
+}
+
+#[derive(Clone, Copy)]
+enum WorkOrigin {
+    Foreground,
+    BackgroundCall,
+    Background,
+    Pass { has_waiter: bool },
+}
+
+impl WorkOrigin {
+    fn context(self) -> &'static str {
+        match self {
+            Self::Foreground | Self::Pass { has_waiter: true } => "foreground",
+            Self::Background | Self::BackgroundCall | Self::Pass { has_waiter: false } => "background",
+        }
+    }
+}
+
+fn log_work_error(account_id: &str, work: &Work, origin: WorkOrigin, error: &Error) {
+    tracing::warn!(
+        account = %mailbox_tag(account_id),
+        work = work.log_name(),
+        context = origin.context(),
+        kind = error.kind().as_str(),
+        tag = error.tag(),
+        "operation failed"
+    );
+}
+
 /// The operations loop and what it keeps between tasks.
 struct Ops {
     state: Arc<AppState>,
@@ -1096,7 +1173,7 @@ impl Ops {
                                 seen,
                             };
                             let result = self.user(&merged).await;
-                            self.report(&merged, &result, true);
+                            self.report(&merged, &result, WorkOrigin::Foreground);
                             answer_all(replies, result);
                         }
                         // A held "read" or "flag" key: one `STORE` per change for the
@@ -1133,7 +1210,7 @@ impl Ops {
                                     change,
                                 };
                                 result = self.user(&merged).await;
-                                self.report(&merged, &result, true);
+                                self.report(&merged, &result, WorkOrigin::Foreground);
                                 if result.is_err() {
                                     // The rest of the series is not applied either: the
                                     // caller hears why, and retries the whole thing.
@@ -1176,12 +1253,12 @@ impl Ops {
                                 remove,
                             };
                             let result = self.user(&merged).await;
-                            self.report(&merged, &result, true);
+                            self.report(&merged, &result, WorkOrigin::Foreground);
                             answer_all(replies, result);
                         }
                         other => {
                             let result = self.user(&other).await;
-                            self.report(&other, &result, true);
+                            self.report(&other, &result, WorkOrigin::Foreground);
                             unheard(reply.send(result));
                         }
                     }
@@ -1194,7 +1271,7 @@ impl Ops {
                     let paused = self.paused.clone();
                     let result = dispatch_quiet(&paused, || async {
                         let result = self.serve(&work, false).await;
-                        self.report(&work, &result, true);
+                        self.report(&work, &result, WorkOrigin::BackgroundCall);
                         result
                     })
                     .await;
@@ -1270,7 +1347,9 @@ impl Ops {
                 // No network a moment ago: fail at once, do not try to connect again
                 // (one 20 s connect per action is what makes an offline mailbox crawl).
                 if out_of_touch(self.no_network_until, SystemTime::now()) {
-                    return Err(no_network());
+                    let error = no_network();
+                    op.log_failure(&self.account.id, "backoff", attempt, false, &error);
+                    return Err(error);
                 }
                 self.state.set_status(
                     &self.account.id,
@@ -1288,6 +1367,7 @@ impl Ops {
                         self.last_net_try = None;
                     }
                     Err(e) => {
+                        op.log_failure(&self.account.id, "connect", attempt + 1, false, &e);
                         // A failure the user must fix (a wrong password) is not "no
                         // network"; a network one backs off, growing, with a ceiling.
                         if e.is_transient() && !needs_user(&e) {
@@ -1320,7 +1400,9 @@ impl Ops {
                 // would hang the same way, so it is dropped and not retried.
                 self.conn = None;
                 note_move(&mut self.unfinished_moves, &op, false);
-                return Err(Error::Timeout("operation"));
+                let error = Error::Timeout("operation");
+                op.log_failure(&self.account.id, "work", attempt + 1, false, &error);
+                return Err(error);
             };
             note_move(&mut self.unfinished_moves, &op, outcome.is_ok());
             // An answer the parser refused leaves the connection out of step (#177): the
@@ -1344,6 +1426,7 @@ impl Ops {
                     // a body read whose answer timed out would make its reader wait once more.
                     let go_again =
                         dropped && attempt == 0 && !matches!(op, Op::Work(Work::Quota)) && !no_second_attempt(&op, &e);
+                    op.log_failure(&self.account.id, "work", attempt + 1, go_again, &e);
                     result = Err(e);
                     if !go_again {
                         break;
@@ -1485,7 +1568,7 @@ impl Ops {
             offer(&self.background, &self.queued, work);
             return;
         }
-        self.report(&work, &result, false);
+        self.report(&work, &result, WorkOrigin::Background);
     }
 
     async fn folder_attempt(
@@ -1557,7 +1640,12 @@ impl Ops {
             }
             Err(e) => {
                 let result = Err(e);
-                self.report(&Work::SyncAll, &result, reply.is_some());
+                let origin = if reply.is_some() {
+                    WorkOrigin::Foreground
+                } else {
+                    WorkOrigin::Background
+                };
+                self.report(&Work::SyncAll, &result, origin);
                 if let Some(reply) = reply {
                     unheard(reply.send(result));
                 }
@@ -1613,7 +1701,13 @@ impl Ops {
             Err(e) => {
                 let waiting = self.pass.take().map(|p| p.waiting).unwrap_or_default();
                 let result = Err(e);
-                self.report(&Work::SyncAll, &result, false);
+                self.report(
+                    &Work::SyncAll,
+                    &result,
+                    WorkOrigin::Pass {
+                        has_waiter: !waiting.is_empty(),
+                    },
+                );
                 if let Err(e) = &result {
                     for reply in waiting {
                         unheard(reply.send(Err(e.clone())));
@@ -1658,7 +1752,7 @@ impl Ops {
     }
 
     /// The outcome of work in the account's status and the tasks window.
-    fn report(&self, work: &Work, result: &Result<Output>, user: bool) {
+    fn report(&self, work: &Work, result: &Result<Output>, origin: WorkOrigin) {
         let state = &self.state;
         let account = &self.account;
         match result {
@@ -1683,18 +1777,15 @@ impl Ops {
             Err(e) if matches!(work, Work::Quota) => {
                 tracing::warn!(
                     account = %mailbox_tag(&account.id),
+                    work = work.log_name(),
+                    context = origin.context(),
                     kind = e.kind().as_str(),
                     tag = e.tag(),
                     "quota not read"
                 );
             }
             Err(e) => {
-                tracing::warn!(
-                    account = %mailbox_tag(&account.id),
-                    kind = e.kind().as_str(),
-                    tag = e.tag(),
-                    "operation failed"
-                );
+                log_work_error(&account.id, work, origin, e);
                 match work {
                     Work::SyncAll => state.task_failed(&self.sync_task(), CmdError::from(e.clone())),
                     Work::Prefetch => state.task_failed(&format!("prefetch:{}", account.id), CmdError::from(e.clone())),
@@ -1709,7 +1800,8 @@ impl Ops {
                 };
                 // Errors of a single message action go to the caller, not to the account status;
                 // a message the offline download could not take shows in its task.
-                if (!user && !matches!(work, Work::Prefetch)) || self.conn.is_none() {
+                let individual = matches!(origin, WorkOrigin::Foreground | WorkOrigin::BackgroundCall);
+                if (!individual && !matches!(work, Work::Prefetch)) || self.conn.is_none() {
                     state.set_status(
                         &account.id,
                         AccountStatus {
@@ -2528,6 +2620,82 @@ async fn resumed_from_sleep() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn operation_failure_details_distinguish_connect_from_work_without_logging_ids() {
+        let account = "private-user@example.org";
+        let private = "PRIVATE-CONTENT";
+        let body = Work::LoadBody {
+            id: 4_738_291_368,
+            gate: Some((private.into(), 1_549_238_547)),
+            timing: None,
+        };
+        let failure = Error::Bye(private.to_owned());
+        let log = crate::log_sink::logged(|| {
+            Op::Work(&body).log_failure(account, "work", 1, true, &failure);
+            Op::Work(&body).log_failure(account, "connect", 2, false, &failure);
+            Op::PassFolder(private).log_failure(account, "backoff", 0, false, &failure);
+        });
+        let lines: Vec<_> = log.lines().collect();
+        assert_eq!(lines.len(), 3, "{log}");
+        for (line, name, stage, attempt, retry) in [
+            (lines[0], "load_body", "work", 1, true),
+            (lines[1], "load_body", "connect", 2, false),
+            (lines[2], "sync_pass_folder", "backoff", 0, false),
+        ] {
+            assert!(
+                line.contains("DEBUG") && line.contains(&format!("work=\"{name}\"")),
+                "{line}"
+            );
+            assert!(line.contains(&format!("stage=\"{stage}\"")), "{line}");
+            assert!(line.contains(&format!("attempt={attempt}")), "{line}");
+            assert!(line.contains(&format!("reconnect_retry={retry}")), "{line}");
+        }
+        for sensitive in [account, private, "4738291368", "1549238547"] {
+            assert!(!log.contains(sensitive), "{log}");
+        }
+    }
+
+    #[test]
+    fn operation_failure_names_the_work_and_origin_without_disclosing_its_data() {
+        let account = "private-user@example.org";
+        let secret = "PRIVATE-CONTENT";
+        let failure = Error::Bye(secret.to_owned());
+        let search = Work::Search {
+            folder: secret.to_owned(),
+            text: secret.to_owned(),
+        };
+        let folder = Work::SyncFolder(secret.to_owned());
+        for (work, origin, name, context) in [
+            (&search, WorkOrigin::Foreground, "search", "foreground"),
+            (&folder, WorkOrigin::Background, "sync_folder", "background"),
+            (&Work::Prefetch, WorkOrigin::Background, "prefetch", "background"),
+            (
+                &Work::UserPhoto(secret.to_owned()),
+                WorkOrigin::BackgroundCall,
+                "user_photo",
+                "background",
+            ),
+            (
+                &Work::SyncAll,
+                WorkOrigin::Pass { has_waiter: false },
+                "sync_all",
+                "background",
+            ),
+            (
+                &Work::SyncAll,
+                WorkOrigin::Pass { has_waiter: true },
+                "sync_all",
+                "foreground",
+            ),
+        ] {
+            let log = crate::log_sink::logged(|| log_work_error(account, work, origin, &failure));
+            assert!(log.contains(&format!("work=\"{name}\"")), "{log}");
+            assert!(log.contains(&format!("context=\"{context}\"")), "{log}");
+            assert!(log.contains("WARN") && log.contains("tag=\"bye\""), "{log}");
+            assert!(!log.contains(account) && !log.contains(secret), "{log}");
+        }
+    }
+
     /// A merged batch answers each caller with the error as it was (#142): before, the copy
     /// each got was "an unexpected answer", and a refusal for lack of rights looked like any error.
     #[test]
