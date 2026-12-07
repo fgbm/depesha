@@ -1189,3 +1189,6 @@ fn uid_sets_of_the_scripted_server() {
     assert!(in_set("1:3,7", 2, 9) && in_set("1:3,7", 7, 9) && !in_set("1:3,7", 5, 9));
     assert!(in_set("26:*", 20, 20), "n:* holds the largest UID even below n");
 }
+
+#[path = "condstore/polling.rs"]
+mod polling;

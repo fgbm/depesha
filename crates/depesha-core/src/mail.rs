@@ -1117,6 +1117,20 @@ pub struct IdleDrop {
     pub dropped: Option<Dropped>,
 }
 
+/// Checks INBOX through the operations queue until the next IDLE probe, or until the caller declines a check.
+pub async fn poll_inbox(pace: &mut IdlePace, period: Duration, request: impl Fn() -> bool) {
+    if !pace.polling() || !request() {
+        return;
+    }
+    while pace.polling() {
+        tokio::time::sleep(period).await;
+        if !request() {
+            return;
+        }
+        pace.polled();
+    }
+}
+
 /// Waits for changes in the inbox (IMAP IDLE renewed as the `pace` says, EWS streaming
 /// notifications, or polling) and gives the connection back. `connected` is when the
 /// connection was made. A break comes back with its cause and the pace's verdict.
@@ -1149,7 +1163,8 @@ pub async fn wait_for_changes(
     } else if resync {
         ended = match &mut conn {
             Conn::Imap(c) => match imap::select_for_idle(c, "INBOX").await.and_then(|m| {
-                let saved = store.modseq_mark(account_id, "INBOX")?;
+                let inbox = store.folder_by_role(account_id, crate::domain::FolderRole::Inbox)?;
+                let saved = store.modseq_mark(account_id, inbox.as_deref().unwrap_or("INBOX"))?;
                 // UIDNEXT 0 in the mark: the sync did not get one (an empty mailbox), only the count tells.
                 Ok(saved.exists != m.exists || (saved.uid_next != 0 && Some(saved.uid_next) != m.uid_next))
             }) {
@@ -1161,6 +1176,7 @@ pub async fn wait_for_changes(
         };
     }
     let mut worked = None;
+    let waited = ended.is_none();
     let (result, renew) = match (ended, conn) {
         (Some(r), conn) => (r.map(|o| (conn, o)), None),
         (None, Conn::Imap(c)) => {
@@ -1179,7 +1195,7 @@ pub async fn wait_for_changes(
         Ok(done) => {
             if polling {
                 pace.polled();
-            } else if !resync {
+            } else if waited {
                 pace.renewed();
             }
             Ok(done)

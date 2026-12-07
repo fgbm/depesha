@@ -21,8 +21,7 @@ use depesha_core::store::{ListQuery, Store};
 use depesha_core::sync::SyncOptions;
 use depesha_core::{Error, Result};
 use serde_json::json;
-use tokio::sync::mpsc::error::TryRecvError;
-use tokio::sync::{mpsc, oneshot, watch};
+use tokio::sync::{Notify, mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 
 use crate::error::CmdError;
@@ -217,7 +216,46 @@ type Reply = oneshot::Sender<Result<Output>>;
 /// Background syncs waiting in the queue, by `sync_key`: a second one of the same folder
 /// is not queued (a burst of IDLE notices, clicks through folders). The key is let go
 /// when the sync starts, so changes during it bring the next one.
-type Queued = Arc<std::sync::Mutex<HashSet<String>>>;
+type Queued = Arc<PendingSyncs>;
+
+#[derive(Default)]
+struct PendingSyncs {
+    keys: std::sync::Mutex<HashSet<String>>,
+    inbox: PendingInbox,
+}
+
+#[derive(Default)]
+struct PendingInbox {
+    ready: Notify,
+    name: std::sync::Mutex<Option<String>>,
+}
+
+impl PendingInbox {
+    fn request(&self, folder: &str) {
+        let mut name = lock(&self.name);
+        if name.is_none() {
+            *name = Some(folder.to_owned());
+            self.ready.notify_one();
+        }
+    }
+
+    async fn take(&self) -> String {
+        loop {
+            self.ready.notified().await;
+            if let Some(name) = lock(&self.name).take() {
+                return name;
+            }
+        }
+    }
+}
+
+fn request_inbox(store: &Store, account_id: &str, tx: &mpsc::Sender<Work>, queued: &Queued) {
+    match store.folder_by_role(account_id, FolderRole::Inbox) {
+        Ok(Some(folder)) => queued.inbox.request(&folder),
+        Ok(None) => offer(tx, queued, Work::SyncAll),
+        Err(e) => tracing::warn!(account = %mailbox_tag(account_id), kind = e.kind().as_str(), "cannot find inbox"),
+    }
+}
 
 fn sync_key(work: &Work) -> Option<String> {
     match work {
@@ -229,19 +267,24 @@ fn sync_key(work: &Work) -> Option<String> {
     }
 }
 
-fn hold(queued: &Queued, key: &str) -> bool {
-    lock(queued).insert(key.to_owned())
+fn needs_channel(queued: &Queued, key: &str) -> bool {
+    if key.eq_ignore_ascii_case("INBOX") {
+        // One permit covers every arrival until the worker starts the check between folders.
+        queued.inbox.request(key);
+        return false;
+    }
+    lock(&queued.keys).insert(key.to_owned())
 }
 
 fn release(queued: &Queued, key: &str) {
-    lock(queued).remove(key);
+    lock(&queued.keys).remove(key);
 }
 
 /// Queues background work unless the same sync already waits there.
 async fn queue(tx: &mpsc::Sender<Work>, queued: &Queued, work: Work) {
     let key = sync_key(&work);
     if let Some(k) = &key
-        && !hold(queued, k)
+        && !needs_channel(queued, k)
     {
         return;
     }
@@ -256,7 +299,7 @@ async fn queue(tx: &mpsc::Sender<Work>, queued: &Queued, work: Work) {
 fn offer(tx: &mpsc::Sender<Work>, queued: &Queued, work: Work) {
     let key = sync_key(&work);
     if let Some(k) = &key
-        && !hold(queued, k)
+        && !needs_channel(queued, k)
     {
         return;
     }
@@ -852,6 +895,7 @@ async fn next(
     quiet: &mut mpsc::Receiver<(Work, Reply)>,
     deferred: &mut VecDeque<(Work, Reply)>,
     background: &mut mpsc::Receiver<Work>,
+    inbox: &PendingInbox,
     tick: &mut tokio::time::Interval,
     stepping: bool,
     busy_until: Option<tokio::time::Instant>,
@@ -870,30 +914,13 @@ async fn next(
             _ = tokio::time::sleep_until(until) => {}
         }
     }
-    if stepping {
-        match reads.try_recv() {
-            Ok(pair) => return Next::user(pair),
-            Err(TryRecvError::Empty) => {}
-            Err(TryRecvError::Disconnected) => return Next::Closed,
-        }
-        match urgent.try_recv() {
-            Ok(pair) => return Next::user(pair),
-            Err(TryRecvError::Empty) => {}
-            Err(TryRecvError::Disconnected) => return Next::Closed,
-        }
-        // The quiet work runs between the folders too: a Sent copy or a snooze coming
-        // back must not wait for the whole pass (it would hold the send round up).
-        return match quiet.try_recv() {
-            Ok((w, r)) => Next::Quiet(w, r),
-            Err(TryRecvError::Empty) => Next::Step,
-            Err(TryRecvError::Disconnected) => Next::Closed,
-        };
-    }
     tokio::select! {
         biased;
         item = reads.recv() => item.map_or(Next::Closed, Next::user),
         item = urgent.recv() => item.map_or(Next::Closed, Next::user),
         item = quiet.recv() => item.map_or(Next::Closed, |(w, r)| Next::Quiet(w, r)),
+        name = inbox.take() => Next::Background(Work::SyncFolder(name)),
+        () = std::future::ready(()), if stepping => Next::Step,
         item = background.recv() => item.map_or(Next::Closed, Next::Background),
         _ = tick.tick() => Next::Tick,
     }
@@ -902,6 +929,7 @@ async fn next(
 async fn sync_or_read(
     reads: &mut mpsc::Receiver<(Work, Reply)>,
     opens: &OpenSeqs,
+    retry_inbox: Option<(&PendingInbox, &str)>,
     sync: impl std::future::Future<Output = Result<Output>>,
 ) -> ControlFlow<(Work, Reply), Result<Output>> {
     let live_read = async {
@@ -926,7 +954,12 @@ async fn sync_or_read(
     tokio::select! {
         biased;
         result = sync => ControlFlow::Continue(result),
-        Some(read) = live_read => ControlFlow::Break(read),
+        Some(read) = live_read => {
+            if let Some((inbox, name)) = retry_inbox {
+                inbox.request(name);
+            }
+            ControlFlow::Break(read)
+        }
     }
 }
 
@@ -1016,6 +1049,7 @@ impl Ops {
                 &mut quiet,
                 &mut self.deferred,
                 &mut background,
+                &self.queued.inbox,
                 &mut tick,
                 self.pass.is_some(),
                 self.busy_until,
@@ -1172,12 +1206,12 @@ impl Ops {
                         release(&self.queued, &k);
                     }
                     if !self.paused.load(Ordering::Relaxed) {
-                        self.background(work).await;
+                        self.background(work, &mut reads).await;
                     }
                 }
                 Next::Tick => {
                     if !self.paused.load(Ordering::Relaxed) {
-                        self.background(Work::SyncAll).await;
+                        self.background(Work::SyncAll, &mut reads).await;
                     }
                 }
             }
@@ -1429,11 +1463,20 @@ impl Ops {
     }
 
     /// Work with no one waiting: after "server busy" it is queued again and waits the pause out.
-    async fn background(&mut self, work: Work) {
+    async fn background(&mut self, work: Work, reads: &mut mpsc::Receiver<(Work, Reply)>) {
         if matches!(work, Work::SyncAll) {
             return self.start_pass(None).await;
         }
-        let result = self.attempt(Op::Work(&work)).await;
+        let result = if let Work::SyncFolder(folder) = &work
+            && folder.eq_ignore_ascii_case("INBOX")
+        {
+            let Some(result) = self.folder_attempt(Op::Work(&work), folder, reads).await else {
+                return;
+            };
+            result
+        } else {
+            self.attempt(Op::Work(&work)).await
+        };
         if let Err(e) = &result
             && e.is_busy()
         {
@@ -1443,6 +1486,30 @@ impl Ops {
             return;
         }
         self.report(&work, &result, false);
+    }
+
+    async fn folder_attempt(
+        &mut self,
+        op: Op<'_>,
+        folder: &str,
+        reads: &mut mpsc::Receiver<(Work, Reply)>,
+    ) -> Option<Result<Output>> {
+        if self.account.is_ews() {
+            return Some(self.attempt(op).await);
+        }
+        let state = self.state.clone();
+        let queued = self.queued.clone();
+        let retry = matches!(op, Op::Work(_)).then_some((&queued.inbox, folder));
+        match sync_or_read(reads, &state.open_seq, retry, self.attempt(op)).await {
+            ControlFlow::Continue(result) => Some(result),
+            ControlFlow::Break(read) => {
+                // A cancelled FETCH can still have unread replies on its socket.
+                self.conn = None;
+                self.deferred.push_front(read);
+                emit_folder_change(&state, &self.account.id, folder);
+                None
+            }
+        }
     }
 
     /// Reads the folder list; the folders themselves are synced by `step`, between user actions.
@@ -1523,21 +1590,8 @@ impl Ops {
             pass.done,
             pass.total,
         );
-        let result = if self.account.is_ews() {
-            self.attempt(Op::PassFolder(&folder)).await
-        } else {
-            let state = self.state.clone();
-            match sync_or_read(reads, &state.open_seq, self.attempt(Op::PassFolder(&folder))).await {
-                ControlFlow::Continue(result) => result,
-                ControlFlow::Break(read) => {
-                    // The cancelled command can still have unread replies on this connection.
-                    self.conn = None;
-                    self.deferred.push_front(read);
-                    // Cache changes committed before cancellation may not appear in the retry's report.
-                    emit_folder_change(&state, &self.account.id, &folder);
-                    return;
-                }
-            }
+        let Some(result) = self.folder_attempt(Op::PassFolder(&folder), &folder, reads).await else {
+            return;
         };
         match result {
             Ok(_) => {
@@ -2303,6 +2357,17 @@ async fn idle_loop(
             tokio::time::sleep(Duration::from_secs(10)).await;
             continue;
         }
+        if pace.polling() && !account.is_ews() {
+            mail::poll_inbox(&mut pace, POLL_WITHOUT_IDLE, || {
+                if paused.load(Ordering::Relaxed) {
+                    return false;
+                }
+                request_inbox(&state.store, &account.id, &tx, &queued);
+                true
+            })
+            .await;
+            continue;
+        }
         let mut conn = match connect(&state, &account).await {
             Ok(c) => {
                 // This connection is on the network: the operations connection need not
@@ -2329,6 +2394,9 @@ async fn idle_loop(
                     );
                     continue;
                 }
+                if !account.is_ews() {
+                    pace.probe_connect_failed();
+                }
                 // A busy Exchange named its pause: the subscription waits it out too.
                 let wait = if e.is_busy() {
                     backoff.max(busy_pause(e.back_off(), 0))
@@ -2348,7 +2416,7 @@ async fn idle_loop(
                     Ok((c, outcome)) => {
                         conn = c;
                         if matches!(outcome, IdleOutcome::Changed) {
-                            queue(&tx, &queued, Work::SyncFolder("INBOX".into())).await;
+                            request_inbox(&state.store, &account.id, &tx, &queued);
                         }
                     }
                     Err(d) => {
@@ -2371,7 +2439,9 @@ async fn idle_loop(
                                 busy_pause(d.error.back_off(), 0)
                             }
                         };
-                        tokio::time::sleep(wait).await;
+                        if !pace.polling() || account.is_ews() {
+                            tokio::time::sleep(wait).await;
+                        }
                         break;
                     }
                 },
@@ -2540,7 +2610,7 @@ mod tests {
         let (tx, mut rx) = mpsc::channel(8);
         let queued: Queued = Arc::default();
         for _ in 0..5 {
-            queue(&tx, &queued, Work::SyncFolder("INBOX".into())).await;
+            queue(&tx, &queued, Work::SyncFolder("Archive".into())).await;
         }
         queue(&tx, &queued, Work::SyncFolder("Sent".into())).await;
         queue(&tx, &queued, Work::SyncAll).await;
@@ -2549,16 +2619,75 @@ mod tests {
         while let Ok(w) = rx.try_recv() {
             got.push(sync_key(&w).unwrap());
         }
-        assert_eq!(got, ["INBOX", "Sent", ""]);
+        assert_eq!(got, ["Archive", "Sent", ""]);
 
         // Started: changes during the sync bring the next one.
-        release(&queued, "INBOX");
-        queue(&tx, &queued, Work::SyncFolder("INBOX".into())).await;
-        assert!(matches!(rx.try_recv(), Ok(Work::SyncFolder(f)) if f == "INBOX"));
+        release(&queued, "Archive");
+        queue(&tx, &queued, Work::SyncFolder("Archive".into())).await;
+        assert!(matches!(rx.try_recv(), Ok(Work::SyncFolder(f)) if f == "Archive"));
 
         // Retries the loop queues itself keep the same guarantee.
-        offer(&tx, &queued, Work::SyncFolder("INBOX".into()));
+        offer(&tx, &queued, Work::SyncFolder("Archive".into()));
         assert!(rx.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn the_listener_checks_the_spelling_in_the_folder_list() {
+        let store = Store::open_in_memory().unwrap();
+        let folders = [depesha_core::domain::Folder {
+            name: "Inbox".into(),
+            display_name: "New mail".into(),
+            delimiter: Some("/".into()),
+            role: Some(FolderRole::Inbox),
+            selectable: true,
+            hidden: false,
+        }];
+        store.replace_folders("account", &folders).unwrap();
+        let (tx, mut rx) = mpsc::channel(1);
+        let queued = Queued::default();
+        request_inbox(&store, "account", &tx, &queued);
+        assert_eq!(
+            tokio::time::timeout(BUDGET, queued.inbox.take()).await.unwrap(),
+            "Inbox"
+        );
+        assert!(rx.try_recv().is_err());
+
+        request_inbox(&store, "new-account", &tx, &queued);
+        assert!(matches!(rx.try_recv(), Ok(Work::SyncAll)));
+    }
+
+    #[tokio::test]
+    async fn repeated_inbox_checks_run_once_between_user_actions_and_the_next_folder() {
+        let queued = Queued::default();
+        let (_reads_tx, mut reads) = mpsc::channel(1);
+        let (urgent_tx, mut urgent) = mpsc::channel(1);
+        let (_quiet_tx, mut quiet) = mpsc::channel(1);
+        let (background_tx, mut background) = mpsc::channel(1);
+        let mut deferred = VecDeque::new();
+        let mut tick = ticker().await;
+        for _ in 0..15 {
+            offer(&background_tx, &queued, Work::SyncFolder("Inbox".into()));
+        }
+        urgent_tx.send(load(42)).await.unwrap();
+        for priority in 0..3 {
+            let item = next(
+                &mut reads,
+                &mut urgent,
+                &mut quiet,
+                &mut deferred,
+                &mut background,
+                &queued.inbox,
+                &mut tick,
+                true,
+                None,
+            )
+            .await;
+            match priority {
+                0 => assert_eq!(loaded(item), Some(42)),
+                1 => assert!(matches!(item, Next::Background(Work::SyncFolder(f)) if f == "Inbox")),
+                _ => assert!(matches!(item, Next::Step)),
+            }
+        }
     }
 
     fn load(id: i64) -> (Work, Reply) {
@@ -2620,14 +2749,19 @@ mod tests {
                 .unwrap();
         };
 
+        let inbox = PendingInbox::default();
         let (outcome, ()) = tokio::time::timeout(BUDGET, async {
-            tokio::join!(sync_or_read(&mut waiting, &opens, sync), enqueue)
+            tokio::join!(
+                sync_or_read(&mut waiting, &opens, Some((&inbox, "Inbox")), sync),
+                enqueue
+            )
         })
         .await
         .expect("the live open must be served before the folder is released");
 
         assert!(matches!(outcome, ControlFlow::Break((Work::LoadBody { id: 2, .. }, _))));
         assert!(release.is_closed(), "the incomplete sync future was dropped");
+        assert_eq!(tokio::time::timeout(BUDGET, inbox.take()).await.unwrap(), "Inbox");
         assert!(matches!(stale.await, Ok(Ok(Output::None))));
     }
 
@@ -2647,7 +2781,13 @@ mod tests {
             .await
             .unwrap();
 
-        let outcome = sync_or_read(&mut waiting, &OpenSeqs::default(), std::future::ready(Ok(Output::None))).await;
+        let outcome = sync_or_read(
+            &mut waiting,
+            &OpenSeqs::default(),
+            None,
+            std::future::ready(Ok(Output::None)),
+        )
+        .await;
 
         assert!(matches!(outcome, ControlFlow::Continue(Ok(Output::None))));
         assert!(matches!(waiting.try_recv(), Ok((Work::LoadBody { id: 1, .. }, _))));
@@ -2677,6 +2817,7 @@ mod tests {
             &mut quiet,
             &mut deferred,
             background,
+            &PendingInbox::default(),
             tick,
             stepping,
             busy_until,
@@ -2757,6 +2898,7 @@ mod tests {
                 &mut quiet,
                 &mut deferred,
                 &mut background,
+                &PendingInbox::default(),
                 &mut tick,
                 true,
                 None
@@ -2775,6 +2917,7 @@ mod tests {
                     &mut quiet,
                     &mut deferred,
                     &mut background,
+                    &PendingInbox::default(),
                     &mut tick,
                     true,
                     None
@@ -2792,6 +2935,7 @@ mod tests {
                 &mut quiet,
                 &mut deferred,
                 &mut background,
+                &PendingInbox::default(),
                 &mut tick,
                 true,
                 None
@@ -3312,6 +3456,7 @@ mod tests {
                     &mut quiet,
                     &mut deferred,
                     &mut background,
+                    &PendingInbox::default(),
                     &mut tick,
                     false,
                     None
@@ -3328,6 +3473,7 @@ mod tests {
                 &mut quiet,
                 &mut deferred,
                 &mut background,
+                &PendingInbox::default(),
                 &mut tick,
                 false,
                 None
@@ -3357,6 +3503,7 @@ mod tests {
                     &mut quiet,
                     &mut deferred,
                     &mut background,
+                    &PendingInbox::default(),
                     &mut tick,
                     false,
                     None
@@ -3385,6 +3532,7 @@ mod tests {
                 &mut quiet,
                 &mut deferred,
                 &mut background,
+                &PendingInbox::default(),
                 &mut tick,
                 false,
                 None
@@ -3399,6 +3547,7 @@ mod tests {
                 &mut quiet,
                 &mut deferred,
                 &mut background,
+                &PendingInbox::default(),
                 &mut tick,
                 false,
                 None
@@ -3417,6 +3566,7 @@ mod tests {
                     &mut quiet,
                     &mut deferred,
                     &mut background,
+                    &PendingInbox::default(),
                     &mut tick,
                     false,
                     None
@@ -3818,6 +3968,7 @@ mod tests {
             &mut quiet_rx,
             &mut VecDeque::new(),
             &mut background_rx,
+            &worker.queued.inbox,
             &mut tokio::time::interval(FULL_SYNC_EVERY),
             false,
             None,

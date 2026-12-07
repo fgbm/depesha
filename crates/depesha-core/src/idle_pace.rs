@@ -263,6 +263,13 @@ impl IdlePace {
         }
     }
 
+    /// A failed connection for the post-poll IDLE probe resumes the polling cycle.
+    pub fn probe_connect_failed(&mut self) {
+        if std::mem::take(&mut self.after_poll) {
+            self.polling = true;
+        }
+    }
+
     /// A renewal went through with the connection alive.
     pub fn renewed(&mut self) {
         self.probing = false;
@@ -331,8 +338,10 @@ impl IdlePace {
         if !probe && !aged && info.cause.teaches() && info.since_wait < self.tune.healthy {
             // A cut that a shorter renewal can still mend is the pace's to learn from; only
             // the ones it cannot mend wear the link out.
-            let unmendable =
-                info.renew.is_none() || info.since_wait < self.tune.too_soon || self.renew <= self.tune.floor;
+            let unmendable = self.no_shorten
+                || info.renew.is_none()
+                || info.since_wait < self.tune.too_soon
+                || self.renew <= self.tune.floor;
             self.quick = if unmendable { self.quick + 1 } else { 0 };
         }
         let to_poll = !self.polling && self.quick >= self.tune.poll_after;
@@ -771,15 +780,27 @@ mod tests {
         let second = p.dropped(&renewal_cut(&p));
         assert!(second.restored && second.log, "{second:?}");
         assert_eq!(p.renew(), IDLE_RENEW, "back to the longest renewal");
-        // The longest renewal is back for good: a later cut at 160 s only reconnects.
-        for _ in 0..12 {
-            let info = idle_cut(160, &p).expect("the longest renewal is cut again");
-            let d = p.dropped(&info);
-            assert_eq!(d.shortened, None, "a shorter renewal mended nothing: {d:?}");
-            assert!(!d.to_poll, "{d:?}");
+    }
+
+    #[test]
+    fn failed_renewals_switch_the_recorded_eof_sequences_to_polling() {
+        for (samples, first_age) in [
+            (&[160, 160, 107, 107, 60, 7, 161, 50, 71, 33][..], 166),
+            (&[160, 160, 71, 107, 107, 84, 161, 163, 160, 91, 49][..], 160),
+        ] {
+            let mut pace = IdlePace::new();
+            for (i, &wait) in samples.iter().enumerate() {
+                let info = DropInfo {
+                    cause: DropCause::Eof,
+                    since_wait: s(wait),
+                    since_connect: s(if i == 0 { first_age } else { wait }),
+                    renew: Some(pace.renew()),
+                    worked: true,
+                };
+                pace.dropped(&info);
+                assert_eq!(pace.polling(), i + 1 == samples.len(), "drop {}", i + 1);
+            }
         }
-        assert_eq!(p.renew(), IDLE_RENEW);
-        assert!(!p.polling(), "a link cut by something else is not polled");
     }
 
     #[test]
