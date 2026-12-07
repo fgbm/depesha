@@ -1733,6 +1733,19 @@ impl Store {
         Ok(uids.collect::<Result<_, _>>()?)
     }
 
+    pub(crate) fn cached_headers(&self, account_id: &str, folder: &str, uids: &[u32]) -> Result<Vec<(u32, i64, bool)>> {
+        let conn = self.read();
+        let mut stmt = conn.prepare_cached(
+            "SELECT m.uid, m.id, s.message_id IS NOT NULL FROM json_each(?3) j
+             CROSS JOIN messages m ON m.account_id = ?1 AND m.folder = ?2 AND m.uid = j.value
+             LEFT JOIN snippets s ON s.message_id = m.id",
+        )?;
+        let rows = stmt.query_map(params![account_id, folder, json_list(uids)], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     pub fn insert_message(&self, account_id: &str, folder: &str, msg: &NewMessage<'_>) -> Result<i64> {
         let mut conn = self.conn();
         let tx = conn.transaction()?;

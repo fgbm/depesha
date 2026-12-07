@@ -356,35 +356,55 @@ pub async fn load_older(conn: &mut Conn, store: &Store, account_id: &str, folder
 async fn fetch_headers(conn: &mut Conn, store: &Store, account_id: &str, folder: &str, uids: &[u32]) -> Result<usize> {
     let mut added = 0;
     for chunk in uids.chunks(BATCH) {
-        let mut headers = imap::fetch_headers(conn, chunk).await?;
-        let missing: Vec<_> = chunk
-            .iter()
-            .copied()
-            .filter(|uid| !headers.iter().any(|f| f.uid == *uid))
-            .collect();
-        imap::verify_missing_uids(conn, &missing).await?;
-        let msgs: Vec<NewMessage<'_>> = headers
-            .iter_mut()
-            .filter(|f| !f.flags.deleted)
-            .map(|f| NewMessage {
-                uid: f.uid,
-                summary: &f.summary,
-                fallback_date: f.fallback_date,
-                size: f.size,
-                flags: f.flags,
-                keywords: std::mem::take(&mut f.keywords),
-            })
-            .collect();
-        // One commit for the batch: either all of it is cached or none, and the
-        // folder's state, written after, never claims what is missing.
-        let ids = off_runtime_thread(|| store.insert_messages(account_id, folder, &msgs))?;
-        added += msgs.len();
-        // The list's preview (#177) of the letters just cached, in fetches of its own:
-        // what it cannot read costs the preview, never the headers.
-        let pairs: Vec<(i64, u32)> = ids.iter().copied().zip(msgs.iter().map(|m| m.uid)).collect();
+        let cached = off_runtime_thread(|| store.cached_headers(account_id, folder, chunk))?;
+        let known: HashSet<_> = cached.iter().map(|(uid, _, _)| *uid).collect();
+        let missing: Vec<_> = chunk.iter().copied().filter(|uid| !known.contains(uid)).collect();
+        let mut pairs = if missing.is_empty() {
+            Vec::new()
+        } else {
+            cache_headers(conn, store, account_id, folder, &missing).await?
+        };
+        // The folder checkpoint still precedes every UID in this pass, including batches
+        // committed before a disconnect. The completed pass reports all of them once.
+        added += pairs.len() + cached.len();
+        pairs.extend(
+            cached
+                .into_iter()
+                .filter_map(|(uid, id, preview)| (!preview).then_some((id, uid))),
+        );
         read_previews(conn, store, folder, &pairs).await?;
     }
     Ok(added)
+}
+
+async fn cache_headers(
+    conn: &mut Conn,
+    store: &Store,
+    account_id: &str,
+    folder: &str,
+    uids: &[u32],
+) -> Result<Vec<(i64, u32)>> {
+    let mut headers = imap::fetch_headers(conn, uids).await?;
+    let missing: Vec<_> = uids
+        .iter()
+        .copied()
+        .filter(|uid| !headers.iter().any(|f| f.uid == *uid))
+        .collect();
+    imap::verify_missing_uids(conn, &missing).await?;
+    let msgs: Vec<NewMessage<'_>> = headers
+        .iter_mut()
+        .filter(|f| !f.flags.deleted)
+        .map(|f| NewMessage {
+            uid: f.uid,
+            summary: &f.summary,
+            fallback_date: f.fallback_date,
+            size: f.size,
+            flags: f.flags,
+            keywords: std::mem::take(&mut f.keywords),
+        })
+        .collect();
+    let ids = off_runtime_thread(|| store.insert_messages(account_id, folder, &msgs))?;
+    Ok(ids.into_iter().zip(msgs.iter().map(|m| m.uid)).collect())
 }
 
 /// Reads the beginning of the text of the letters just cached (#177). A preview is a

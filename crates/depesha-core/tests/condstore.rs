@@ -92,6 +92,7 @@ enum WireReply {
     Complete(&'static str),
     Refuse(&'static str),
     Cut(&'static str),
+    Hold(tokio::sync::oneshot::Sender<()>),
 }
 
 /// The server's mailboxes and every command it got, without tags.
@@ -169,6 +170,10 @@ async fn session(stream: tokio::net::TcpStream, server: Shared) {
                     WireReply::Complete(out) => (out.to_owned(), Some("OK done")),
                     WireReply::Refuse(out) => (out.to_owned(), Some("NO try again later")),
                     WireReply::Cut(out) => (out.to_owned(), None),
+                    WireReply::Hold(started) => {
+                        started.send(()).unwrap();
+                        continue;
+                    }
                 }
             } else if server.fail_on.is_some_and(|p| cmd.starts_with(p)) {
                 server.fail_on = None;
@@ -212,8 +217,9 @@ fn respond(
         *condstore = true;
         return "* ENABLED QRESYNC\r\n".into();
     }
-    if let Some(rest) = upper.strip_prefix("SELECT ") {
-        let name = cmd[7..].split(' ').next().unwrap().trim_matches('"').to_owned();
+    if upper.starts_with("SELECT ") || upper.starts_with("EXAMINE ") {
+        let rest = cmd.split_once(' ').unwrap().1;
+        let name = rest.split(' ').next().unwrap().trim_matches('"').to_owned();
         *condstore |= rest.contains("(CONDSTORE)");
         let m = &server.folders[&name];
         let mut out = format!(
@@ -274,6 +280,14 @@ fn respond(
                     msg.uid,
                     h.len()
                 );
+            } else if items.contains("BODYSTRUCTURE") {
+                out += &format!(
+                    "* {} FETCH (UID {} BODYSTRUCTURE (\"TEXT\" \"PLAIN\" NIL NIL NIL \"7BIT\" 2 1))\r\n",
+                    i + 1,
+                    msg.uid
+                );
+            } else if items.contains("BODY.PEEK[TEXT]") {
+                out += &format!("* {} FETCH (UID {} BODY[TEXT]<0> {{2}}\r\nok)\r\n", i + 1, msg.uid);
             } else {
                 out += &format!("* {} FETCH (UID {} FLAGS ({flags}){modseq})\r\n", i + 1, msg.uid);
             }
@@ -544,6 +558,156 @@ async fn a_flag_fetch_cut_after_partial_data_keeps_cached_mail() {
 #[tokio::test]
 async fn a_flag_fetch_missing_a_live_uid_keeps_cached_mail() {
     incomplete_flag_fetch_keeps_the_cache(WireReply::Complete(PARTIAL_FLAGS)).await;
+}
+
+#[tokio::test]
+async fn a_restarted_sync_resumes_after_two_committed_header_batches() {
+    let fx = Fixture::new("CONDSTORE QRESYNC", &[("INBOX", 2)]).await;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("mail.sqlite");
+    {
+        let store = store_at(&path);
+        let mut conn = fx.connect().await;
+        assert_eq!(sync(&mut conn, &store, "INBOX").await.added, 2);
+        fx.with("INBOX", |m| {
+            for _ in 0..500 {
+                m.add(&[]);
+            }
+        });
+        fx.server.lock().unwrap().fetch_reply = Some(("UID FETCH 403:502 ", WireReply::Cut("")));
+        assert!(
+            sync::sync_folder(&mut conn, &store, "a", "INBOX", options())
+                .await
+                .is_err()
+        );
+        assert_eq!(store.known_uids("a", "INBOX").unwrap().len(), 402);
+        assert_eq!(store.folder_state("a", "INBOX").unwrap(), (7, 2));
+        assert_eq!(store.snippets_missing_count("a", "INBOX").unwrap(), 0);
+    }
+    fx.commands();
+    let store = Store::open(&path).unwrap();
+    let mut conn = fx.connect().await;
+    assert_eq!(sync(&mut conn, &store, "INBOX").await.added, 500);
+    assert_eq!(store.known_uids("a", "INBOX").unwrap().len(), 502);
+    assert_eq!(store.folder_state("a", "INBOX").unwrap(), (7, 502));
+    let commands = fx.commands();
+    let fetched: Vec<_> = commands
+        .iter()
+        .filter(|cmd| cmd.contains("BODY.PEEK[HEADER]"))
+        .collect();
+    assert_eq!(
+        fetched,
+        ["UID FETCH 403:502 (UID FLAGS RFC822.SIZE INTERNALDATE BODY.PEEK[HEADER])"]
+    );
+    for cmd in commands
+        .iter()
+        .filter(|cmd| cmd.contains("BODYSTRUCTURE") || cmd.contains("BODY.PEEK[TEXT]"))
+    {
+        let set = cmd.split_whitespace().nth(2).unwrap();
+        assert!(!(1..=402).any(|uid| in_set(set, uid, 502)), "{cmd}");
+    }
+    assert_eq!(sync(&mut conn, &store, "INBOX").await.added, 0);
+}
+
+#[tokio::test]
+async fn a_retry_reads_missing_previews_without_reading_the_headers_again() {
+    let fx = Fixture::new("CONDSTORE", &[("INBOX", 201)]).await;
+    let store = store_with(&["INBOX"]);
+    let mut conn = fx.connect().await;
+    fx.server.lock().unwrap().fetch_reply = Some(("UID FETCH 1:200 (UID BODYSTRUCTURE)", WireReply::Cut("")));
+    assert!(
+        sync::sync_folder(&mut conn, &store, "a", "INBOX", options())
+            .await
+            .is_err()
+    );
+    assert_eq!(store.known_uids("a", "INBOX").unwrap().len(), 200);
+    fx.commands();
+    let mut conn = fx.connect().await;
+    assert_eq!(sync(&mut conn, &store, "INBOX").await.added, 201);
+    assert_eq!(store.snippets_missing_count("a", "INBOX").unwrap(), 0);
+    assert_eq!(store.window_start("a", "INBOX").unwrap(), 1);
+    let commands = fx.commands();
+    let headers: Vec<_> = commands
+        .iter()
+        .filter(|cmd| cmd.contains("BODY.PEEK[HEADER]"))
+        .collect();
+    assert_eq!(
+        headers,
+        ["UID FETCH 201 (UID FLAGS RFC822.SIZE INTERNALDATE BODY.PEEK[HEADER])"]
+    );
+}
+
+#[tokio::test]
+async fn cancelling_during_the_last_preview_preserves_the_header_and_repairs_the_preview() {
+    let fx = Fixture::new("CONDSTORE", &[("INBOX", 1)]).await;
+    let store = store_with(&["INBOX"]);
+    let (started, preview) = tokio::sync::oneshot::channel();
+    fx.server.lock().unwrap().fetch_reply = Some(("UID FETCH 1 (UID BODYSTRUCTURE)", WireReply::Hold(started)));
+    {
+        let mut conn = fx.connect().await;
+        tokio::select! {
+            result = sync::sync_folder(&mut conn, &store, "a", "INBOX", options()) => panic!("{result:?}"),
+            result = preview => result.unwrap(),
+        }
+    }
+    let id = store.find_by_uid("a", "INBOX", 1).unwrap().unwrap().id;
+    assert_eq!(store.snippet(id).unwrap(), None);
+    assert_eq!(store.folder_state("a", "INBOX").unwrap(), (7, 0));
+    fx.commands();
+    let mut conn = fx.connect().await;
+    assert_eq!(sync(&mut conn, &store, "INBOX").await.added, 1);
+    assert_eq!(store.snippet(id).unwrap().as_deref(), Some("ok"));
+    assert!(!fx.commands().iter().any(|cmd| cmd.contains("BODY.PEEK[HEADER]")));
+}
+
+#[tokio::test]
+async fn eof_in_the_last_preview_keeps_mail_available_for_the_snippet_backfill() {
+    let fx = Fixture::new("CONDSTORE", &[("INBOX", 1)]).await;
+    let store = store_with(&["INBOX"]);
+    let mut conn = fx.connect().await;
+    fx.server.lock().unwrap().fetch_reply = Some((
+        "UID FETCH 1 (UID BODY.PEEK[TEXT]",
+        WireReply::Cut("* 1 FETCH (UID 1 BODY[TEXT]<0> {2}\r\n"),
+    ));
+    assert_eq!(sync(&mut conn, &store, "INBOX").await.added, 1);
+    assert!(conn.broken);
+    assert_eq!(store.folder_state("a", "INBOX").unwrap(), (7, 1));
+    let missing = store.snippets_missing("a", "INBOX", 50).unwrap();
+    let row = store.find_by_uid("a", "INBOX", 1).unwrap().unwrap();
+    assert_eq!(missing, [(row.id, 1)]);
+    fx.commands();
+    let mut conn = depesha_core::mail::Conn::Imap(fx.connect().await);
+    let read = depesha_core::mail::read_snippets(&mut conn, &store, "a", "INBOX", &[1])
+        .await
+        .unwrap();
+    assert_eq!(read, [(1, "ok".to_owned())]);
+    store.save_snippet(row.id, &read[0].1).unwrap();
+    assert!(store.snippets_missing("a", "INBOX", 50).unwrap().is_empty());
+    assert!(!fx.commands().iter().any(|cmd| cmd.contains("BODY.PEEK[HEADER]")));
+}
+
+#[tokio::test]
+async fn a_new_uidvalidity_discards_headers_committed_by_an_interrupted_pass() {
+    let fx = Fixture::new("CONDSTORE", &[("INBOX", 201)]).await;
+    let store = store_with(&["INBOX"]);
+    let mut conn = fx.connect().await;
+    fx.server.lock().unwrap().fetch_reply = Some(("UID FETCH 201 ", WireReply::Cut("")));
+    assert!(
+        sync::sync_folder(&mut conn, &store, "a", "INBOX", options())
+            .await
+            .is_err()
+    );
+    assert_eq!(store.known_uids("a", "INBOX").unwrap().len(), 200);
+    fx.with("INBOX", |m| {
+        *m = Mailbox::new(1);
+        m.uidvalidity = 8;
+    });
+    fx.commands();
+    let mut conn = fx.connect().await;
+    assert_eq!(sync(&mut conn, &store, "INBOX").await.added, 1);
+    assert_eq!(store.known_uids("a", "INBOX").unwrap(), [1]);
+    assert_eq!(store.folder_state("a", "INBOX").unwrap(), (8, 1));
+    assert!(fx.commands().iter().any(|cmd| cmd.contains("BODY.PEEK[HEADER]")));
 }
 
 #[tokio::test]
