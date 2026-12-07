@@ -1890,12 +1890,27 @@ impl Store {
     }
 
     pub fn list(&self, q: &ListQuery) -> Result<Vec<MessageRow>> {
-        let (cond, mut args) = list_filter(q);
-        args.push(i64::from(if q.limit == 0 { 100 } else { q.limit }).into());
-        args.push(i64::from(q.offset).into());
+        self.list_with_groups(q, None)
+    }
+
+    /// With local message IDs, return their conversations as they appear in this view, across all pages.
+    pub fn list_with_groups(&self, q: &ListQuery, group_ids: Option<&[i64]>) -> Result<Vec<MessageRow>> {
+        let (mut cond, mut args) = list_filter(q);
+        if let Some(ids) = group_ids {
+            cond.push_str(
+                " AND (m.account_id, m.thread) IN (SELECT target.account_id, target.thread FROM json_each(?) j
+                 CROSS JOIN messages target ON target.id = j.value)",
+            );
+            args.push(json_list(ids).into());
+            args.push((-1_i64).into());
+            args.push(0_i64.into());
+        } else {
+            args.push(i64::from(if q.limit == 0 { 100 } else { q.limit }).into());
+            args.push(i64::from(q.offset).into());
+        }
         // The list is the heaviest read: on the read connection, off the writer's lock.
         let conn = self.read();
-        if q.threads {
+        if q.threads || group_ids.is_some() {
             Self::list_threads(&conn, q, &cond, args)
         } else {
             Self::list_messages(&conn, q, &cond, args)
@@ -4421,6 +4436,91 @@ mod tests {
         // The conversation view includes my answer from Sent, oldest first.
         let conv = store.thread("a", &rows[0].thread).unwrap();
         assert_eq!(conv.iter().map(|m| m.date).collect::<Vec<_>>(), [100, 200, 300]);
+    }
+
+    #[test]
+    fn selected_conversations_match_the_scoped_list() {
+        let store = mailbox();
+        let root = with_ids("План", 100, "root@x", None);
+        let first = put(&store, "INBOX", 1, &root, false);
+        let last = put(
+            &store,
+            "INBOX",
+            2,
+            &with_ids("Re: План", 200, "reply@x", Some("root@x")),
+            true,
+        );
+        let unrelated = put(&store, "INBOX", 3, &summary("Другая тема", 300), true);
+        store
+            .replace_folders("b", &[folder("INBOX", Some(FolderRole::Inbox))])
+            .unwrap();
+        let other_account = store
+            .insert_message(
+                "b",
+                "INBOX",
+                &NewMessage {
+                    uid: 1,
+                    summary: &root,
+                    fallback_date: 0,
+                    size: 5,
+                    flags: Flags::default(),
+                    keywords: Vec::new(),
+                },
+            )
+            .unwrap();
+        assert_eq!(thread_of(&store, first), thread_of(&store, other_account));
+
+        let query = ListQuery {
+            threads: true,
+            ..Default::default()
+        };
+        let selected = |q: &ListQuery, ids: &[i64]| store.list_with_groups(q, Some(ids)).unwrap();
+        let expected = store.list(&query).unwrap().into_iter().find(|r| r.id == last).unwrap();
+        assert_eq!(expected.thread_count, 2);
+        assert!(!expected.flags.seen);
+        assert_eq!(selected(&query, &[first, last, last]), [expected]);
+        let unread = ListQuery {
+            unread_only: true,
+            ..query.clone()
+        };
+        assert_eq!(selected(&unread, &[last])[0].id, first);
+        assert!(selected(&unread, &[unrelated]).is_empty());
+        let scoped = ListQuery {
+            account_id: Some("a".into()),
+            ..query.clone()
+        };
+        assert!(selected(&scoped, &[other_account]).is_empty());
+        let sorted = ListQuery {
+            sort: vec![SortKey {
+                by: SortField::Unread,
+                desc: true,
+            }],
+            pins: vec![Pin {
+                id: unrelated,
+                unread: true,
+                flagged: false,
+            }],
+            ..scoped
+        };
+        let expected = store.list(&sorted).unwrap();
+        assert_eq!(expected[0].id, unrelated);
+        let page = ListQuery {
+            limit: 1,
+            offset: 10,
+            ..sorted
+        };
+        assert_eq!(selected(&page, &[last, unrelated]), expected);
+        for q in [&query, &page] {
+            let plan = plans(&store, || selected(q, &[first]));
+            assert!(
+                plan.iter()
+                    .any(|line| line.contains("account_id=? AND folder=? AND thread=?")),
+                "{plan:#?}"
+            );
+        }
+        store.remove_uids("a", "INBOX", &[2]).unwrap();
+        assert!(selected(&query, &[last]).is_empty());
+        assert!(selected(&query, &[]).is_empty());
     }
 
     pub(super) fn from_to(mut s: Summary, from: &str, to: &str) -> Summary {

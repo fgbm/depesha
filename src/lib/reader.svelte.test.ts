@@ -10,7 +10,8 @@ vi.mock("./theme", () => ({ applyTheme: () => {} }));
 
 import { AppStore } from "./store.svelte";
 import { boxName, unverifiedKey, unverifiedTip } from "./reader.svelte";
-import { api, flush, opened, resetFakes, row, rows } from "./testing";
+import { listenMain } from "./events";
+import { api, deferred, emit, flush, opened, resetFakes, row, rows } from "./testing";
 
 /** Letters the backend was told were read. */
 const markedSeen = () => api.setFlag.mock.calls.filter(([, change]) => change?.flag === "seen").flatMap(([ids]) => ids as number[]);
@@ -314,5 +315,71 @@ describe("a trusted sender the mailbox's server said nothing about (#167)", () =
     await flush();
     expect(s.reader.opened?.trusted_sender).toBe(false);
     expect(s.reader.opened?.why_unverified).toBe("unchecked");
+  });
+});
+
+describe("automatic read marks during a list refresh", () => {
+  it.each(["before", "after"] as const)("keeps a stable row when an older unread snapshot arrives %s the write reply", async (order) => {
+    api.messages.mockImplementation(async () => [row(1)]);
+    api.open.mockResolvedValue(opened(row(1)));
+    api.thread.mockResolvedValue([]);
+    const s = new AppStore();
+    await s.selection.setView({ kind: "folder", account_id: "a", folder: "INBOX" });
+    await listenMain(s);
+    vi.useFakeTimers();
+    await s.reader.open(1);
+    const old = deferred<ReturnType<typeof rows>>();
+    api.messages.mockReturnValueOnce(old.promise);
+    const oldReload = s.list.reload();
+    const write = deferred<void>();
+    api.setFlag.mockReturnValueOnce(write.promise);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(markedSeen()).toEqual([1]);
+    const seen = () => s.list.messages[0].flags.seen;
+    const history = [seen()];
+    if (order === "after") write.resolve();
+    await flush();
+    history.push(seen());
+    old.resolve([row(1)]);
+    await oldReload;
+    history.push(seen());
+    const current = row(1);
+    current.flags.seen = true;
+    api.messages.mockResolvedValueOnce([current]);
+    emit("mail-changed", { account_id: "a", folder: "INBOX" });
+    await vi.advanceTimersByTimeAsync(300);
+    history.push(seen());
+    if (order === "before") write.resolve();
+    await flush();
+    expect(history.at(-1)).toBe(true);
+    expect(history.slice(history.indexOf(true))).not.toContain(false);
+    await s.list.reload();
+    expect(seen()).toBe(false);
+  });
+});
+
+describe("a failed read mark while another letter opens", () => {
+  it("reports the error and follows the cache for both rows", async () => {
+    api.messages.mockImplementation(async () => [row(1), row(2)]);
+    api.open.mockImplementation(async (id: number) => opened(row(id)));
+    const write = deferred<void>();
+    api.setFlag.mockReturnValueOnce(write.promise);
+    const s = new AppStore();
+    const failed = vi.spyOn(s.ui, "fail");
+    await s.selection.setView({ kind: "folder", account_id: "a", folder: "INBOX" });
+    vi.useFakeTimers();
+    await s.reader.open(1);
+    await vi.advanceTimersByTimeAsync(1000);
+    await s.reader.open(2);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(markedSeen()).toEqual([1, 2]);
+    const second = row(2);
+    second.flags.seen = true;
+    api.messages.mockResolvedValueOnce([row(1), second]);
+    await s.list.reload();
+    write.reject(new Error("STORE refused"));
+    await flush();
+    expect(failed).toHaveBeenCalledOnce();
+    expect(s.list.messages.map((m) => m.flags.seen)).toEqual([false, true]);
   });
 });

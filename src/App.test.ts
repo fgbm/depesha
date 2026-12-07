@@ -56,9 +56,15 @@ beforeEach(async () => {
   api.people.mockResolvedValue([]);
   const target = document.createElement("div");
   document.body.append(target);
-  view = mount(App, { target });
-  flushSync();
-  await flush();
+  const init = vi.spyOn(app, "init");
+  try {
+    view = mount(App, { target });
+    flushSync();
+    expect(init).toHaveBeenCalledOnce();
+    await init.mock.results[0].value;
+  } finally {
+    init.mockRestore();
+  }
 });
 
 afterEach(() => {

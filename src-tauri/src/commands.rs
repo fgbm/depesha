@@ -525,8 +525,8 @@ pub fn folders(state: St<'_>, account_id: Option<String>) -> CmdResult<Vec<Folde
 }
 
 #[tauri::command(async)]
-pub fn messages(state: St<'_>, query: ListQuery) -> CmdResult<Vec<MessageRow>> {
-    Ok(state.store.list(&query)?)
+pub fn messages(state: St<'_>, query: ListQuery, group_ids: Option<Vec<i64>>) -> CmdResult<Vec<MessageRow>> {
+    Ok(state.store.list_with_groups(&query, group_ids.as_deref())?)
 }
 
 /// How many letters a query would show, without reading them: the number beside a plugin's

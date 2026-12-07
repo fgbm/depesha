@@ -89,3 +89,4 @@ component	src/components/MarkdownEditor.svelte	96	таблица замен ти
 component	src/components/account/AccountPage.svelte	273	сохранение текста страницы ящика по visibilitychange: hide() может не дать второй blur (#120)
 component	src/components/RichEditor.svelte	553	таблица замен типографики в визуальном письме (0.8.18): свойство replacements с таблицей от окна письма, у подписи его нет; вызов typedReplacement в onkeydown и импорт типа Replacement
 function	src/components/RichEditor.svelte::onkeydown	14	таблица замен типографики в визуальном письме (0.8.18): чтение таблицы у свойства replacements и вставка через exec рядом с обработкой картинки
+function	src/lib/list.svelte.ts::withTail	7	При смене письма-представителя строка переписки сохраняет свой ключ во время обновления списка (0.8.21).

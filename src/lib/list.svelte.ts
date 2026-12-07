@@ -116,6 +116,7 @@ export class ListController {
   private noOlder = false;
   /** Messages read or (un)flagged in this view: "Unread" and "Flagged" keep them while they are in it. */
   private keep = new Set<number>();
+  private readingThreads = new Map<string, number>();
   /** How rows read or (un)flagged in this view looked before: they keep their place in the order while they are in it. */
   private pins = new Map<number, Pin>();
   /**
@@ -182,6 +183,11 @@ export class ListController {
   mark(id: number, row?: MessageRow) {
     this.keep.add(id);
     if (row && !this.pins.has(row.id)) this.pins.set(row.id, { id: row.id, unread: !row.flags.seen, flagged: row.flags.flagged });
+  }
+
+  reading(row: MessageRow) {
+    const key = threadKey(row);
+    if (this.messages.some((m) => m.thread_count > 1 && threadKey(m) === key)) this.readingThreads.set(key, row.id);
   }
 
   /** Whether the thread of a row is unfolded in the list (#179). */
@@ -396,7 +402,7 @@ export class ListController {
    * Reloads the current list keeping as many rows as are shown now. `topOnly`, after
    * changes on the server: past `RELOAD_CAP` rows only the top is read again.
    */
-  async reload(topOnly = false) {
+  async reload(topOnly = false): Promise<void> {
     const seq = ++this.reloadSeq;
     const v = this.view;
     // The user may have switched views, or asked again, while this was loading.
@@ -413,6 +419,7 @@ export class ListController {
         try {
           const text = v.text.trim();
           const [local, totals] = text ? await Promise.all([api.search(v.text, this.sort()), this.countFound(v.text)]) : [[], null];
+          await this.refreshRetainedSeen(local, this.serverRows ?? [], stale);
           if (stale()) return;
           this.messages = this.visible(this.merge(local, this.serverRows ?? []));
           this.totals = totals;
@@ -441,16 +448,8 @@ export class ListController {
         }
         q.limit = topOnly ? Math.min(want, RELOAD_CAP) : want;
         void this.loadFilterCounts(v, stale); // beside the list, not before it
-        const rows = await api.messages(q);
+        await this.reloadRows(q, want, stale);
         if (stale()) return;
-        const before = this.messages;
-        if (rows.length < q.limit || q.limit === want) {
-          this.messages = this.held(before, this.visible(rows));
-          this.exhausted = rows.length < want;
-        } else {
-          // Only the top was read: the rows loaded below it stay as they are.
-          this.messages = this.held(before, this.visible(withTail(rows, this.messages)));
-        }
       }
       // Marks of rows no longer in the view go; the open letter and rows on their way out keep theirs.
       const ids = new Set(this.messages.map((m) => m.id));
@@ -459,6 +458,53 @@ export class ListController {
       await Promise.all([this.refreshThreads(), this.host.selection.listed(ids, v.kind === "search")]);
     } catch (e) {
       this.host.ui.fail(e);
+    }
+  }
+
+  private async reloadRows(q: ListQuery, want: number, stale: () => boolean): Promise<void> {
+    const rows = await api.messages(q);
+    if (stale()) return;
+    const partial = rows.length === q.limit && rows.length < want;
+    const [groups] = await Promise.all([
+      this.retainedGroups(rows, q),
+      this.refreshRetainedSeen(rows, this.messages, stale),
+    ]);
+    if (stale()) return;
+    const snapshots = new Map(groups.map((m) => [threadKey(m), m]));
+    if (q.threads && this.readingThreads.size) {
+      for (const m of [...rows, ...groups]) if (m.flags.seen) this.readingThreads.delete(threadKey(m));
+    }
+    const joined = partial ? withTail(rows, this.messages, !!q.threads) : rows;
+    const current = snapshots.size ? joined.map((m) => snapshots.get(threadKey(m)) ?? m) : joined;
+    this.messages = this.held(this.messages, this.visible(current));
+    if (!partial) this.exhausted = rows.length < want;
+  }
+
+  private async retainedGroups(fresh: MessageRow[], q: ListQuery) {
+    if (!q.threads || !this.readingThreads.size) return [];
+    const inPage = new Set(fresh.map(threadKey));
+    const ids = [...this.readingThreads].filter(([key]) => !inPage.has(key)).map(([, id]) => id);
+    return ids.length ? api.messages({ ...q, offset: 0, limit: ids.length }, ids) : [];
+  }
+
+  private async refreshRetainedSeen(fresh: MessageRow[], retained: MessageRow[], stale: () => boolean) {
+    if (!this.keep.size || stale()) return;
+    const singles = retained.filter((m) => m.thread_count <= 1 && this.keep.has(m.id));
+    const letters = Array.from(this.threadLetters.values()).flat().filter((m) => this.keep.has(m.id));
+    if (!singles.length && !letters.length) return;
+    const seen = new Map(fresh.map((m) => [m.id, m.flags.seen]));
+    // An unfolded letter always needs its own flag, even when it also represents a group.
+    const ids = new Set([...singles.filter((m) => !seen.has(m.id)), ...letters].map((m) => m.id));
+    const raw = ids.size ? await api.messagesById([...ids]) : [];
+    if (stale()) return;
+    const individual = new Map(raw.map((m) => [m.id, m.flags.seen]));
+    for (const m of singles) {
+      const flag = seen.get(m.id) ?? individual.get(m.id);
+      if (flag !== undefined) m.flags.seen = flag;
+    }
+    for (const m of letters) {
+      const flag = individual.get(m.id);
+      if (flag !== undefined) m.flags.seen = flag;
     }
   }
 
@@ -539,7 +585,8 @@ export class ListController {
     this.noOlder = false;
     // A reload asked for by the previous view would load this one twice.
     this.reloadSoon.cancel();
-    this.keep = new Set();
+    this.keep.clear();
+    this.readingThreads.clear();
     this.pins = new Map();
     this.serverRows = null;
     this.totals = null;
@@ -620,9 +667,10 @@ export function goingToWait(m: MessageRow): boolean {
  * The freshly read top of the list followed by the loaded rows below it. The tail starts
  * after the last row of the top as the list had it, so rows gone from the top stay gone.
  */
-function withTail(top: MessageRow[], loaded: MessageRow[]): MessageRow[] {
-  const inTop = new Set(top.map((m) => m.id));
-  const last = top.length ? loaded.findIndex((m) => m.id === top[top.length - 1].id) : -1;
+function withTail(top: MessageRow[], loaded: MessageRow[], grouped: boolean): MessageRow[] {
+  const key = (m: MessageRow) => grouped ? threadKey(m) : m.id;
+  const inTop = new Set(top.map(key));
+  const last = top.length ? loaded.findIndex((m) => key(m) === key(top[top.length - 1])) : -1;
   const from = last >= 0 ? last + 1 : Math.min(top.length, loaded.length);
-  return [...top, ...loaded.slice(from).filter((m) => !inTop.has(m.id))];
+  return [...top, ...loaded.slice(from).filter((m) => !inTop.has(key(m)))];
 }

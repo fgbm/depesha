@@ -7,6 +7,7 @@ vi.mock("./api", async (orig) => ({ ...(await orig<object>()), api: (await impor
 vi.mock("./theme", () => ({ applyTheme: () => {} }));
 
 import { AppStore } from "./store.svelte";
+import { listenMain } from "./events";
 import { RELOAD_CAP, rowsInSight, type View } from "./list.svelte";
 import { api, deferred, emit, flush, opened, resetFakes, row, rows, settings } from "./testing";
 import { registry } from "../plugin-host/registry.svelte";
@@ -395,4 +396,107 @@ describe("the verdict of a letter learned when it is opened (#108)", () => {
     s.list.verdict(7, false);
     expect(s.list.messages[0].dmarc).toBe(false);
   });
+});
+
+describe("read marks on retained rows", () => {
+  it.each(["tail", "server search"] as const)("reads the current flag in the %s on mail-changed while STORE is pending", async (view) => {
+    const cache = rows(1, RELOAD_CAP + 5);
+    const id = cache.at(-1)!.id;
+    const s = new AppStore();
+    if (view === "tail") {
+      serve(cache);
+      await s.selection.setView(inbox);
+      while (!s.list.exhausted) await s.list.loadMore();
+    } else {
+      api.search.mockResolvedValue([]);
+      api.serverSearch.mockResolvedValue([row(id)]);
+      await s.selection.setView({ kind: "search", text: "invoice" });
+      await s.list.searchServer();
+    }
+    await listenMain(s);
+    api.open.mockResolvedValue(opened(row(id)));
+    const write = deferred<void>();
+    api.setFlag.mockReturnValueOnce(write.promise);
+    vi.useFakeTimers();
+    await s.reader.open(id);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(api.setFlag).toHaveBeenCalledWith([id], { flag: "seen", value: true });
+    for (const seen of [true, false]) {
+      const current = row(id);
+      current.flags.seen = seen;
+      api.messagesById.mockResolvedValue([current]);
+      const unread = seen ? 0 : 1;
+      api.folders.mockResolvedValue([{ account_id: "a", name: "INBOX", display_name: "INBOX", role: "inbox", delimiter: "/", selectable: true, hidden: false, total: 1, unread }]);
+      emit("mail-changed", { account_id: "a", folder: "INBOX" });
+      await vi.advanceTimersByTimeAsync(450);
+      expect(s.mailboxes.folder("a", "INBOX")?.unread).toBe(unread);
+      if (view === "tail") expect(lastQuery().limit).toBe(RELOAD_CAP);
+      expect(s.list.messages.find((m) => m.id === id)?.flags.seen).toBe(seen);
+    }
+    write.resolve();
+  });
+});
+
+it("keeps a retained thread unread until the grouped list confirms every letter was read", async () => {
+  const cache = rows(1, RELOAD_CAP + 5);
+  const last = cache.length - 1;
+  cache[last] = row(cache[last].id, { thread_count: 2 });
+  const grouped = cache[last];
+  api.messages.mockImplementation(async (q: ListQuery, groupIds?: number[]) => groupIds?.length
+    ? cache.filter((m) => m.thread === grouped.thread)
+    : cache.slice(q.offset ?? 0, (q.offset ?? 0) + (q.limit ?? 200)));
+  const s = new AppStore();
+  await s.selection.setView(inbox);
+  while (!s.list.exhausted) await s.list.loadMore();
+  s.list.mark(grouped.id, grouped);
+  s.list.reading(grouped);
+  const latest = row(grouped.id);
+  latest.flags.seen = true;
+  api.messagesById.mockResolvedValue([latest]);
+  for (const [event, seen] of [false, true, true].entries()) {
+    cache[last] = { ...grouped, flags: { ...grouped.flags, seen } };
+    api.messages.mockClear();
+    await s.list.reload(true);
+    for (const [q] of api.messages.mock.calls) expect(q.limit).toBeLessThanOrEqual(RELOAD_CAP);
+    if (event === 2) expect(api.messages).toHaveBeenCalledTimes(1);
+    expect(api.loadOlder).not.toHaveBeenCalled();
+    expect(s.list.messages.at(-1)?.flags.seen).toBe(seen);
+  }
+});
+
+it.each(["insert", "remove"])("preserves grouped and individual flags when a boundary row changes (%s)", async (change) => {
+  const edge = change === "insert" ? RELOAD_CAP - 1 : RELOAD_CAP;
+  const cache = rows(1, RELOAD_CAP + 8);
+  const summary = row(cache[edge].id, { thread_count: 3 });
+  cache[edge] = summary;
+  const s = new AppStore();
+  const sub = row(9001, { thread: summary.thread });
+  const next = row(sub.id, { thread: summary.thread, thread_count: 3 });
+  api.thread.mockResolvedValue([summary, sub]);
+  api.messages.mockImplementation(async (q: ListQuery, groupIds?: number[]) => groupIds?.length
+    ? [next]
+    : cache.slice(q.offset ?? 0, (q.offset ?? 0) + (q.limit ?? 200)));
+  await s.selection.setView(inbox);
+  while (!s.list.exhausted) await s.list.loadMore();
+  await s.list.toggleThread(summary);
+  s.list.mark(sub.id, sub);
+  s.list.reading(sub);
+  const individual = { ...sub, flags: { ...sub.flags, seen: true } };
+  api.messagesById.mockResolvedValue([individual]);
+  const reread = deferred<MessageRow[]>();
+  api.thread.mockReturnValueOnce(reread.promise);
+  cache[edge] = next;
+  if (change === "insert") cache.unshift(row(9100));
+  else cache.shift();
+  api.messages.mockClear();
+  const reload = s.list.reload(true);
+  await flush();
+  expect(api.messages).toHaveBeenCalledTimes(change === "insert" ? 2 : 1);
+  if (change === "insert") expect(api.messages.mock.calls[1]).toEqual([{ ...api.messages.mock.calls[0][0], offset: 0, limit: 1 }, [sub.id]]);
+  const kept = s.list.messages.filter((m) => m.thread === summary.thread);
+  expect(kept.map((m) => [m.id, m.flags.seen])).toEqual([[next.id, false]]);
+  expect(s.list.threadRow(sub.id)?.flags.seen).toBe(true);
+  reread.resolve([summary, individual]);
+  await reload;
+  expect(s.list.threadRow(sub.id)).toBeUndefined();
 });

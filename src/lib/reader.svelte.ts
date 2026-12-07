@@ -16,7 +16,7 @@ const SEEN_MS = 1000;
 /** What the reader needs from the app store. */
 export interface ReaderHost {
   readonly mailboxes: Pick<MailboxController, "account">;
-  readonly list: Pick<ListController, "mark" | "messages">;
+  readonly list: Pick<ListController, "mark" | "reading" | "messages">;
   readonly ui: Pick<UiController, "fail">;
   /** The letter of a separate message window; null in the main window. */
   readonly windowOf: number | null;
@@ -140,13 +140,13 @@ export class Reader {
     if (seq !== this.openSeq || epoch !== this.flagEpoch) return;
     const opened = this.opened;
     if (!opened || opened.row.id !== id) return;
-    const { list } = this.host;
     const unread = this.conversation.filter((m) => !m.flags.seen && m.id !== id).map((m) => m.id);
     const ids = [...(wasUnread ? [id] : []), ...unread];
     if (!ids.length) return;
+    this.host.list.reading(opened.row);
+    // The list follows the local write via mail-changed, so an older unread snapshot cannot undo a speculative mark.
     api.setFlag(ids, { flag: "seen", value: true }).catch((e) => this.host.ui.fail(e));
     for (const m of this.conversation) if (ids.includes(m.id)) m.flags.seen = true;
-    for (const m of list.messages) if (ids.includes(m.id)) m.flags.seen = true;
   }
 
   /**
