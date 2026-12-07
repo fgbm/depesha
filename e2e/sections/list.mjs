@@ -1242,6 +1242,46 @@ export async function run() {
     await d.until("tasks closed", async () => (await d.findAll(".modal.tasks")).length === 0);
   });
 
+  await step("3.16", "офлайн: один запуск докачивает два крупных письма после паузы", async () => {
+    const [account] = await invoke("sync_overview");
+    const accountId = account.account_id;
+    const overview = async () => (await invoke("sync_overview")).find((item) => item.account_id === accountId);
+    const pause = (paused) => invoke("offline_pause", { accountId, paused });
+    const files = (enabled) => invoke("settings_patch", { patch: { offline_attachments: enabled } });
+    const settings = await invoke("settings_get");
+    const folder = "Sent";
+    const sync = () => invoke("sync_now", { accountId, folder });
+    const subjects = [`Офлайн A ${stamp}`, `Офлайн B ${stamp}`];
+    try {
+      await files(true);
+      const baseline = await d.until("offline cache caught up", async () => {
+        const o = await overview();
+        return o.offline_total > 0 && o.offline_done === o.offline_total ? o : null;
+      }, 60000);
+      await pause(true);
+      // Base64 makes each 9 MiB attachment a 12 MiB letter on the wire.
+      for (const [i, subject] of subjects.entries()) helper("big", folder, subject, String(9 * 1024 + i));
+      await sync();
+      const stopped = await overview();
+      if (!stopped.paused || stopped.offline_total !== baseline.offline_total + 2 || stopped.offline_done !== baseline.offline_done) {
+        throw new Error(`Пауза: ${JSON.stringify({ baseline, stopped })}`);
+      }
+      await pause(false);
+      await d.until("both bodies downloaded after one resume", async () => {
+        const o = await overview();
+        return !o.paused && o.offline_done === stopped.offline_total && o.offline_total === stopped.offline_total;
+      }, 45000);
+    } finally {
+      try {
+        for (const subject of subjects) helper("delete", folder, subject);
+        await sync();
+      } finally {
+        await files(settings.offline_attachments);
+        if ((await overview()).paused !== account.paused) await pause(account.paused);
+      }
+    }
+  });
+
   await step("6.3.2", "«Непрочитанные»: прочитанное письмо остаётся в списке до смены вида", async () => {
     await d.button("Непрочитанные");
     await openBySubject("Массовое письмо 619");
