@@ -16,6 +16,7 @@ use depesha_core::domain::{FlagChange, FolderRole};
 use depesha_core::idle_pace::{Dropped, IdlePace};
 use depesha_core::imap::IdleOutcome;
 use depesha_core::mail::{self, Conn};
+use depesha_core::open_timing::OpenTiming;
 use depesha_core::store::{ListQuery, Store};
 use depesha_core::sync::SyncOptions;
 use depesha_core::{Error, Result};
@@ -84,6 +85,7 @@ pub enum Work {
         /// The window and open sequence the load belongs to: a load whose sequence is
         /// no longer the window's newest is dropped before the server is asked (#71).
         gate: Option<(String, u64)>,
+        timing: Option<OpenTiming>,
     },
     /// `validity`: the folder's UIDVALIDITY when the UIDs were read from the cache; the
     /// server refuses the action when the folder was renumbered since (`FolderChanged`).
@@ -624,7 +626,10 @@ impl Worker {
         let (reply, rx) = oneshot::channel();
         // Reading a body jumps ahead of the moves waiting to run; everything else queues
         // behind them.
-        let tx = if matches!(work, Work::LoadBody { .. }) {
+        let tx = if let Work::LoadBody { timing, .. } = &work {
+            if let Some(timing) = timing {
+                timing.queued();
+            }
             &self.reads
         } else {
             &self.urgent
@@ -820,6 +825,18 @@ enum Next {
     Closed,
 }
 
+impl Next {
+    fn user((work, reply): (Work, Reply)) -> Self {
+        if let Work::LoadBody {
+            timing: Some(timing), ..
+        } = &work
+        {
+            timing.dequeued();
+        }
+        Self::User(work, reply)
+    }
+}
+
 /// Reads first (a body somebody is opening), then user actions in the order sent, then the
 /// quiet work (snoozed mail coming back, a Sent copy, a photo), then the full sync under way
 /// (`stepping`), one folder per call, and other background work last. Actions taken out of
@@ -841,26 +858,26 @@ async fn next(
 ) -> Next {
     // What a previous gather took out of the queue and did not run yet.
     if let Some((work, reply)) = deferred.pop_front() {
-        return Next::User(work, reply);
+        return Next::user((work, reply));
     }
     if let Some(until) = busy_until
         && until > tokio::time::Instant::now()
     {
         tokio::select! {
             biased;
-            item = reads.recv() => return item.map_or(Next::Closed, |(w, r)| Next::User(w, r)),
-            item = urgent.recv() => return item.map_or(Next::Closed, |(w, r)| Next::User(w, r)),
+            item = reads.recv() => return item.map_or(Next::Closed, Next::user),
+            item = urgent.recv() => return item.map_or(Next::Closed, Next::user),
             _ = tokio::time::sleep_until(until) => {}
         }
     }
     if stepping {
         match reads.try_recv() {
-            Ok((w, r)) => return Next::User(w, r),
+            Ok(pair) => return Next::user(pair),
             Err(TryRecvError::Empty) => {}
             Err(TryRecvError::Disconnected) => return Next::Closed,
         }
         match urgent.try_recv() {
-            Ok((w, r)) => return Next::User(w, r),
+            Ok(pair) => return Next::user(pair),
             Err(TryRecvError::Empty) => {}
             Err(TryRecvError::Disconnected) => return Next::Closed,
         }
@@ -874,8 +891,8 @@ async fn next(
     }
     tokio::select! {
         biased;
-        item = reads.recv() => item.map_or(Next::Closed, |(w, r)| Next::User(w, r)),
-        item = urgent.recv() => item.map_or(Next::Closed, |(w, r)| Next::User(w, r)),
+        item = reads.recv() => item.map_or(Next::Closed, Next::user),
+        item = urgent.recv() => item.map_or(Next::Closed, Next::user),
         item = quiet.recv() => item.map_or(Next::Closed, |(w, r)| Next::Quiet(w, r)),
         item = background.recv() => item.map_or(Next::Closed, Next::Background),
         _ = tick.tick() => Next::Tick,
@@ -1788,9 +1805,22 @@ async fn perform(
         Work::SyncFolder(folder) => Ok(Output::Count(
             sync_one(state, account, conn, folder, *notify_new).await?,
         )),
-        Work::LoadBody { id: msg_id, gate } => {
+        Work::LoadBody {
+            id: msg_id,
+            gate,
+            timing,
+        } => {
             let gate = gate.as_ref().map(|(window, seq)| (window.as_str(), *seq));
-            load_body_gated(conn, store, *msg_id, gate, &state.open_seq, OPENED_WINDOW).await
+            load_body_gated(
+                conn,
+                store,
+                *msg_id,
+                gate,
+                &state.open_seq,
+                OPENED_WINDOW,
+                timing.as_ref(),
+            )
+            .await
         }
         Work::SetFlag {
             folder,
@@ -2034,21 +2064,27 @@ async fn load_body_gated(
     gate: Option<(&str, u64)>,
     opens: &OpenSeqs,
     answer_window: (Duration, Duration),
+    timing: Option<&OpenTiming>,
 ) -> Result<Output> {
     // Installed before the first command and held for whatever ends the read: a body, an error,
     // or an open that moved on. Dropping it gives the connection its own pair back.
     let _window = conn.interactive_with(answer_window.0, answer_window.1);
-    let Some((window, seq)) = gate else {
-        return Ok(Output::Body(mail::load_body(conn, store, msg_id).await?));
-    };
-    // Subscribed before the gate is read: an open noted in between bumps the signal, which
-    // the wait below sees, and the recheck there settles what the read missed.
-    let mut opened = opens.subscribe();
-    if !crate::state::open_is_current(opens, window, seq) {
-        return Ok(Output::None);
-    }
     {
-        let load = mail::load_body(conn, store, msg_id);
+        let read = mail::load_body(conn, store, msg_id);
+        let load = async {
+            match timing {
+                Some(timing) => timing.scope(read).await,
+                None => read.await,
+            }
+        };
+        let Some((window, seq)) = gate else {
+            return Ok(Output::Body(load.await?));
+        };
+        // Subscribe before checking the gate to catch an open in between.
+        let mut opened = opens.subscribe();
+        if !crate::state::open_is_current(opens, window, seq) {
+            return Ok(Output::None);
+        }
         tokio::pin!(load);
         tokio::select! {
             body = &mut load => return Ok(Output::Body(body?)),
@@ -2526,7 +2562,14 @@ mod tests {
     }
 
     fn load(id: i64) -> (Work, Reply) {
-        (Work::LoadBody { id, gate: None }, oneshot::channel().0)
+        (
+            Work::LoadBody {
+                id,
+                gate: None,
+                timing: None,
+            },
+            oneshot::channel().0,
+        )
     }
 
     fn loaded(next: Next) -> Option<i64> {
@@ -2556,6 +2599,7 @@ mod tests {
             reads
                 .send((
                     Work::LoadBody {
+                        timing: None,
                         id: 1,
                         gate: Some(("main".into(), 1)),
                     },
@@ -2566,6 +2610,7 @@ mod tests {
             reads
                 .send((
                     Work::LoadBody {
+                        timing: None,
                         id: 2,
                         gate: Some(("main".into(), 2)),
                     },
@@ -2590,7 +2635,17 @@ mod tests {
     async fn a_completed_folder_keeps_its_result_when_a_read_is_ready() {
         let (reads, mut waiting) = mpsc::channel(1);
         let (reply, _answer) = oneshot::channel();
-        reads.send((Work::LoadBody { id: 1, gate: None }, reply)).await.unwrap();
+        reads
+            .send((
+                Work::LoadBody {
+                    id: 1,
+                    gate: None,
+                    timing: None,
+                },
+                reply,
+            ))
+            .await
+            .unwrap();
 
         let outcome = sync_or_read(&mut waiting, &OpenSeqs::default(), std::future::ready(Ok(Output::None))).await;
 
@@ -3719,6 +3774,85 @@ mod tests {
         .unwrap()
     }
 
+    #[tokio::test]
+    async fn queued_open_reports_wait_and_streamed_fetch_separately() {
+        let (reads, mut reads_rx) = mpsc::channel(1);
+        let (urgent, mut urgent_rx) = mpsc::channel(1);
+        let (quiet, mut quiet_rx) = mpsc::channel(1);
+        let (background, mut background_rx) = mpsc::channel(1);
+        let worker = Worker {
+            reads,
+            urgent,
+            quiet,
+            background,
+            queued: Queued::default(),
+            tasks: Arc::default(),
+            paused: Arc::default(),
+        };
+        let (store, id, _) = two_letters();
+        let account = account_at(fake_imap_streaming().await);
+        let mut conn = mail::connect(&account, &Credentials::new("u", "p")).await.unwrap();
+        let timing = OpenTiming::default();
+        let request = Work::LoadBody {
+            id,
+            gate: None,
+            timing: Some(timing.clone()),
+        };
+        let mut caller = std::pin::pin!(worker.call(request));
+        tokio::select! {
+            biased;
+            _ = &mut caller => panic!("read answered before dequeue"),
+            () = std::future::ready(()) => {}
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        let Next::User(
+            Work::LoadBody {
+                id,
+                gate: None,
+                timing: Some(dequeued),
+            },
+            reply,
+        ) = next(
+            &mut reads_rx,
+            &mut urgent_rx,
+            &mut quiet_rx,
+            &mut VecDeque::new(),
+            &mut background_rx,
+            &mut tokio::time::interval(FULL_SYNC_EVERY),
+            false,
+            None,
+        )
+        .await
+        else {
+            panic!("expected the queued open")
+        };
+        let queue_ms = timing.sample().queue_ms.expect("Worker::call timed the queue");
+        assert!(queue_ms >= 20);
+        assert_eq!(dequeued.sample().open_id, timing.sample().open_id);
+        let result = load_body_gated(
+            &mut conn,
+            &store,
+            id,
+            None,
+            &OpenSeqs::default(),
+            OPENED_WINDOW,
+            Some(&dequeued),
+        )
+        .await;
+        unheard(reply.send(result));
+        assert!(matches!(caller.await, Ok(Output::Body(raw)) if raw == long_raw()));
+        let sample = timing.sample();
+        assert_eq!(sample.queue_ms, Some(queue_ms));
+        assert_eq!(sample.fetch_attempts, 1);
+        assert!(
+            u128::from(sample.fetch_ms.unwrap()) >= CHUNK_GAP.as_millis() * long_raw().len().div_ceil(CHUNK) as u128
+        );
+        let log = crate::log_sink::logged(|| timing.finish(None));
+        assert_eq!(log.lines().count(), 1);
+        assert!(log.contains(&format!("open={} ", sample.open_id)));
+        assert!(log.contains(r#"outcome="ok""#));
+    }
+
     /// The user opens B while the server is stuck in the middle of A's answer: the read of A
     /// is let go at once, and its connection with it, so B is read on a fresh one (#71).
     #[tokio::test]
@@ -3740,6 +3874,7 @@ mod tests {
             Some(("main", 1)),
             &opens,
             OWN_WINDOW,
+            None,
         ));
         tokio::select! {
             started = fake.fetching.recv() => {
@@ -3763,7 +3898,7 @@ mod tests {
         let mut conn = mail::connect(&account, &creds).await.unwrap();
         let body = tokio::time::timeout(
             BUDGET,
-            load_body_gated(&mut conn, &store, b, Some(("main", 2)), &opens, OWN_WINDOW),
+            load_body_gated(&mut conn, &store, b, Some(("main", 2)), &opens, OWN_WINDOW, None),
         )
         .await
         .expect("B is read on a connection of its own");
@@ -3797,6 +3932,7 @@ mod tests {
             Some(("main", 1)),
             &opens,
             OWN_WINDOW,
+            None,
         ));
         tokio::select! {
             started = fake.fetching.recv() => {
@@ -3832,7 +3968,7 @@ mod tests {
 
         let read = tokio::time::timeout(
             BUDGET,
-            load_body_gated(&mut conn, &store, a, Some(("main", 1)), &opens, (SHORT, SHORT)),
+            load_body_gated(&mut conn, &store, a, Some(("main", 1)), &opens, (SHORT, SHORT), None),
         )
         .await
         .expect("an answer that fell silent is given up on inside the window of the open letter");
@@ -3848,6 +3984,7 @@ mod tests {
     #[test]
     fn an_answer_timeout_of_a_body_read_is_not_retried() {
         let read = || Work::LoadBody {
+            timing: None,
             id: 1,
             gate: Some(("main".into(), 1)),
         };
@@ -3885,6 +4022,7 @@ mod tests {
         crate::state::note_open(&opens, "main", 1);
 
         let read = Work::LoadBody {
+            timing: None,
             id: a,
             gate: Some(("main".into(), 1)),
         };
@@ -3894,7 +4032,7 @@ mod tests {
             BUDGET * 2,
             within(
                 limit,
-                load_body_gated(&mut conn, &store, a, Some(("main", 1)), &opens, (SHORT, SHORT)),
+                load_body_gated(&mut conn, &store, a, Some(("main", 1)), &opens, (SHORT, SHORT), None),
             ),
         )
         .await
@@ -3927,7 +4065,7 @@ mod tests {
             BUDGET,
             within(
                 limit,
-                load_body_gated(&mut conn, &store, a, Some(("main", 1)), &opens, (SHORT, SHORT)),
+                load_body_gated(&mut conn, &store, a, Some(("main", 1)), &opens, (SHORT, SHORT), None),
             ),
         )
         .await

@@ -3,6 +3,7 @@
     reason = "`#[tauri::command]` on an async fn expands to `let _ = …` in its glue; the commands' own code has none: it goes through `best_effort`"
 )]
 
+use depesha_core::open_timing::OpenTiming;
 use depesha_core::{best_effort, mailbox_tag, unheard};
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -1017,9 +1018,14 @@ fn headers_outcome(headers: dkim::Headers) -> &'static str {
 async fn raw_of(state: &AppState, row: &MessageRow, gate: Option<(String, u64)>) -> CmdResult<Vec<u8>> {
     // Already downloaded mail opens without the network.
     if let Some(raw) = state.store.body(row.id)? {
+        OpenTiming::cached(raw.len());
         return Ok(raw);
     }
-    let work = Work::LoadBody { id: row.id, gate };
+    let work = Work::LoadBody {
+        id: row.id,
+        gate,
+        timing: OpenTiming::current(),
+    };
     match state.worker(&row.account_id)?.run(work).await? {
         Output::Body(raw) => Ok(raw),
         // A newer open superseded this one: no body was fetched, and the window ignores it.
@@ -1062,7 +1068,24 @@ pub async fn message_open(
     allow_remote: bool,
     seq: Option<u64>,
 ) -> CmdResult<OpenedMessage> {
+    let timing = OpenTiming::default();
+    let result = timing
+        .scope(open_message(state, window, id, allow_remote, seq, &timing))
+        .await;
+    timing.finish(result.as_ref().err().map(|error| error.kind));
+    result
+}
+
+async fn open_message(
+    state: St<'_>,
+    window: tauri::Window,
+    id: i64,
+    allow_remote: bool,
+    seq: Option<u64>,
+    timing: &OpenTiming,
+) -> CmdResult<OpenedMessage> {
     let row = row(&state, id)?;
+    timing.account(&row.account_id);
     // A newer open of this window makes this one stale: its body load is dropped before
     // the server is asked (#71).
     let gate = seq.map(|seq| {
@@ -1071,6 +1094,7 @@ pub async fn message_open(
         (label, seq)
     });
     let raw = raw_of(&state, &row, gate).await?;
+    timing.received(raw.len());
     let sender = row.from.as_ref().map(|a| a.email.clone()).unwrap_or_default();
     let listed = !sender.is_empty() && state.store.is_trusted_sender(&sender)?;
     // Anyone can write a trusted address into From: the trust holds only for a sender
@@ -5172,7 +5196,7 @@ mod tests {
     fn message_open_asks_the_shared_check_for_drafts() {
         let source = include_str!("commands.rs");
         let open = source
-            .split("pub async fn message_open(")
+            .split("async fn open_message(")
             .nth(1)
             .unwrap()
             .split("\n}\n")

@@ -139,6 +139,7 @@ pub async fn load_body(conn: &mut Conn, store: &Store, id: i64) -> Result<Vec<u8
         Conn::Imap(c) => sync::load_body(c, store, id).await,
         Conn::Ews(s) => {
             if let Some(raw) = store.body(id)? {
+                crate::open_timing::OpenTiming::cached(raw.len());
                 return Ok(raw);
             }
             let row = store.get(id)?.ok_or(Error::NotFound)?;

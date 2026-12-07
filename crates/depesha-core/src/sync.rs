@@ -508,11 +508,12 @@ fn found_rows(store: &Store, account_id: &str, folder: &str, q: &SearchQuery, ui
 /// Raw message from the cache, downloaded and indexed on first access.
 pub async fn load_body(conn: &mut Conn, store: &Store, id: i64) -> Result<Vec<u8>> {
     if let Some(raw) = store.body(id)? {
+        crate::open_timing::OpenTiming::cached(raw.len());
         return Ok(raw);
     }
     let (row, validity) = store.get_at(id)?.ok_or(Error::NotFound)?;
     imap::examine_at(conn, &row.folder, validity).await?;
-    let raw = imap::fetch_raw_selected(conn, row.uid).await?;
+    let raw = crate::open_timing::OpenTiming::fetching(imap::fetch_raw_selected(conn, row.uid)).await?;
     store.save_body(id, &raw, &message::index_text(&raw))?;
     Ok(raw)
 }

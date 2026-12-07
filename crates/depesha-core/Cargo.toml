@@ -47,6 +47,7 @@ ts-rs = { version = "12", default-features = false, features = ["serde-compat", 
 x509-parser = "0.18.1"
 
 [dev-dependencies]
+tokio = { version = "1.53.1", features = ["test-util"] }
 # Tests count the statements and commits an operation runs.
 rusqlite = { version = "0.40.2", features = ["bundled", "functions", "trace"] }
 # The table of the corpus of letters is JSON (0.8.13, 7.1 Б).

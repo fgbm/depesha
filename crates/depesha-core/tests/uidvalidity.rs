@@ -279,3 +279,41 @@ async fn first_sync_replaces_a_cached_uid_of_unknown_generation() {
         .unwrap();
     assert_eq!(body, NEW_BODY.as_bytes());
 }
+
+#[tokio::test]
+async fn timing_counts_only_wire_fetches_for_cold_and_cached_reads() {
+    use depesha_core::open_timing::OpenTiming;
+    use std::time::Duration;
+
+    for queue_delay in [Duration::ZERO, Duration::from_millis(20)] {
+        let mut fixture = Fixture::new(Some(OLD), OLD).await;
+        let id = fixture.id.unwrap();
+        for cached in [false, true] {
+            let timing = OpenTiming::default();
+            if !cached {
+                timing.queued();
+                if !queue_delay.is_zero() {
+                    tokio::time::sleep(queue_delay).await;
+                }
+                timing.dequeued();
+            }
+            let raw = timing
+                .scope(mail::load_body(&mut fixture.conn, &fixture.store, id))
+                .await
+                .unwrap();
+            let sample = timing.sample();
+            println!("cached={cached} queue_delay={queue_delay:?} {sample:?}");
+            assert_eq!(raw, OLD_BODY.as_bytes());
+            assert_eq!(sample.fetch_attempts, u32::from(!cached));
+            assert_eq!(sample.fetch_ms.is_some(), !cached);
+            assert_eq!(sample.queue_ms.is_some(), !cached);
+            assert!(sample.total_ms >= sample.queue_ms.unwrap_or(0) + sample.fetch_ms.unwrap_or(0));
+            if !cached {
+                assert!(u128::from(sample.queue_ms.unwrap()) >= queue_delay.as_millis());
+            }
+        }
+        drop(fixture.conn);
+        let wire = fixture.server.await.unwrap();
+        assert_eq!(wire.iter().filter(|line| line.starts_with("UID FETCH")).count(), 1);
+    }
+}
