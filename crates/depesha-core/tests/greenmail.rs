@@ -1,5 +1,5 @@
 //! End-to-end check against GreenMail, see compose.test.yaml.
-//! Skipped unless DEPESHA_IT=1.
+//! Cases that connect to GreenMail require DEPESHA_IT=1.
 
 #![cfg(test)]
 #![allow(
@@ -361,21 +361,48 @@ async fn untrusted_certificate_can_be_pinned() {
 
 #[tokio::test]
 async fn refuses_plaintext_when_starttls_missing() {
-    if !enabled() {
-        return;
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    use tokio::net::TcpListener;
+
+    async fn peer(greeting: &'static [u8], reply: fn(&str) -> String) -> (ServerConfig, tokio::task::JoinHandle<()>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let server = ServerConfig::new("127.0.0.1", listener.local_addr().unwrap().port(), Security::StartTls);
+        let task = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            socket.write_all(greeting).await.unwrap();
+            let mut reader = BufReader::new(socket);
+            let mut line = String::new();
+            reader.read_line(&mut line).await.unwrap();
+            reader
+                .get_mut()
+                .write_all(reply(line.trim_end()).as_bytes())
+                .await
+                .unwrap();
+            line.clear();
+            assert_eq!(reader.read_line(&mut line).await.unwrap(), 0, "{line}");
+        });
+        (server, task)
     }
-    // GreenMail's plain ports do not offer STARTTLS, like a misconfigured Exchange receive connector.
-    let server = ServerConfig::new("127.0.0.1", 3025, Security::StartTls);
-    let err = smtp::check(&server, &Credentials::new("bob", "secret"))
-        .await
-        .unwrap_err();
+
+    let credentials = Credentials::new("bob", "secret");
+    let (server, smtp_peer) = peer(b"220 localhost ESMTP ready\r\n", |command| {
+        assert!(command.starts_with("EHLO "), "{command}");
+        "250-localhost\r\n250 AUTH PLAIN LOGIN\r\n".into()
+    })
+    .await;
+    let err = smtp::check(&server, &credentials).await.unwrap_err();
     assert!(matches!(err, depesha_core::Error::NoTls), "{err:?}");
-    let server = ServerConfig::new("127.0.0.1", 3143, Security::StartTls);
-    let err = imap::connect(&server, &Credentials::new("bob", "secret"))
-        .await
-        .err()
-        .unwrap();
+    smtp_peer.await.unwrap();
+
+    let (server, imap_peer) = peer(b"* OK IMAP ready\r\n", |command| {
+        let (tag, verb) = command.split_once(' ').unwrap();
+        assert_eq!(verb, "STARTTLS");
+        format!("{tag} BAD STARTTLS unavailable\r\n")
+    })
+    .await;
+    let err = imap::connect(&server, &credentials).await.err().unwrap();
     assert!(matches!(err, depesha_core::Error::NoTls), "{err:?}");
+    imap_peer.await.unwrap();
 }
 
 fn letter(kind: &str, n: usize) -> Vec<u8> {
