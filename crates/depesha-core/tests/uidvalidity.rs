@@ -17,7 +17,7 @@ const UID: u32 = 7;
 const OLD_BODY: &str = "Subject: Cached letter\r\n\r\nOriginal content.\r\n";
 const NEW_BODY: &str = "Subject: Other letter\r\n\r\nDifferent content.\r\n";
 
-async fn serve(socket: TcpStream, validity: u32) -> Vec<String> {
+async fn serve(socket: TcpStream, validity: u32, mut omit_first_body: bool) -> Vec<String> {
     let (input, mut output) = socket.into_split();
     output.write_all(b"* OK ready\r\n").await.unwrap();
     let mut lines = BufReader::new(input).lines();
@@ -35,6 +35,9 @@ async fn serve(socket: TcpStream, validity: u32) -> Vec<String> {
             _ if command.starts_with("UID SEARCH UID 1:") => "* SEARCH 6\r\n".to_owned(),
             _ if command.starts_with("UID SEARCH ") => format!("* SEARCH {UID}\r\n"),
             _ if command.ends_with("(UID FLAGS)") => format!("* 1 FETCH (UID {UID} FLAGS ())\r\n"),
+            _ if command.ends_with("(UID BODY.PEEK[])") && std::mem::take(&mut omit_first_body) => {
+                format!("* 1 FETCH (UID {UID})\r\n")
+            }
             _ if command.ends_with("(UID BODY.PEEK[])") => {
                 let body = if validity == OLD { OLD_BODY } else { NEW_BODY };
                 format!("* 1 FETCH (UID {UID} BODY[] {{{}}}\r\n{body})\r\n", body.len())
@@ -73,11 +76,15 @@ struct Fixture {
 
 impl Fixture {
     async fn new(cached_validity: Option<u32>, observed_validity: u32) -> Self {
+        Self::with_omitted_body(cached_validity, observed_validity, false).await
+    }
+
+    async fn with_omitted_body(cached_validity: Option<u32>, observed_validity: u32, omit_first_body: bool) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         let server = tokio::spawn(async move {
             let (socket, _) = listener.accept().await.unwrap();
-            serve(socket, observed_validity).await
+            serve(socket, observed_validity, omit_first_body).await
         });
         let config = ServerConfig::new("127.0.0.1", port, Security::Plain);
         let conn = imap::connect(&config, &Credentials::new("user", "test")).await.unwrap();
@@ -165,6 +172,23 @@ async fn a_body_already_cached_can_be_opened_after_the_server_recreates_the_fold
 
     assert_eq!(body, OLD_BODY.as_bytes());
     fixture.assert_no_uid_commands().await;
+}
+
+#[tokio::test]
+async fn offline_prefetch_retries_a_live_message_omitted_from_a_successful_fetch() {
+    let mut fixture = Fixture::with_omitted_body(Some(OLD), OLD, true).await;
+    let id = fixture.id.unwrap();
+    let messages = [(id, UID)];
+    let first = mail::prefetch_bodies(&mut fixture.conn, &fixture.store, FOLDER, &messages).await;
+    assert!(matches!(first, Err(Error::Protocol(_))), "{first:?}");
+    assert!(fixture.store.body(id).unwrap().is_none());
+    assert_eq!(
+        mail::prefetch_bodies(&mut fixture.conn, &fixture.store, FOLDER, &messages)
+            .await
+            .unwrap(),
+        1
+    );
+    assert_eq!(fixture.store.body(id).unwrap().unwrap(), OLD_BODY.as_bytes());
 }
 
 #[tokio::test]

@@ -29,13 +29,6 @@ use crate::state::{AccountStatus, AppState, OpenSeqs, lock};
 use crate::tr;
 
 const FULL_SYNC_EVERY: Duration = Duration::from_secs(5 * 60);
-/// Messages downloaded for offline reading per round: user actions wait for a
-/// round at most, they are queued between rounds.
-const PREFETCH_BATCH: u32 = 25;
-/// A prefetch batch is bounded by bytes too: with attachments, 25 messages can be hundreds
-/// of megabytes, and the whole mailbox waits for them. A short batch lets a body somebody
-/// opens (or their next action) run between them.
-const PREFETCH_BYTES: u64 = 20 * 1024 * 1024;
 /// Letters whose preview text one round reads (#177): a small batch keeps the mailbox's
 /// queue free for the sync and for sending, between rounds.
 const SNIPPET_BATCH: u32 = 50;
@@ -2145,23 +2138,8 @@ async fn prefetch(state: &AppState, conn: &mut Conn, account_id: &str, failed: &
     };
     let files = settings.offline_attachments;
     let store = &state.store;
-    // A batch bounded by bytes as well as by count: a short one leaves the mailbox's queue
-    // free for a body somebody opens between them.
-    let mut batch: Vec<(i64, String, u32)> = Vec::new();
-    let mut bytes = 0u64;
-    for (id, folder, uid, size) in store.bodies_missing(account_id, since, files, PREFETCH_BATCH)? {
-        // A letter whose download already timed out on this slow link is not picked
-        // again: it would fill every round. It loads when opened.
-        if failed.contains(&id) {
-            continue;
-        }
-        if !batch.is_empty() && bytes + u64::from(size) > PREFETCH_BYTES {
-            break;
-        }
-        bytes += u64::from(size);
-        batch.push((id, folder, uid));
-    }
-    if batch.is_empty() {
+    let batch = store.offline_batch(account_id, since, files, failed)?;
+    if batch.messages.is_empty() {
         state.task_done(&key);
         return Ok(Output::Count(0));
     }
@@ -2177,7 +2155,7 @@ async fn prefetch(state: &AppState, conn: &mut Conn, account_id: &str, failed: &
     );
 
     let mut by_folder: Vec<(String, Vec<(i64, u32)>)> = Vec::new();
-    for (id, folder, uid) in &batch {
+    for (id, folder, uid, _) in &batch.messages {
         match by_folder.iter_mut().find(|(f, _)| f == folder) {
             Some((_, list)) => list.push((*id, *uid)),
             None => by_folder.push((folder.clone(), vec![(*id, *uid)])),
@@ -2185,11 +2163,10 @@ async fn prefetch(state: &AppState, conn: &mut Conn, account_id: &str, failed: &
     }
     let mut saved = 0;
     for (folder, messages) in &by_folder {
-        // Marked before the fetch: if the batch times out here, the future is dropped and
-        // the marks stay, so the same letters are not tried again next round. A fetch that
-        // came back (saved or failed on a dropped link) clears them: only a stall sticks.
+        // Dropping a stalled fetch leaves its IDs excluded from later batches.
         failed.extend(messages.iter().map(|(id, _)| *id));
         match mail::prefetch_bodies(conn, store, folder, messages).await {
+            Ok(0) => {}
             Ok(n) => {
                 saved += n;
                 for (id, _) in messages {
@@ -2204,10 +2181,7 @@ async fn prefetch(state: &AppState, conn: &mut Conn, account_id: &str, failed: &
             }
         }
     }
-    // Done only when the count was short of the limit and the byte cap did not cut it: a
-    // batch stopped at the cap has more behind it.
-    let last = saved == 0 || (batch.len() < PREFETCH_BATCH as usize && bytes < PREFETCH_BYTES);
-    if last {
+    if !batch.has_more {
         state.task_done(&key);
     } else {
         // Counted once a batch: what it saved is added, not counted again.
@@ -2223,7 +2197,7 @@ async fn prefetch(state: &AppState, conn: &mut Conn, account_id: &str, failed: &
     }
     // The cache got text to search in.
     state.emit("offline-progress", json!({ "account_id": account_id }));
-    Ok(Output::Count(if last { 0 } else { saved }))
+    Ok(Output::Count(usize::from(batch.has_more)))
 }
 
 /// Returns how many messages came new.

@@ -170,7 +170,14 @@ pub async fn prefetch_bodies(conn: &mut Conn, store: &Store, folder: &str, messa
             }
             let uids: Vec<u32> = rows.iter().map(|(row, _)| row.uid).collect();
             imap::examine_at(c, folder, *validity).await?;
-            for (uid, raw) in imap::fetch_raw_many_selected(c, &uids).await? {
+            let bodies = imap::fetch_raw_many_selected(c, &uids).await?;
+            let missing: Vec<_> = uids
+                .iter()
+                .copied()
+                .filter(|uid| !bodies.iter().any(|(got, _)| got == uid))
+                .collect();
+            imap::verify_missing_uids(c, &missing).await?;
+            for (uid, raw) in bodies {
                 if let Some((row, _)) = rows.iter().find(|(row, _)| row.uid == uid) {
                     store.save_body(row.id, &raw, &message::index_text(&raw))?;
                     saved += 1;

@@ -783,6 +783,11 @@ pub struct Voice {
 /// setting: the offline window is not narrowed here. A letter that stalls the download
 /// (a slow link, a timeout) is given up on by the prefetch itself.
 const OFFLINE_MAX_SIZE: u32 = 25 * 1024 * 1024;
+
+pub struct OfflineBatch {
+    pub messages: Vec<(i64, String, u32, u32)>,
+    pub has_more: bool,
+}
 /// Largest message without attachments downloaded for offline reading: bigger ones
 /// carry files the server did not mark as attachments.
 const OFFLINE_MAX_TEXT: u32 = 2 * 1024 * 1024;
@@ -2224,11 +2229,6 @@ impl Store {
         )
     }
 
-    /// Offline messages whose text is not downloaded yet, newest first: `(id, folder, uid)`.
-    /// Goes from the newest down and stops at `limit`.
-    /// `(id, folder, uid, size)` of the newest messages whose text is not downloaded yet.
-    /// The size lets the caller bound a batch by bytes: with attachments one batch can be
-    /// hundreds of megabytes.
     pub fn bodies_missing(
         &self,
         account_id: &str,
@@ -2236,18 +2236,59 @@ impl Store {
         attachments: bool,
         limit: u32,
     ) -> Result<Vec<(i64, String, u32, u32)>> {
+        Ok(self
+            .select_offline_batch(account_id, since, attachments, (limit, u64::MAX), &HashSet::new())?
+            .messages)
+    }
+
+    pub fn offline_batch(
+        &self,
+        account_id: &str,
+        since: i64,
+        attachments: bool,
+        stalled: &HashSet<i64>,
+    ) -> Result<OfflineBatch> {
+        self.select_offline_batch(account_id, since, attachments, (25, 20 * 1024 * 1024), stalled)
+    }
+
+    fn select_offline_batch(
+        &self,
+        account_id: &str,
+        since: i64,
+        attachments: bool,
+        (count, byte_limit): (u32, u64),
+        stalled: &HashSet<i64>,
+    ) -> Result<OfflineBatch> {
         let sql = format!(
             "SELECT m.id, m.folder, m.uid, m.size FROM messages m
              WHERE {} AND NOT EXISTS (SELECT 1 FROM bodies b WHERE b.message_id = m.id)
-             ORDER BY m.date DESC LIMIT ?3",
+             ORDER BY m.date DESC",
             Self::offline_cond(attachments)
         );
         let conn = self.conn();
         let mut stmt = conn.prepare_cached(&sql)?;
-        let rows = stmt.query_map(params![account_id, since, limit], |r| {
-            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
-        })?;
-        Ok(rows.collect::<Result<_, _>>()?)
+        let mut rows = stmt.query(params![account_id, since])?;
+        let mut batch = OfflineBatch {
+            messages: Vec::new(),
+            has_more: false,
+        };
+        let mut bytes = 0u64;
+        while let Some(row) = rows.next()? {
+            let id = row.get(0)?;
+            if stalled.contains(&id) {
+                continue;
+            }
+            let size: u32 = row.get(3)?;
+            if batch.messages.len() == count as usize
+                || (!batch.messages.is_empty() && bytes + u64::from(size) > byte_limit)
+            {
+                batch.has_more = true;
+                break;
+            }
+            bytes += u64::from(size);
+            batch.messages.push((id, row.get(1)?, row.get(2)?, size));
+        }
+        Ok(batch)
     }
 
     /// Offline messages with their text downloaded, and all of them. The downloaded
@@ -4126,6 +4167,62 @@ mod tests {
         store.settle_flags("a", "INBOX", &[7]);
         store.update_flags("a", "INBOX", &server(false)).unwrap();
         assert!(!seen(&store));
+    }
+
+    #[test]
+    fn offline_batches_continue_past_the_byte_limit_and_stalled_letters() {
+        let store = mailbox();
+        let mut stalled = HashSet::new();
+        for uid in 1..=28 {
+            let item = NewMessage {
+                uid,
+                summary: &summary("Offline", i64::from(uid)),
+                fallback_date: 0,
+                size: 12 * 1024 * 1024,
+                flags: Flags::default(),
+                keywords: Vec::new(),
+            };
+            let id = store.insert_message("a", "INBOX", &item).unwrap();
+            if uid > 3 {
+                stalled.insert(id);
+            }
+        }
+        for uid in [3, 2, 1] {
+            let batch = store.offline_batch("a", 0, true, &stalled).unwrap();
+            assert_eq!(batch.messages.len(), 1);
+            let (id, _, actual, _) = batch.messages[0];
+            assert_eq!(actual, uid);
+            assert_eq!(batch.has_more, uid != 1);
+            store.save_body(id, b"raw", "text").unwrap();
+        }
+        let empty = store.offline_batch("a", 0, true, &stalled).unwrap();
+        assert!(empty.messages.is_empty() && !empty.has_more);
+    }
+
+    #[test]
+    fn offline_batches_accept_exact_budget_and_single_larger_message() {
+        let store = mailbox();
+        for (uid, size) in [(1, 21), (2, 10), (3, 10)] {
+            let item = NewMessage {
+                uid,
+                summary: &summary("Offline", i64::from(uid)),
+                fallback_date: 0,
+                size: size * 1024 * 1024,
+                flags: Flags::default(),
+                keywords: Vec::new(),
+            };
+            store.insert_message("a", "INBOX", &item).unwrap();
+        }
+        let first = store.offline_batch("a", 0, true, &HashSet::new()).unwrap();
+        assert_eq!(first.messages.len(), 2);
+        assert!(first.has_more);
+        for (id, _, _, _) in first.messages {
+            store.save_body(id, b"raw", "text").unwrap();
+        }
+        let last = store.offline_batch("a", 0, true, &HashSet::new()).unwrap();
+        assert_eq!(last.messages.len(), 1);
+        assert_eq!(last.messages[0].2, 1);
+        assert!(!last.has_more);
     }
 
     #[test]
