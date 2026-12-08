@@ -31,6 +31,8 @@ pub use people::{
     Added, AddressRow, Forgotten, HintCount, HintState, Merge, Merged, Person, PersonAddress, PersonRow, SAME_PERSON,
     Snapshot, Split, Suggestion,
 };
+mod reader;
+pub use reader::{LetterId, Page, Reader};
 mod sent_copies;
 pub use sent_copies::{NewSentCopy, SentCopy, StuckCopy};
 mod server;
