@@ -858,7 +858,7 @@ impl AttributeBudget {
 
     fn spend(&self, bytes: usize, kept: usize) -> Option<()> {
         self.left
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |left| {
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |left| {
                 left.checked_sub(bytes).filter(|left| *left >= kept)
             })
             .ok()
