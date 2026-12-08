@@ -183,6 +183,7 @@ jobs:
       - run: scripts/stand-lock.test.sh
       - run: npx vitest run
       - run: cargo test -p depesha-core
+      - run: cargo test -p depesha-mcp
       - run: cargo test -p depesha --lib
 
   integration:
@@ -380,6 +381,7 @@ jobs:
           cache: npm
       - run: npm ci
       - run: cargo test -p depesha-core --lib
+      - run: cargo test -p depesha-mcp
       # The code behind `cfg(windows)` is not compiled by the Linux job's clippy.
       - if: runner.os == 'Windows'
         run: cargo clippy -p depesha --lib -- -D warnings

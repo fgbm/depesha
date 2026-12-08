@@ -176,7 +176,7 @@ if [[ "${1:-}" == "--changed" || "${1:-}" == "--ci" ]]; then
     # The crate tests recompile the changed crate and its dependents — the slow part of a one-line
     # edit; they run in CI's check job on main. gen-types above already compiles the depesha --lib
     # test binary, so a filtered run adds little here.
-    echo "cargo test -p depesha-core и -p depesha --lib идут в CI на main (check)."
+    echo "cargo test -p depesha-core, -p depesha-mcp и -p depesha --lib идут в CI на main (check)."
   fi
   if [[ -n $front ]]; then
     step "метрики фронтенда"
@@ -291,6 +291,7 @@ step "главный чанк фронтенда"
 scripts/frontend-bundle.sh
 step "cargo test (unit + scripted Exchange SMTP)"
 cargo test -p depesha-core
+cargo test -p depesha-mcp
 cargo test -p depesha --lib
 
 if [[ "${1:-}" == "--fast" ]]; then
