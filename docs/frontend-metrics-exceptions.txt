@@ -48,7 +48,7 @@ component	src/components/reader/ThreadLetter.svelte	342	карточка вст�
 function	src/lib/searchSuggest.ts::folderCompletions	20	папка с ролью — по имени из боковой панели, серверное имя в title, без повтора одинаковых подсказок (А11)
 function	src/lib/markdown/markdownEditor.ts::decorate	30	картинка в тексте письма (data:) — одно целое для каретки и Backspace, её base64 не показывается: decorate отдаёт рядом с украшениями и неделимые отрезки, кусок «atom» не украшается, «data» — значок вместо адреса
 component	src/components/prefs/RowControl.svelte	127	плитки оформления в выбранной светлоте: lightOf и themeOf (0.8.12)
-function	src/lib/testing.ts::settings	43	новое поле настроек look (0.8.12); поле порога вопроса о массовом действии bulk_ask_above (#196)
+function	src/lib/testing.ts::settings	44	новое поле настроек look (0.8.12); поле порога вопроса о массовом действии bulk_ask_above (#196); поле meeting_letter: что делается с приглашением после ответа
 function	src/lib/theme.ts::applyTheme	12	оформление отдельно от светлоты и «как в системе» вслед за системой (0.8.12)
 function	src/lib/theme.ts::themeOf	6	возврат «Снега» и «Графита»: прежние темы, ставшие оформлением «Снег», переносятся в него (0.8.13)
 component	src/components/Accounts.svelte	155	общая страница «Ящики»: строка открывает страницу ящика, стрелки порядка от двух ящиков (0.8.12, 3.4 А; А18)
@@ -74,7 +74,7 @@ function	src/components/MailFrame.svelte::onMessage	35	ветка высоты �
 component	src/components/reader/ReaderBody.svelte	196	карточка письма в цепочке без нижней границы 420 px: класс .body.fit и проп fit до кадра (А7)
 function	src/lib/frameRelay.ts::frameMessage	17	сообщение о высоте письма (А7): число в пределах FRAME_MAX_HEIGHT
 function	src/lib/frameRelay.test.ts::frameEnv	59	подделка кадра для проверки высоты письма (А7): тело, часы и ResizeObserver рядом с прежними ссылкой, наведением и клавишами; выбор текста письма для проверки меню правой кнопки
-function	src/lib/events.ts::listenMain	66	строка списка получает логотип отправителя сразу после открытия письма (0.8.13, 4.1 Б): подписка на letter-verdict и вызов app.list.verdict
+function	src/lib/events.ts::listenMain	67	строка списка получает логотип отправителя сразу после открытия письма (0.8.13, 4.1 Б): подписка на letter-verdict и вызов app.list.verdict; подписка meeting-put-away: письмо-приглашение убрано после ответа, тот же тост с отменой
 component	src/components/OutboxBroken.svelte	52	строка повреждённого письма в «Исходящих» (#146); -webkit-user-select рядом с user-select: WebKitGTK знает только префиксное имя, и выделение этого текста на Linux не работало
 component	src/components/account/SignatureEditor.svelte	259	текст подписи в настройках ящика; -webkit-user-select рядом с user-select: WebKitGTK знает только префиксное имя, и выделение этого текста на Linux не работало
 component	src/components/viewer/PdfView.svelte	232	текстовый слой страницы PDF, по которому идёт выделение; -webkit-user-select рядом с user-select: WebKitGTK знает только префиксное имя, и выделение этого текста на Linux не работало

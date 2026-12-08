@@ -1364,7 +1364,7 @@ fn undo_runs(m: &Moved) -> [(Vec<String>, bool); 2] {
     [(read, false), (unread, true)]
 }
 
-async fn move_group(
+pub(crate) async fn move_group(
     state: &AppState,
     (account_id, from, validity): &(String, String, u32),
     rows: &[MessageRow],
@@ -1430,7 +1430,7 @@ pub async fn folder_create(state: St<'_>, account_id: String, parent: Option<Str
 }
 
 /// The folder with this role, created under `name` when the server has none.
-async fn role_folder(state: &AppState, account_id: &str, role: FolderRole, name: &str) -> CmdResult<String> {
+pub(crate) async fn role_folder(state: &AppState, account_id: &str, role: FolderRole, name: &str) -> CmdResult<String> {
     if let Some(f) = state.store.folder_by_role(account_id, role)? {
         return Ok(f);
     }

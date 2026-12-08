@@ -73,6 +73,7 @@ export const settings = (): Settings => ({
   offline_attachments: false,
   sender_logos: true,
   letter_view: "sender",
+  meeting_letter: "stay",
   default_account_id: null,
   attachments_dir: "",
   list_sort: [],

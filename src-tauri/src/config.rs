@@ -99,6 +99,10 @@ pub struct Settings {
     /// default), `markdown` or `text` when the letter has it. A letter's switch overrides it.
     #[cfg_attr(test, ts(type = "\"sender\" | \"html\" | \"markdown\" | \"text\""))]
     pub letter_view: String,
+    /// What becomes of a meeting invitation in the inbox once its answer is sent: `stay`
+    /// (default), `archive` or `trash`.
+    #[cfg_attr(test, ts(type = "\"stay\" | \"archive\" | \"trash\""))]
+    pub meeting_letter: String,
     /// Which mailbox new letters are written from; none follows the context (the open
     /// folder or letter, else the first mailbox). Answers and forwards are unaffected.
     pub default_account_id: Option<String>,
@@ -173,6 +177,7 @@ impl Default for Settings {
             image_max_px: 1600,
             compose_format: BodyFormat::Html,
             letter_view: "sender".into(),
+            meeting_letter: "stay".into(),
             default_account_id: None,
             quota_warn: true,
             quota_levels: [90, 95],

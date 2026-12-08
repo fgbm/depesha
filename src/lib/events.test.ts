@@ -160,6 +160,29 @@ describe("toasts after an answer that archives its letter (#106)", () => {
   });
 });
 
+describe("toasts after an answer that puts the invitation away", () => {
+  const moved = { account_id: "a", from: "INBOX", to: "Archive", message_ids: ["m"] };
+  let toast: ReturnType<typeof vi.fn>;
+  beforeEach(async () => {
+    resetFakes();
+    api.undo.mockClear();
+    toast = vi.fn();
+    const app = { compose: { windows: [] }, settingsCtl: { settings: {} }, mailboxes: { accounts: [] }, actions: { lastUndo: null }, ui: { toast, fail: vi.fn() }, selection: { reload: vi.fn() } };
+    await listenMain(app as never);
+  });
+
+  it("puts the invitation away with a toast of its own and the same undo", async () => {
+    emit("meeting-put-away", { to: "archive", moved });
+    emit("meeting-put-away", { to: "trash", moved });
+    await flush();
+    expect(toast.mock.calls[0][0]).toBe("The invitation is in the archive");
+    expect(toast.mock.calls[1][0]).toBe("The invitation is in the trash");
+    toast.mock.calls[0][2].run();
+    await flush();
+    expect(api.undo).toHaveBeenCalledWith([moved]);
+  });
+});
+
 describe("toasts after an answer that parks its letter (#106)", () => {
   let app: { actions: { lastUndo: unknown } };
   let toast: ReturnType<typeof vi.fn>;

@@ -1119,6 +1119,11 @@ compose_format: BodyFormat,
  */
 letter_view: "sender" | "html" | "markdown" | "text", 
 /**
+ * What becomes of a meeting invitation in the inbox once its answer is sent: `stay`
+ * (default), `archive` or `trash`.
+ */
+meeting_letter: "stay" | "archive" | "trash", 
+/**
  * Which mailbox new letters are written from; none follows the context (the open
  * folder or letter, else the first mailbox). Answers and forwards are unaffected.
  */

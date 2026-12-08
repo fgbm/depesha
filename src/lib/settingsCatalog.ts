@@ -196,6 +196,21 @@ const R = {
     options: letterViews,
     hint: () => t("settings.letterView.hint"),
   },
+  meeting_letter: {
+    id: "meeting_letter",
+    kind: "choice",
+    key: "meeting_letter",
+    label: () => t("settings.meetingLetter"),
+    options: () => [
+      { value: "stay", label: () => t("settings.meetingLetter.stay") },
+      { value: "archive", label: () => t("settings.meetingLetter.archive") },
+      { value: "trash", label: () => t("settings.meetingLetter.trash") },
+    ],
+    hint: (s) => (s.meeting_letter === "stay" ? null : t("settings.meetingLetter.hint")),
+    // The answer works only on Exchange by EWS: elsewhere the row would do nothing.
+    visible: (_s, c) => c.accounts.some((a) => !!a.ews),
+    also: () => [t("settings.meetingLetter.meeting"), t("settings.meetingLetter.calendar"), t("settings.meetingLetter.exchange")],
+  },
   layer_view: { id: "layer_view", kind: "layer", layer: "view", label: () => t("settings.letterView"), dep: true },
   compose_format: {
     id: "compose_format",
@@ -424,7 +439,7 @@ export const PAGES: PageSpec[] = [
     groups: [
       group("list", () => t("settings.list"), [R.threads, R.list_avatars, R.sender_logos, R.bulk_ask]),
       // The folder of the attachments received is about the letter read, not the one sent (0.8.12, 2.1 А).
-      group("read", () => t("settings.letter"), [R.letter_view, R.layer_view, R.attachments_dir]),
+      group("read", () => t("settings.letter"), [R.letter_view, R.layer_view, R.meeting_letter, R.attachments_dir]),
     ],
   },
   {

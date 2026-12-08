@@ -1,17 +1,21 @@
 //! Sends the answers to meeting invitations once their undo delay is over. The queue lives in
 //! the cache, so an answer waits through a restart.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Duration;
 
 use depesha_core::calendar::Answer;
+use depesha_core::domain::FolderRole;
 use depesha_core::store::{PendingAnswer, Store};
 use depesha_core::{Error, mailbox_tag};
 use serde::Serialize;
 use serde_json::json;
 
 use crate::background::main_in_front;
+use crate::commands::{Moved, move_group, role_folder};
 use crate::error::CmdError;
+use crate::lang::pick;
 use crate::state::{AppState, lock};
 use crate::tr;
 use crate::worker::Work;
@@ -93,8 +97,8 @@ fn claim_and_send(state: &Arc<AppState>, answer: PendingAnswer) -> depesha_core:
     state.background.outbox_begin();
     tauri::async_runtime::spawn(async move {
         match send(&state, &answer).await {
-            Ok(()) => sent(&state, &answer),
-            Err(e) => failed(&state, &answer, e),
+            Ok(()) => sent(&state, &answer).await,
+            Err(e) => failed(&state, &answer, e).await,
         }
         state.background.outbox_end();
     });
@@ -140,25 +144,87 @@ async fn send(state: &AppState, p: &PendingAnswer) -> Result<(), NotSent> {
 }
 
 /// The worker has put the answer on record.
-fn sent(state: &AppState, p: &PendingAnswer) {
+async fn sent(state: &AppState, p: &PendingAnswer) {
     state.emit("meeting-answered", answered(state, &p.account_id, &p.message_id));
-    // Not part of the answer: a slow or failed sync must not look like an answer that did not go.
-    let folder = state
+    // Not part of the answer: a slow or failed move or sync must not look like an answer that did not go.
+    let Some((id, folder)) = state
         .store
         .find_by_message_id_any(&p.account_id, &p.message_id, None)
         .ok()
         .flatten()
-        .map(|(_, folder)| folder);
-    if let (Some(folder), Ok(worker)) = (folder, state.worker(&p.account_id)) {
+    else {
+        return;
+    };
+    if put_away(state, p, id, &folder).await {
+        return;
+    }
+    if let Ok(worker) = state.worker(&p.account_id) {
         worker.kick(Work::SyncFolder(folder));
     }
 }
 
-fn failed(state: &AppState, p: &PendingAnswer, NotSent { error, unsure, retry }: NotSent) {
+/// Moves the answered invitation out of the inbox as the setting says; false when it stays.
+async fn put_away(state: &AppState, p: &PendingAnswer, id: i64, folder: &str) -> bool {
+    let setting = state.settings().meeting_letter;
+    let in_inbox = matches!(
+        state.store.folder_by_role(&p.account_id, FolderRole::Inbox),
+        Ok(Some(ref inbox)) if inbox == folder
+    );
+    let Some(role) = put_away_role(&setting, in_inbox) else {
+        return false;
+    };
+    match move_away(state, id, role).await {
+        Ok(Some(moved)) => {
+            state.emit("counters-changed", json!({}));
+            let to = if role == FolderRole::Trash { "trash" } else { "archive" };
+            state.emit("meeting-put-away", json!({ "to": to, "moved": moved }));
+            true
+        }
+        Ok(None) => false,
+        Err(e) => {
+            tracing::warn!(
+                account = %mailbox_tag(&p.account_id),
+                kind = e.kind.as_str(),
+                tag = e.tag,
+                "meeting answers: the invitation was not put away"
+            );
+            false
+        }
+    }
+}
+
+/// Where the answered invitation goes: nothing unless the setting names a folder and the letter
+/// is in the inbox.
+fn put_away_role(setting: &str, in_inbox: bool) -> Option<FolderRole> {
+    match setting {
+        "archive" if in_inbox => Some(FolderRole::Archive),
+        "trash" if in_inbox => Some(FolderRole::Trash),
+        _ => None,
+    }
+}
+
+async fn move_away(state: &AppState, id: i64, role: FolderRole) -> Result<Option<Moved>, CmdError> {
+    let Some((row, validity)) = state.store.get_at(id)? else {
+        return Ok(None);
+    };
+    let account_id = row.account_id.clone();
+    let to = match role {
+        FolderRole::Trash => state.store.folder_by_role(&account_id, role)?,
+        _ => Some(role_folder(state, &account_id, role, pick("Archive", "Архив")).await?),
+    };
+    let Some(to) = to.filter(|to| *to != row.folder) else {
+        return Ok(None);
+    };
+    let key = (account_id, row.folder.clone(), validity);
+    let acted = HashSet::from([row.id]);
+    move_group(state, &key, &[row], &to, Some(&acted)).await.map(Some)
+}
+
+async fn failed(state: &AppState, p: &PendingAnswer, NotSent { error, unsure, retry }: NotSent) {
     match state.store.meeting_answer_failed(&p.account_id, &p.message_id, p.due) {
         Ok(true) => {}
         // The work was cut short after the answer had left.
-        Ok(false) => return sent(state, p),
+        Ok(false) => return sent(state, p).await,
         Err(e) => tracing::warn!("meeting answers: {e}"),
     }
     tracing::warn!(
@@ -277,6 +343,16 @@ mod tests {
         assert!(!refused.unsure && !refused.retry, "another try ends the same");
         let gone = NotSent::from(Error::NotFound);
         assert!(!gone.unsure && gone.retry);
+    }
+
+    #[test]
+    fn only_an_invitation_in_the_inbox_is_put_away() {
+        assert_eq!(put_away_role("archive", true), Some(FolderRole::Archive));
+        assert_eq!(put_away_role("trash", true), Some(FolderRole::Trash));
+        assert_eq!(put_away_role("archive", false), None);
+        assert_eq!(put_away_role("trash", false), None);
+        assert_eq!(put_away_role("stay", true), None);
+        assert_eq!(put_away_role("hologram", true), None);
     }
 
     #[test]

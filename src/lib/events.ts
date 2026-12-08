@@ -100,7 +100,8 @@ export function listenMain(app: AppStore) {
     }),
     listen<Parked>("parked", (e) => parked(app, e.payload)),
     // An answer took its letter to the archive (#106): the same undo as the command "Archive".
-    listen<{ subject: string; moved: Moved }>("archived-after-send", (e) => archivedAfterSend(app, e.payload)),
+    listen<{ subject: string; moved: Moved }>("archived-after-send", (e) => putAway(app, t("toast.archivedAfterSend"), e.payload.moved)),
+    listen<{ to: "archive" | "trash"; moved: Moved }>("meeting-put-away", (e) => putAway(app, t(`toast.meeting.${e.payload.to}`), e.payload.moved)),
     listen<ParkFailed>("park-failed", (e) => {
       const p = e.payload;
       if (p.refused)
@@ -215,17 +216,16 @@ function parked(app: AppStore, p: Parked) {
   });
 }
 
-/** The answer's letter has been taken to the archive; "sent" was said when the answer left. */
-function archivedAfterSend(app: AppStore, p: { subject: string; moved: Moved }) {
-  const text = t("toast.archivedAfterSend");
-  const mine: Undoable = { moved: [p.moved], text };
+/** A letter put away after an answer ("sent" was said when it left), with the undo of the command. */
+function putAway(app: AppStore, text: string, moved: Moved) {
+  const mine: Undoable = { moved: [moved], text };
   app.actions.lastUndo = mine;
   // The toast undoes its own move, once, even after other actions; not after "z" has undone it.
   app.ui.toast(text, false, {
     label: t("undo"),
     run: () => {
       if (!takeUndo(app, mine)) return;
-      api.undo([p.moved]).then(() => app.ui.toast(t("done.undone")), (err) => app.ui.fail(err, t("err.undo")));
+      api.undo([moved]).then(() => app.ui.toast(t("done.undone")), (err) => app.ui.fail(err, t("err.undo")));
       void app.selection.reload();
     },
   });

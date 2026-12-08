@@ -69,7 +69,7 @@ describe("every setting in its section, as the table of screen 3 has it (0.8.12,
   /** Page, group (null: a group of one row, with no heading) and the rows in it, in order. */
   const MAP: [string, string | null, string[]][] = [
     ["reading", "Список писем", ["threads", "list_avatars", "sender_logos", "bulk_ask"]],
-    ["reading", "Письмо", ["letter_view", "layer_view", "attachments_dir"]],
+    ["reading", "Письмо", ["letter_view", "layer_view", "meeting_letter", "attachments_dir"]],
     ["writing", "Новые письма", ["compose_format", "layer_format", "default_account", "image_max_px"]],
     ["writing", null, ["undo_send"]],
     ["later", "Время для отложенных писем", ["day_start", "evening_start", "work_days"]],
@@ -130,6 +130,25 @@ describe("the rows", () => {
     expect(list).toEqual(["threads", "list_avatars", "sender_logos", "bulk_ask"]);
     // The logos are the network, the avatars the look: neither hangs under the other.
     for (const id of ["list_avatars", "sender_logos"]) expect(rows().find((r) => r.id === id)?.dep).toBeFalsy();
+  });
+});
+
+describe("the invitation after the answer", () => {
+  const row = () => rows().find((r) => r.id === "meeting_letter")!;
+  const ews = { id: "e", ews: { url: "https://x/EWS/Exchange.asmx" } } as never;
+  const imap = { id: "i" } as never;
+
+  it("shows only where an Exchange mailbox can answer", () => {
+    const s = { meeting_letter: "stay" } as Settings;
+    expect(row().visible?.(s, { accounts: [imap], noTray: false })).toBe(false);
+    expect(row().visible?.(s, { accounts: [imap, ews], noTray: false })).toBe(true);
+  });
+
+  it("says its hint only when the letter goes", () => {
+    const c = { accounts: [ews], noTray: false };
+    expect(row().hint?.({ meeting_letter: "stay" } as Settings, c)).toBeNull();
+    expect(row().hint?.({ meeting_letter: "archive" } as Settings, c)).toBe("Письмо уходит из входящих, когда ответ отправлен. В других папках остаётся на месте.");
+    expect(row().hint?.({ meeting_letter: "trash" } as Settings, c)).toContain("уходит");
   });
 });
 
