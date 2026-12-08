@@ -84,13 +84,6 @@ fn mark_undone(journal: &mut VecDeque<McpEntry>, id: u64) {
     }
 }
 
-/// The journal entry of a call whose action is gone keeps its result but loses the number.
-fn mark_gone(journal: &mut VecDeque<McpEntry>, id: u64) {
-    for entry in journal.iter_mut().filter(|e| e.undo == Some(id)) {
-        entry.undo = None;
-    }
-}
-
 /// The phrase for the agent; the text of the error itself stays out of its reach.
 fn reason(error: &CmdError) -> String {
     tracing::debug!(kind = error.kind.as_str(), "mcp: a change was refused");
@@ -403,7 +396,6 @@ async fn undo_now(app: &AppHandle, id: u64, client: Option<&str>) -> Result<(), 
         }
         // Nothing is left where the action put it: the action is not kept.
         Err(e) if e.kind == ErrorKind::NotFound => {
-            mark_gone(&mut lock(&state.mcp.journal), id);
             state.emit_main("mcp-changed", json!({}));
             Err(NotUndone::Failed(e))
         }
@@ -486,6 +478,7 @@ mod tests {
     #[test]
     fn an_undone_call_shows_as_undone_and_loses_its_number() {
         let entry = |undo| McpEntry {
+            id: 0,
             at: 0,
             client: "c".into(),
             tool: "move_letters".into(),
@@ -548,20 +541,5 @@ mod tests {
         assert_eq!(NotUndone::Interrupted.for_user().kind, ErrorKind::Other);
         let own = failed(ErrorKind::NoRights).for_user();
         assert_eq!((own.kind, own.message.as_str()), (ErrorKind::NoRights, "text"));
-    }
-
-    #[test]
-    fn a_gone_action_loses_its_number_and_keeps_its_result() {
-        let mut journal = VecDeque::from([McpEntry {
-            at: 0,
-            client: "c".into(),
-            tool: "move_letters".into(),
-            mailbox: None,
-            letters: 1,
-            outcome: McpOutcome::Done,
-            undo: Some(3),
-        }]);
-        mark_gone(&mut journal, 3);
-        assert_eq!((journal[0].outcome, journal[0].undo), (McpOutcome::Done, None));
     }
 }

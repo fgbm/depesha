@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { ago, mailboxName, result, what, type Entry } from "./journal";
 import { say, sayIn } from "./fixtures";
 
-const entry = (tool: string, letters = 0): Entry => ({ at: 0, client: "Codex", tool, mailbox: "a", letters, outcome: "done", undo: null });
+const entry = (tool: string, letters = 0): Entry => ({ id: 1, at: 0, client: "Codex", tool, mailbox: "a", letters, outcome: "done", undo: null });
 
 describe("what an agent did", () => {
   it("names each tool in words", () => {

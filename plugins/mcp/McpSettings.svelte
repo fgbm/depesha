@@ -152,7 +152,7 @@
           </tr>
         </thead>
         <tbody>
-          {#each view.journal as e, i (i)}
+          {#each view.journal as e (e.id)}
             <tr>
               <td>{time.format(new Date(e.at * 1000))}</td><td>{e.client}</td><td>{what(e, ctx)}</td><td>{boxOf(e.mailbox)}</td><td>
                 {result(e.outcome, ctx)}

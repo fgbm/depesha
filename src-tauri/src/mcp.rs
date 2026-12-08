@@ -93,6 +93,7 @@ pub enum McpOutcome {
 
 #[derive(Serialize, Clone)]
 pub struct McpEntry {
+    pub id: u64,
     pub at: i64,
     pub client: String,
     pub tool: String,
@@ -268,6 +269,7 @@ impl Host for AppHost {
         record(
             &mut lock(&service.journal),
             McpEntry {
+                id: 0,
                 at: call.at,
                 client: call.client_name,
                 tool: call.tool,
@@ -353,7 +355,8 @@ fn mailbox_name(account: &Account) -> String {
 }
 
 fn record(journal: &mut VecDeque<McpEntry>, entry: McpEntry) {
-    journal.push_front(entry);
+    let id = journal.front().map_or(1, |newest| newest.id + 1);
+    journal.push_front(McpEntry { id, ..entry });
     journal.truncate(JOURNAL_MAX);
 }
 
@@ -492,6 +495,7 @@ mod tests {
 
     fn entry(n: i64) -> McpEntry {
         McpEntry {
+            id: 0,
             at: n,
             client: "c".into(),
             tool: "t".into(),
@@ -578,6 +582,8 @@ mod tests {
         assert_eq!(journal.len(), JOURNAL_MAX);
         assert_eq!(journal.front().map(|e| e.at), Some(249));
         assert_eq!(journal.back().map(|e| e.at), Some(50));
+        assert_eq!(journal.iter().map(|e| e.id).max(), Some(250));
+        assert_eq!(journal.back().map(|e| e.id), Some(51));
     }
 
     #[test]

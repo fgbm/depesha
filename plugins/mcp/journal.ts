@@ -2,6 +2,7 @@ import type { PluginContext } from "@depesha/plugin-api";
 import { S } from "./strings";
 
 export interface Entry {
+  id: number;
   at: number;
   client: string;
   tool: string;
