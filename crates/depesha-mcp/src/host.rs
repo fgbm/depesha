@@ -14,7 +14,7 @@ pub trait Host: Send + Sync + 'static {
     fn called(&self, call: Call);
     /// The mail; `None` while the app keeps it closed.
     fn reader(&self) -> Option<Arc<Reader>>;
-    /// The whole letter, downloaded when the cache does not have it; the error is a phrase for the agent.
+    /// The whole letter, downloaded from the server; the error is a phrase for the agent.
     fn raw(&self, row: &MessageRow) -> BoxFuture<Result<Vec<u8>, String>>;
     fn sender(&self, row: &MessageRow, raw: &[u8]) -> Sender;
 }

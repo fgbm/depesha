@@ -28,6 +28,8 @@ pub struct Fake {
     reader: Mutex<Option<Arc<Reader>>>,
     downloads: Mutex<HashMap<i64, Result<Vec<u8>, String>>>,
     confirmed: Mutex<HashSet<String>>,
+    /// UIDs of «INBOX» of mailbox `a` that the server loses while a letter is being downloaded.
+    pub vanishing: Mutex<Vec<u32>>,
     _dir: tempfile::TempDir,
 }
 
@@ -79,6 +81,7 @@ impl Fake {
             reader: Mutex::new(Some(reader)),
             downloads: Mutex::new(HashMap::new()),
             confirmed: Mutex::new(HashSet::new()),
+            vanishing: Mutex::new(Vec::new()),
             _dir: dir,
         })
     }
@@ -170,6 +173,9 @@ impl Host for Fake {
     }
     fn raw(&self, row: &MessageRow) -> BoxFuture<Result<Vec<u8>, String>> {
         let found = self.downloads.lock().unwrap().get(&row.id).cloned();
+        self.store
+            .remove_uids("a", "INBOX", &self.vanishing.lock().unwrap())
+            .unwrap();
         Box::pin(async move { found.unwrap_or_else(|| Err("no such download".into())) })
     }
     fn sender(&self, row: &MessageRow, _raw: &[u8]) -> Sender {

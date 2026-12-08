@@ -154,7 +154,17 @@ impl Env {
         let (cache, accounts, id) = (reader.clone(), self.accounts.clone(), row.id);
         match blocking(move || cache.body(id, &accounts)).await? {
             Ok(Some(raw)) => Ok(raw),
-            Ok(None) => self.host.raw(row).await,
+            Ok(None) => {
+                let raw = self.host.raw(row).await?;
+                // The app loads by the row's number, which goes to another letter, maybe of
+                // another mailbox, when this one is deleted meanwhile.
+                let still = self.find(reader, &LetterId::of(row).to_string()).await?;
+                if still.id == row.id {
+                    Ok(raw)
+                } else {
+                    Err(NO_LETTER.to_owned())
+                }
+            }
             Err(error) => Err(failed(error)),
         }
     }

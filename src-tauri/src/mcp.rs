@@ -276,9 +276,6 @@ impl Host for AppHost {
         let (id, account_id) = (row.id, row.account_id.clone());
         Box::pin(async move {
             let state = state.ok_or_else(|| FAILED.to_owned())?;
-            if let Ok(Some(raw)) = state.store.body(id) {
-                return Ok(raw);
-            }
             let worker = state.worker(&account_id).map_err(|_| FAILED.to_owned())?;
             // Not `run`: that would take a paused mailbox off its pause.
             let work = Work::LoadBody {

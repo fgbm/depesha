@@ -447,6 +447,19 @@ async fn the_mark_is_new_on_every_call_and_a_forged_one_breaks_nothing() {
 }
 
 #[tokio::test]
+async fn a_letter_deleted_while_it_is_downloaded_is_not_shown() {
+    let fake = seed();
+    let raw = letter("Ann <ann@example.org>", "far", "m1", None, 1, "whose is this?");
+    fake.put("a", "INBOX", 1, &raw, Body::Download);
+    fake.vanishing.lock().unwrap().push(1);
+    let server = start(&fake).await;
+    let said = tool(server.addr(), "read_letter", &args(&fake.id("a", "INBOX", "m1"))).await;
+    assert!(said.error);
+    assert!(!said.text.contains("whose is this?"), "{}", said.text);
+    server.stop().await;
+}
+
+#[tokio::test]
 async fn a_body_that_is_not_cached_is_downloaded_and_a_failure_is_said_in_words() {
     let fake = seed();
     let ann = "Ann <ann@example.org>";
