@@ -151,7 +151,8 @@ pub async fn load_body(conn: &mut Conn, store: &Store, id: i64) -> Result<Vec<u8
 }
 
 /// Downloads messages of one folder for offline reading: `(id, uid)` pairs.
-/// Returns how many were saved; messages gone from the server are skipped.
+/// Returns how many were saved; messages gone from the server are skipped, and so are those it
+/// refuses to give, unless it gave none at all.
 pub async fn prefetch_bodies(conn: &mut Conn, store: &Store, folder: &str, messages: &[(i64, u32)]) -> Result<usize> {
     let mut saved = 0;
     match conn {
@@ -171,18 +172,37 @@ pub async fn prefetch_bodies(conn: &mut Conn, store: &Store, folder: &str, messa
             }
             let uids: Vec<u32> = rows.iter().map(|(row, _)| row.uid).collect();
             imap::examine_at(c, folder, *validity).await?;
-            let bodies = imap::fetch_raw_many_selected(c, &uids).await?;
-            let missing: Vec<_> = uids
+            let (bodies, mut refusal) = imap::fetch_raw_many_selected(c, &uids).await?;
+            let mut missing: Vec<_> = uids
                 .iter()
                 .copied()
                 .filter(|uid| !bodies.iter().any(|(got, _)| got == uid))
                 .collect();
-            imap::verify_missing_uids(c, &missing).await?;
-            for (uid, raw) in bodies {
+            let mut save = |uid: u32, raw: &[u8]| -> Result<()> {
                 if let Some((row, _)) = rows.iter().find(|(row, _)| row.uid == uid) {
-                    store.save_body(row.id, &raw, &message::index_text(&raw))?;
+                    store.save_body(row.id, raw, &message::index_text(raw))?;
                     saved += 1;
                 }
+                Ok(())
+            };
+            for (uid, raw) in bodies {
+                save(uid, &raw)?;
+            }
+            // One letter the server cannot give may refuse the whole FETCH: the rest are asked
+            // for one by one.
+            if refusal.take().is_some() {
+                for uid in std::mem::take(&mut missing) {
+                    match imap::fetch_raw_selected(c, uid).await {
+                        Ok(raw) => save(uid, &raw)?,
+                        Err(Error::NotFound) => missing.push(uid),
+                        Err(e) if imap::refused(&e) => refusal = Some(e),
+                        Err(e) => return Err(e),
+                    }
+                }
+            }
+            imap::verify_missing_uids(c, &missing).await?;
+            if let (0, Some(e)) = (saved, refusal) {
+                return Err(e);
             }
         }
         Conn::Ews(_) => {
@@ -282,10 +302,27 @@ pub async fn set_labels(
     let remove_kw: Vec<String> = change.remove.iter().map(|l| l.keyword.clone()).collect();
     let changed: Vec<u32> = match conn {
         Conn::Imap(c) => {
-            imap::set_keywords(c, folder, Some(validity), uids, &add_kw, &remove_kw).await?;
-            // A server may store nothing and say nothing: Exchange 2019 answers FLAGS
-            // without the keyword, so the set is remembered here until it is taken off
-            // (#112). Exchange keeps a category itself, so its branch does not.
+            let stored = imap::set_keywords(c, folder, Some(validity), uids, &add_kw, &remove_kw).await;
+            // A folder proven to keep labels has the last word on them: one it refused would
+            // go with the next sync.
+            let keeps = store
+                .folder_prop(account_id, folder)?
+                .and_then(|p| p.label_check)
+                .is_some_and(crate::acl::LabelCheck::saves);
+            match stored {
+                Err(e) if imap::refused(&e) && !keeps => {
+                    tracing::info!(
+                        folder,
+                        kind = e.kind().as_str(),
+                        tag = e.tag(),
+                        "a label is kept here only"
+                    );
+                }
+                stored => stored?,
+            }
+            // A server may refuse the keyword, or store nothing and say nothing: Exchange 2019
+            // answers FLAGS without the keyword, so the set is remembered here until it is
+            // taken off (#112). Exchange keeps a category itself, so its branch does not.
             store.remember_labels(account_id, folder, uids, &add_kw, &remove_kw)?;
             uids.to_vec()
         }
@@ -1074,10 +1111,20 @@ pub async fn move_by_message_id(
             let validity = cached.then_some(validity);
             // Flags travel with the message: unread before the move, no search after it.
             if unseen {
-                imap::set_flag(c, from, validity, &uids, FlagChange::Seen(false)).await?;
+                match imap::set_flag(c, from, validity, &uids, FlagChange::Seen(false)).await {
+                    // A folder that cannot store flags still moves.
+                    Err(e) if imap::refused(&e) => best_effort("mark a moved letter unread", Err::<(), _>(e)),
+                    stored => stored?,
+                }
             }
-            let floor = new_uid_floor(c, store, account_id, from, to).await;
-            let pairs = imap::move_messages(c, from, validity, &uids, to).await?;
+            let (pairs, floor) = if c.caps.move_ {
+                let floor = new_uid_floor(c, store, account_id, from, to).await;
+                (imap::move_messages(c, from, validity, &uids, to).await?, floor)
+            } else {
+                // A return that failed after the COPY is tried again every round, a restart later
+                // too, so every run looks for the copies of an earlier one (no floor: `resume_move`).
+                (imap::resume_move(c, from, validity, &uids, to).await?, None)
+            };
             let moved = Moved {
                 from,
                 to,

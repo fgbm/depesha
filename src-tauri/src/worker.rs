@@ -2348,18 +2348,15 @@ async fn prefetch(state: &AppState, conn: &mut Conn, account_id: &str, failed: &
         // Dropping a stalled fetch leaves its IDs excluded from later batches.
         failed.extend(messages.iter().map(|(id, _)| *id));
         match mail::prefetch_bodies(conn, store, folder, messages).await {
-            Ok(0) => {}
-            Ok(n) => {
-                saved += n;
+            // A letter that did not come stays excluded, or it would lead every batch.
+            Ok(n) if n < messages.len() => saved += n,
+            // So do letters refused one and all: a full batch of them would end every round here.
+            Err(e) if depesha_core::imap::refused(&e) => return Err(e),
+            got => {
                 for (id, _) in messages {
                     failed.remove(id);
                 }
-            }
-            Err(e) => {
-                for (id, _) in messages {
-                    failed.remove(id);
-                }
-                return Err(e);
+                saved += got?;
             }
         }
     }

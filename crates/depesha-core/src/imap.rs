@@ -673,17 +673,12 @@ pub async fn set_flag(
         return Ok(());
     }
     select_at(conn, folder, validity).await?;
-    let _: Vec<_> = conn
-        .session
-        .uid_store(uid_set(uids), flag_command(change))
-        .await?
-        .try_collect()
-        .await?;
-    Ok(())
+    uid_store(conn, &uid_set(uids), flag_command(change)).await
 }
 
 /// Sets (`add`) and clears (`remove`) own keywords (labels) on messages by UID. A keyword
-/// is an atom; the caller passes the ones `acl::keyword_of` made.
+/// is an atom; the caller passes the ones `acl::keyword_of` made. A refusal of the first does
+/// not keep the second from being asked.
 pub async fn set_keywords(
     conn: &mut Conn,
     folder: &str,
@@ -697,24 +692,14 @@ pub async fn set_keywords(
     }
     select_at(conn, folder, validity).await?;
     let set = uid_set(uids);
-    let keywords = |list: &[String]| list.join(" ");
-    if !add.is_empty() {
-        let _: Vec<_> = conn
-            .session
-            .uid_store(&set, format!("+FLAGS.SILENT ({})", keywords(add)))
-            .await?
-            .try_collect()
-            .await?;
+    let mut refusal = None;
+    for (sign, keywords) in [('+', add), ('-', remove)] {
+        if !keywords.is_empty() {
+            let stored = uid_store(conn, &set, &format!("{sign}FLAGS.SILENT ({})", keywords.join(" "))).await;
+            refusal = refusal.or(refusal_of(stored)?);
+        }
     }
-    if !remove.is_empty() {
-        let _: Vec<_> = conn
-            .session
-            .uid_store(&set, format!("-FLAGS.SILENT ({})", keywords(remove)))
-            .await?
-            .try_collect()
-            .await?;
-    }
-    Ok(())
+    refusal.map_or(Ok(()), Err)
 }
 
 /// Takes a label's keyword off every message of `folder` (#42, frame 4Б): `UID SEARCH
@@ -727,29 +712,20 @@ pub async fn strip_keyword(conn: &mut Conn, folder: &str, keyword: &str) -> Resu
         return Ok(0);
     }
     conn.session.select(folder).await?;
-    let _: Vec<_> = conn
-        .session
-        .uid_store(uid_set(&uids), format!("-FLAGS.SILENT ({keyword})"))
-        .await?
-        .try_collect()
-        .await?;
+    uid_store(conn, &uid_set(&uids), &format!("-FLAGS.SILENT ({keyword})")).await?;
     Ok(uids.len())
 }
 
 /// The own keywords of one message, as `FLAGS` reports them (`acl::keywords_of`).
 pub async fn fetch_keywords(conn: &mut Conn, folder: &str, uid: u32) -> Result<Vec<String>> {
     conn.session.examine(folder).await?;
-    let fetches: Vec<_> = conn
-        .session
-        .uid_fetch(uid.to_string(), "(UID FLAGS)")
-        .await?
-        .try_collect()
-        .await?;
-    Ok(fetches
-        .iter()
-        .find(|f| f.uid == Some(uid))
-        .map(|f| keywords_of(f.flags()))
-        .unwrap_or_default())
+    keywords_at(conn, uid).await
+}
+
+async fn keywords_at(conn: &mut Conn, uid: u32) -> Result<Vec<String>> {
+    let changes = fetch_flags(conn, &uid.to_string()).await?;
+    let found = changes.keywords.into_iter().find(|(at, _)| *at == uid);
+    Ok(found.map(|(_, keywords)| keywords).unwrap_or_default())
 }
 
 /// Checks own labels on a test message (#42, frame 9): appends a test letter to `folder`,
@@ -854,20 +830,15 @@ pub async fn find_test_messages(conn: &mut Conn, folder: &str) -> Result<Vec<u32
     if uids.is_empty() {
         return Ok(Vec::new());
     }
-    let fetches: Vec<_> = conn
-        .session
-        .uid_fetch(uid_set(&uids), "(UID FLAGS BODY.PEEK[HEADER.FIELDS (MESSAGE-ID)])")
+    let command = format!(
+        "UID FETCH {} (UID FLAGS BODY.PEEK[HEADER.FIELDS (MESSAGE-ID)])",
+        uid_set(&uids)
+    );
+    Ok(checked_fetch(conn, command)
         .await?
-        .try_collect()
-        .await?;
-    Ok(fetches
-        .iter()
-        .filter(|f| {
-            f.header()
-                .and_then(message_id_of)
-                .is_some_and(|id| is_test_message_id(&id))
-        })
-        .filter_map(|f| f.uid)
+        .into_iter()
+        .filter(|f| f.message_id.as_deref().is_some_and(is_test_message_id))
+        .map(|f| f.uid)
         .collect())
 }
 
@@ -895,19 +866,11 @@ async fn labels_round(conn: &mut Conn, folder: &str, uid: u32, keyword: &str) ->
         .map(|m| permanent_flags(&m.permanent_flags).labels_on_server())
         .unwrap_or(false);
     // Store the label, then read it back the plain way: a fresh FETCH of the flags.
-    let set = uid.to_string();
-    let _: Vec<_> = conn
-        .session
-        .uid_store(&set, format!("+FLAGS.SILENT ({keyword})"))
-        .await?
-        .try_collect()
-        .await?;
+    // A refused STORE is an answer too: the label is not there to be read.
+    let stored = uid_store(conn, &uid.to_string(), &format!("+FLAGS.SILENT ({keyword})")).await;
+    refusal_of(stored)?;
     conn.session.select(folder).await?;
-    let fetches: Vec<_> = conn.session.uid_fetch(&set, "(UID FLAGS)").await?.try_collect().await?;
-    let kept = fetches
-        .iter()
-        .filter(|f| f.uid == Some(uid))
-        .any(|f| keywords_of(f.flags()).iter().any(|k| k == keyword));
+    let kept = keywords_at(conn, uid).await?.iter().any(|k| k == keyword);
     Ok(if kept {
         LabelCheck::Saves
     } else if promised {
@@ -922,17 +885,7 @@ async fn labels_round(conn: &mut Conn, folder: &str, uid: u32, keyword: &str) ->
 /// selected, and take its letters under these UIDs.
 async fn remove_uids(conn: &mut Conn, folder: &str, uids: &[u32]) -> Result<()> {
     conn.session.select(folder).await?;
-    let set = uid_set(uids);
-    let _: Vec<_> = conn
-        .session
-        .uid_store(&set, "+FLAGS.SILENT (\\Deleted)")
-        .await?
-        .try_collect()
-        .await?;
-    if conn.caps.uidplus {
-        let _: Vec<_> = conn.session.uid_expunge(set).await?.try_collect().await?;
-    }
-    Ok(())
+    mark_and_expunge(conn, &uid_set(uids)).await
 }
 
 /// Bytes of a `text/plain` part read for the list's preview (#177): enough for the row's
@@ -1120,26 +1073,37 @@ fn encoding_of(encoding: &ContentEncoding<'_>) -> crate::snippet::Encoding {
 
 /// The plans of the given letters (#177): a `UID FETCH (UID BODYSTRUCTURE)` of its own,
 /// after the headers are cached. A letter whose structure is not in the answer is left
-/// without a plan, not guessed at: the folder sync goes on either way.
+/// without a plan, not guessed at: the folder sync goes on either way. So is one the server
+/// refuses.
 pub async fn fetch_snippet_plans(conn: &mut Conn, uids: &[u32]) -> Result<Vec<SnippetPlan>> {
     if uids.is_empty() {
         return Ok(Vec::new());
     }
     let mut plans = Vec::with_capacity(uids.len());
     for chunk in uids.chunks(SNIPPET_BATCH) {
-        let fetches: Vec<_> = conn
-            .session
-            .uid_fetch(uid_set(chunk), "(UID BODYSTRUCTURE)")
-            .await?
-            .try_collect()
-            .await?;
-        for f in &fetches {
-            if let (Some(uid), Some(bs)) = (f.uid, f.bodystructure()) {
+        let command = format!("UID FETCH {} (UID BODYSTRUCTURE)", uid_set(chunk));
+        let read = run_checked(&mut conn.session, command, |resp| {
+            let Response::Fetch(_, attrs) = resp else { return };
+            let structure = attrs.iter().find_map(|a| match a {
+                AttributeValue::BodyStructure(bs) => Some(bs),
+                _ => None,
+            });
+            if let (Some(uid), Some(bs)) = (uid_of(attrs), structure) {
                 plans.push(snippet_plan(uid, bs));
             }
-        }
+        })
+        .await;
+        pass_preview_refusal(read)?;
     }
     Ok(plans)
+}
+
+/// A refusal costs the previews it was asked for and leaves the connection in step.
+fn pass_preview_refusal(read: Result<()>) -> Result<()> {
+    if let Some(e) = refusal_of(read)? {
+        tracing::info!(kind = e.kind().as_str(), tag = e.tag(), "previews refused");
+    }
+    Ok(())
 }
 
 /// The FETCH command that reads the beginning of a part (#177): a bounded prefix, so a
@@ -1166,17 +1130,21 @@ pub async fn fetch_snippet_parts(conn: &mut Conn, plans: &[SnippetPlan]) -> Resu
     }
     for (part, prefix, list) in groups {
         let uids: Vec<u32> = list.iter().map(|p| p.uid()).collect();
-        let query = snippet_query(&part, prefix);
+        let (query, path) = (snippet_query(&part, prefix), part.path());
         for chunk in uids.chunks(SNIPPET_BATCH) {
-            let fetches: Vec<_> = conn
-                .session
-                .uid_fetch(uid_set(chunk), &query)
-                .await?
-                .try_collect()
-                .await?;
-            for f in &fetches {
-                let (Some(uid), Some(data)) = (f.uid, f.section(&part.path())) else {
-                    continue;
+            let command = format!("UID FETCH {} {query}", uid_set(chunk));
+            let read = run_checked(&mut conn.session, command, |resp| {
+                let Response::Fetch(_, attrs) = resp else { return };
+                let data = attrs.iter().find_map(|a| match a {
+                    AttributeValue::BodySection {
+                        section: Some(section),
+                        data: Some(data),
+                        ..
+                    } if *section == path => Some(data.as_ref()),
+                    _ => None,
+                });
+                let (Some(uid), Some(data)) = (uid_of(attrs), data) else {
+                    return;
                 };
                 let Some(SnippetPlan::Text {
                     encoding,
@@ -1185,7 +1153,7 @@ pub async fn fetch_snippet_parts(conn: &mut Conn, plans: &[SnippetPlan]) -> Resu
                     ..
                 }) = list.iter().find(|p| p.uid() == uid)
                 else {
-                    continue;
+                    return;
                 };
                 // A server that ignores the prefix must not have its whole part decoded.
                 let head = &data[..data.len().min(prefix)];
@@ -1193,7 +1161,9 @@ pub async fn fetch_snippet_parts(conn: &mut Conn, plans: &[SnippetPlan]) -> Resu
                     uid,
                     crate::snippet::from_part(head, *encoding, charset.as_deref(), *html),
                 ));
-            }
+            })
+            .await;
+            pass_preview_refusal(read)?;
         }
     }
     Ok(out)
@@ -1230,41 +1200,52 @@ pub async fn fetch_raw(conn: &mut Conn, folder: &str, uid: u32) -> Result<Vec<u8
 }
 
 pub(crate) async fn fetch_raw_selected(conn: &mut Conn, uid: u32) -> Result<Vec<u8>> {
-    let fetches: Vec<_> = conn
-        .session
-        .uid_fetch(uid.to_string(), "(UID BODY.PEEK[])")
-        .await?
-        .try_collect()
-        .await?;
-    fetches
-        .iter()
-        .find(|f| f.uid == Some(uid))
-        .and_then(|f| f.body())
-        .map(<[u8]>::to_vec)
-        .ok_or(Error::NotFound)
+    let (bodies, refusal) = fetch_raw_many_selected(conn, &[uid]).await?;
+    if let Some(e) = refusal {
+        return Err(e);
+    }
+    let found = bodies.into_iter().find(|(at, _)| *at == uid);
+    found.map(|(_, raw)| raw).ok_or(Error::NotFound)
 }
 
 /// Several whole messages of a folder in one FETCH; PEEK leaves them unread.
-/// Messages gone from the server are simply missing from the answer.
+/// Messages gone from the server are simply missing from the answer, and so are those it
+/// refused after sending the others; a refusal with none sent is the error.
 pub async fn fetch_raw_many(conn: &mut Conn, folder: &str, uids: &[u32]) -> Result<Vec<(u32, Vec<u8>)>> {
     if uids.is_empty() {
         return Ok(Vec::new());
     }
     conn.session.examine(folder).await?;
-    fetch_raw_many_selected(conn, uids).await
+    match fetch_raw_many_selected(conn, uids).await? {
+        (bodies, Some(e)) if bodies.is_empty() => Err(e),
+        (bodies, _) => Ok(bodies),
+    }
 }
 
-pub(crate) async fn fetch_raw_many_selected(conn: &mut Conn, uids: &[u32]) -> Result<Vec<(u32, Vec<u8>)>> {
-    let fetches: Vec<_> = conn
-        .session
-        .uid_fetch(uid_set(uids), "(UID BODY.PEEK[])")
-        .await?
-        .try_collect()
-        .await?;
-    Ok(fetches
-        .iter()
-        .filter_map(|f| Some((f.uid?, f.body()?.to_vec())))
-        .collect())
+/// The messages that came, and the refusal when the server ended the answer with one: Exchange
+/// sends what it can of the set and answers `NO` for the rest.
+pub(crate) async fn fetch_raw_many_selected(
+    conn: &mut Conn,
+    uids: &[u32],
+) -> Result<(Vec<(u32, Vec<u8>)>, Option<Error>)> {
+    let command = format!("UID FETCH {} (UID BODY.PEEK[])", uid_set(uids));
+    let mut bodies = Vec::new();
+    let read = run_checked(&mut conn.session, command, |resp| {
+        let Response::Fetch(_, attrs) = resp else { return };
+        let body = attrs.iter().find_map(|a| match a {
+            AttributeValue::BodySection {
+                section: None,
+                data: Some(data),
+                ..
+            }
+            | AttributeValue::Rfc822(Some(data)) => Some(data.to_vec()),
+            _ => None,
+        });
+        bodies.extend(uid_of(attrs).zip(body));
+    })
+    .await;
+    let refusal = refusal_of(read)?;
+    Ok((bodies, refusal))
 }
 
 /// Moves messages. Without MOVE (RFC 6851): COPY, then \Deleted, then
@@ -1295,7 +1276,7 @@ pub async fn move_messages(
 /// `COPY` then `\Deleted`: a connection that dropped after the COPY and before the
 /// removal would copy the letters a second time if the move were run again. Letters whose
 /// Message-ID and size already reached the target are not copied again, the rest are, and every
-/// original is marked deleted.
+/// original that was read is marked deleted: one the server did not show has no copy known of.
 pub async fn resume_move(
     conn: &mut Conn,
     from: &str,
@@ -1307,7 +1288,11 @@ pub async fn resume_move(
         return Ok(Vec::new());
     }
     select_at(conn, from, validity).await?;
-    let missing = not_yet_moved(conn, from, uids, to).await?;
+    let originals = read_originals(conn, uids).await?;
+    if originals.is_empty() {
+        return Ok(Vec::new());
+    }
+    let missing = not_yet_moved(conn, &originals, to).await?;
     // Reading the target moved the selection there: come back to the source for the COPY.
     select_at(conn, from, validity).await?;
     // The copy names the UIDs of what it copied; the letters that already reached the target
@@ -1317,31 +1302,43 @@ pub async fn resume_move(
     } else {
         copy_pairs(conn, format!("UID COPY {} {}", uid_set(&missing), quoted(to)?)).await?
     };
-    remove(conn, &uid_set(uids)).await?;
+    let here: Vec<u32> = originals.iter().map(|f| f.uid).collect();
+    remove(conn, &uid_set(&here)).await?;
     Ok(pairs)
 }
 
-/// The UIDs of `from` whose Message-ID is not yet in `to`: those a move cut short after
+/// The letters of `uids` that the selected folder still holds, with their Message-ID and size.
+/// One left out of the answer must be gone: marked `\Deleted` it is still there to be wiped.
+async fn read_originals(conn: &mut Conn, uids: &[u32]) -> Result<Vec<Fetched>> {
+    let command = format!(
+        "UID FETCH {} (UID RFC822.SIZE BODY.PEEK[HEADER.FIELDS (MESSAGE-ID)])",
+        uid_set(uids)
+    );
+    let mut found = checked_fetch(conn, command).await?;
+    // The server may also tell of flags nobody asked for; only the answer carries the size.
+    found.retain(|f| f.size.is_some() && uids.contains(&f.uid));
+    let absent: Vec<u32> = uids
+        .iter()
+        .copied()
+        .filter(|uid| !found.iter().any(|f| f.uid == *uid))
+        .collect();
+    verify_absent(conn, &absent, "").await?;
+    Ok(found)
+}
+
+/// The UIDs of `originals` whose Message-ID is not yet in `to`: those a move cut short after
 /// COPY did not reach the target, and copying them again would duplicate the letters.
-async fn not_yet_moved(conn: &mut Conn, from: &str, uids: &[u32], to: &str) -> Result<Vec<u32>> {
-    conn.session.examine(from).await?;
-    let fetches: Vec<_> = conn
-        .session
-        .uid_fetch(uid_set(uids), "(UID RFC822.SIZE BODY.PEEK[HEADER.FIELDS (MESSAGE-ID)])")
-        .await?
-        .try_collect()
-        .await?;
+async fn not_yet_moved(conn: &mut Conn, originals: &[Fetched], to: &str) -> Result<Vec<u32>> {
     let mut missing = Vec::new();
-    for f in &fetches {
-        let Some(uid) = f.uid else { continue };
-        match f.header().and_then(message_id_of) {
+    for f in originals {
+        match &f.message_id {
             // No Message-ID to look the letter up by: it still has to move.
-            None => missing.push(uid),
+            None => missing.push(f.uid),
             Some(mid) => {
                 // The size too: another letter of the same Message-ID at the target (a
                 // crosspost) is not this one's copy, and the original would be lost.
-                if find_matching(conn, to, &mid, f.size, None).await?.is_empty() {
-                    missing.push(uid);
+                if find_matching(conn, to, mid, f.size, None).await?.is_empty() {
+                    missing.push(f.uid);
                 }
             }
         }
@@ -1397,17 +1394,25 @@ async fn remove(conn: &mut Conn, set: &str) -> Result<()> {
     } else {
         uid_search(conn, &format!("DELETED NOT UID {set}")).await?
     };
-    let _: Vec<_> = conn
-        .session
-        .uid_store(set, "+FLAGS.SILENT (\\Deleted)")
-        .await?
-        .try_collect()
-        .await?;
+    mark_and_expunge(conn, set).await?;
     if conn.caps.uidplus {
-        let _: Vec<_> = conn.session.uid_expunge(set).await?.try_collect().await?;
         return Ok(());
     }
     expunge_keeping(conn, set, &foreign).await
+}
+
+/// Marks the messages `\Deleted` and, with UIDPLUS, wipes them. A refusal takes the mark off
+/// again: a refused `STORE` may have marked some of them, and any client's `EXPUNGE` would wipe
+/// what stays marked.
+async fn mark_and_expunge(conn: &mut Conn, set: &str) -> Result<()> {
+    let mut done = conn.mark(set.to_owned(), true).await;
+    if done.is_ok() && conn.caps.uidplus {
+        done = run_checked(&mut conn.session, format!("UID EXPUNGE {set}"), |_| {}).await;
+    }
+    if done.as_ref().is_err_and(refused) {
+        best_effort("take the mark off", conn.mark(set.to_owned(), false).await);
+    }
+    done
 }
 
 /// What `folder_gone` asks of the connection: `STATUS` of one folder, which touches no
@@ -1450,13 +1455,11 @@ impl Expunging for Conn {
         } else {
             "-FLAGS.SILENT (\\Deleted)"
         };
-        let _: Vec<_> = self.session.uid_store(set, op).await?.try_collect().await?;
-        Ok(())
+        uid_store(self, &set, op).await
     }
 
     async fn expunge(&mut self) -> Result<()> {
-        let _: Vec<_> = self.session.expunge().await?.try_collect().await?;
-        Ok(())
+        run_checked(&mut self.session, "EXPUNGE".to_owned(), |_| {}).await
     }
 }
 
@@ -1706,8 +1709,8 @@ struct Fetched {
     message_id: Option<String>,
 }
 
-// async-imap drops the tagged completion from its FETCH stream, including refusals.
-async fn read_fetch(session: &mut Session, command: String, mut take: impl FnMut(&Response<'_>)) -> Result<()> {
+// async-imap drops the tagged completion from its FETCH, STORE and EXPUNGE streams, refusals included.
+async fn run_checked(session: &mut Session, command: String, mut take: impl FnMut(&Response<'_>)) -> Result<()> {
     use async_imap::imap_proto::Status;
     let id = session.run_command(command).await?;
     loop {
@@ -1740,9 +1743,20 @@ async fn read_fetch(session: &mut Session, command: String, mut take: impl FnMut
     }
 }
 
+async fn uid_store(conn: &mut Conn, set: &str, change: &str) -> Result<()> {
+    run_checked(&mut conn.session, format!("UID STORE {set} {change}"), |_| {}).await
+}
+
+fn uid_of(attrs: &[AttributeValue<'_>]) -> Option<u32> {
+    attrs.iter().find_map(|a| match a {
+        AttributeValue::Uid(uid) => Some(*uid),
+        _ => None,
+    })
+}
+
 async fn checked_fetch(conn: &mut Conn, command: String) -> Result<Vec<Fetched>> {
     let mut out = Vec::new();
-    read_fetch(&mut conn.session, command, |resp| {
+    run_checked(&mut conn.session, command, |resp| {
         let Response::Fetch(_, attrs) = resp else { return };
         let mut f = Fetched {
             uid: 0,
@@ -1821,7 +1835,7 @@ pub(crate) async fn fetch_headers(conn: &mut Conn, uids: &[u32]) -> Result<Vec<F
     );
     let mut headers = Vec::new();
     let receiver = &conn.receiver;
-    read_fetch(&mut conn.session, command, |resp| {
+    run_checked(&mut conn.session, command, |resp| {
         if let Response::Fetch(_, attrs) = resp
             && let Some(header) = fetched_header(attrs, uids, receiver)
         {
@@ -1861,11 +1875,21 @@ pub async fn append_unless_exists(
 }
 
 /// The server's `NO` or `BAD`: the connection still works, and another way may go through.
-fn refused(e: &Error) -> bool {
+pub fn refused(e: &Error) -> bool {
     matches!(
         e,
         Error::Imap(async_imap::error::Error::No(_) | async_imap::error::Error::Bad(_))
     )
+}
+
+/// The refusal a command ended with, for a caller that goes on without it; any other failure
+/// stays an error.
+fn refusal_of(result: Result<()>) -> Result<Option<Error>> {
+    match result {
+        Ok(()) => Ok(None),
+        Err(e) if refused(&e) => Ok(Some(e)),
+        Err(e) => Err(e),
+    }
 }
 
 /// The UIDs of the copy of `raw` in `folder`, by `message_id` (see `append_unless_exists`).
@@ -2158,15 +2182,19 @@ pub(crate) async fn fetch_flags(conn: &mut Conn, uids: &str) -> Result<Changes> 
 
 async fn fetch_changes(conn: &mut Conn, command: String) -> Result<Changes> {
     let mut changes = Changes::default();
-    read_fetch(&mut conn.session, command, |resp| changes.take(resp)).await?;
+    run_checked(&mut conn.session, command, |resp| changes.take(resp)).await?;
     Ok(changes)
 }
 
 // A successful UID FETCH can omit messages that vanished after the previous read (RFC 3501 §6.4.8).
 pub(crate) async fn verify_missing_uids(conn: &mut Conn, uids: &[u32]) -> Result<()> {
+    verify_absent(conn, uids, " UNDELETED").await
+}
+
+async fn verify_absent(conn: &mut Conn, uids: &[u32], filter: &str) -> Result<()> {
     const UID_VERIFY_BATCH: usize = 80;
     for batch in uids.chunks(UID_VERIFY_BATCH) {
-        if !uid_search(conn, &format!("UID {} UNDELETED", uid_set(batch)))
+        if !uid_search(conn, &format!("UID {}{filter}", uid_set(batch)))
             .await?
             .is_empty()
         {

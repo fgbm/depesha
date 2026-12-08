@@ -1,3 +1,14 @@
 # `unwrap` and `expect` are for tests: a panic there is the failure the test reports.
 allow-unwrap-in-tests = true
 allow-expect-in-tests = true
+
+# async-imap drops the tagged answer from these streams: a refusal (NO, BAD) and a lost connection
+# look like an empty success. `imap.rs` runs the commands through `run_checked`.
+disallowed-methods = [
+    { path = "async_imap::Session::fetch", reason = "hides a refusal: use imap::run_checked" },
+    { path = "async_imap::Session::uid_fetch", reason = "hides a refusal: use imap::run_checked" },
+    { path = "async_imap::Session::store", reason = "hides a refusal: use imap::run_checked" },
+    { path = "async_imap::Session::uid_store", reason = "hides a refusal: use imap::run_checked" },
+    { path = "async_imap::Session::expunge", reason = "hides a refusal: use imap::run_checked" },
+    { path = "async_imap::Session::uid_expunge", reason = "hides a refusal: use imap::run_checked" },
+]

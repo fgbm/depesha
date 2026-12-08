@@ -16,7 +16,6 @@ use depesha_core::query::{self, SearchQuery};
 use depesha_core::store::{ListQuery, Store};
 use depesha_core::sync::{self, SyncOptions};
 use depesha_core::{Error, mail, utf7};
-use futures::TryStreamExt;
 use std::time::Duration;
 
 fn enabled() -> bool {
@@ -731,12 +730,9 @@ async fn changes_from_another_client(test: &str, mut conn: Conn, n: usize) -> Ve
     pass(&mut conn).await; // one expunged
     // Another client marks a letter \Deleted and leaves it unexpunged.
     other.session.select("INBOX").await.unwrap();
-    let _: Vec<_> = other
+    other
         .session
-        .uid_store(uids[2].to_string(), "+FLAGS.SILENT (\\Deleted)")
-        .await
-        .unwrap()
-        .try_collect()
+        .run_command_and_check_ok(format!("UID STORE {} +FLAGS.SILENT (\\Deleted)", uids[2]))
         .await
         .unwrap();
     pass(&mut conn).await; // one \Deleted, not expunged
@@ -1428,12 +1424,8 @@ async fn permanent_delete_without_uidplus_wipes_ours_and_spares_foreign_marks() 
     let all = imap::uid_search(&mut conn, "ALL").await.unwrap();
     assert_eq!(all.len(), 4);
     // Another client has marked the last letter deleted and not expunged yet.
-    let _: Vec<_> = conn
-        .session
-        .uid_store(all[3].to_string(), "+FLAGS.SILENT (\\Deleted)")
-        .await
-        .unwrap()
-        .try_collect()
+    conn.session
+        .run_command_and_check_ok(format!("UID STORE {} +FLAGS.SILENT (\\Deleted)", all[3]))
         .await
         .unwrap();
     let validity = conn.session.select("Trash").await.unwrap().uid_validity;
