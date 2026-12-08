@@ -34,6 +34,7 @@ const item = (id: number, over: Partial<OutboxItem> = {}): OutboxItem => ({
     attachments: [],
   },
   broken: false,
+  possibly_sent: false,
   sending_started: 0,
   attempts: 0,
   next_attempt: 1,

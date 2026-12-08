@@ -111,6 +111,16 @@ export async function takePendingOpen(host: BackgroundHost) {
   if (open) await arrivals.open(host, open);
 }
 
+/** The notice may be older than an attempt of one of the letters, after which it may have left. */
+async function sendMissed(host: BackgroundHost, ids: number[]) {
+  try {
+    const unsure = (await api.outbox()).filter((x) => x.possibly_sent).map((x) => x.id);
+    await Promise.all(ids.filter((id) => !unsure.includes(id)).map((id) => api.outboxRetry(id)));
+  } catch (e) {
+    host.ui.fail(e);
+  }
+}
+
 /** Letters that missed their time wait in the outbox: one toast offers to send them now.
  * Asked again once the window started, in its language: held back before it listened. */
 export async function tellMissed(host: BackgroundHost) {
@@ -122,9 +132,7 @@ export async function tellMissed(host: BackgroundHost) {
     false,
     {
       label: t("bg.sendNow"),
-      run: () => {
-        for (const id of ids) api.outboxRetry(id).catch((e) => host.ui.fail(e));
-      },
+      run: () => void sendMissed(host, ids),
     },
     MISSED_MS,
   );

@@ -540,6 +540,7 @@ mod tests {
             last_error: None,
             failed,
             broken: false,
+            possibly_sent: false,
             sending_started: 0,
             created: 0,
             followup_secs: 0,

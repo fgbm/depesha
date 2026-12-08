@@ -279,6 +279,7 @@ async fn outbox_holds_a_letter_whose_server_closed_before_confirming_delivery() 
     let row = store.outbox().unwrap().remove(0);
     assert_eq!(row.id, id);
     assert_eq!(row.last_error.as_deref(), Some(English.possibly_sent().as_str()));
+    assert!(row.possibly_sent);
     assert_eq!(seen.await.unwrap().last().map(String::as_str), Some("."));
 
     assert!(outbox::due_by_account(&store, 1000).unwrap().is_empty());

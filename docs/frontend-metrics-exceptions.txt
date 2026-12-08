@@ -92,3 +92,4 @@ function	src/components/RichEditor.svelte::onkeydown	14	таблица заме�
 function	src/lib/list.svelte.ts::withTail	7	При смене письма-представителя строка переписки сохраняет свой ключ во время обновления списка (0.8.21).
 function	src/lib/compose.ts::fromDraft	33	скрытая копия черновика: нужна и письму, и правилу, по которому адрес автора в «Кому» считается заглушкой
 function	src/components/Compose.client.test.ts::open	14	тест окна с заполненной скрытой копией
+function	src/components/Outbox.test.ts::item	28	новое поле possibly_sent в образце строки очереди

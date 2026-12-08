@@ -152,6 +152,7 @@ describe("a failed task in the tasks window, more", () => {
       { id: 7, account_id: "a", failed: true } as never,
       { id: 8, account_id: "a", failed: false } as never,
       { id: 9, account_id: "b", failed: true } as never,
+      { id: 10, account_id: "a", failed: true, possibly_sent: true } as never,
     ]);
     api.outboxRetry.mockResolvedValue(undefined);
     const buttons = open(failed({ kind: "auth", message: "Token has been expired or revoked." }, "send"));

@@ -148,6 +148,16 @@ describe("letters that missed their time", () => {
     expect(api.outboxRetry.mock.calls).toEqual([[3], [4]]);
   });
 
+  it("are sent at once but for one that may have left since", async () => {
+    api.outboxMissed.mockResolvedValue([3, 4]);
+    const s = await started();
+    await flush();
+    api.outbox.mockResolvedValue([{ id: 3, possibly_sent: true }, { id: 4, possibly_sent: false }] as never);
+    s.ui.toasts.find((x) => x.action?.label === "Send now")!.action!.run();
+    await flush();
+    expect(api.outboxRetry.mock.calls).toEqual([[4]]);
+  });
+
   it("are told when the computer wakes up late too", async () => {
     const s = await started();
     await flush();

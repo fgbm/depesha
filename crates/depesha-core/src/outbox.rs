@@ -114,7 +114,7 @@ pub fn hold_interrupted(store: &Store, now: i64, words: &dyn Words) -> Result<bo
         .collect();
     let why = words.possibly_sent();
     for id in &interrupted {
-        store.outbox_retry_later(*id, now, &why, true)?;
+        store.outbox_possibly_sent(*id, now, &why)?;
     }
     Ok(!interrupted.is_empty())
 }
@@ -221,7 +221,7 @@ pub async fn attempt<S: Sender>(
     // A send that started but whose row was not removed (the removal failed after a good send)
     // may have left: do not send it again, the user checks «Sent».
     if item.sending_started > 0 {
-        store.outbox_retry_later(item.id, now, &words.possibly_sent(), true)?;
+        store.outbox_possibly_sent(item.id, now, &words.possibly_sent())?;
         return Ok(Attempt::Held(Hold::PossiblySent));
     }
     let Some(account) = account else {
@@ -239,7 +239,7 @@ pub async fn attempt<S: Sender>(
         match sender(account).send(&letter).await {
             Ok(raw) => Ok(Attempt::Delivered(delivered(store, item, account, &raw)?)),
             Err(crate::Error::Unconfirmed(_)) => {
-                store.outbox_retry_later(item.id, now, &words.possibly_sent(), true)?;
+                store.outbox_possibly_sent(item.id, now, &words.possibly_sent())?;
                 Ok(Attempt::Held(Hold::PossiblySent))
             }
             Err(error) => {
@@ -898,7 +898,7 @@ mod tests {
         assert!(matches!(got, Attempt::Held(Hold::PossiblySent)));
         assert!(sender.sent.is_empty(), "not sent again");
         let row = store.outbox().unwrap().remove(0);
-        assert!(row.failed, "it waits for the user");
+        assert!(row.failed && row.possibly_sent, "it waits for the user");
         assert!(row.last_error.unwrap().contains("Sent"), "who is asked to look in Sent");
         assert_eq!(store.outbox().unwrap().len(), 1, "and not lost");
         // The account went away between the queue and the send.
@@ -907,7 +907,8 @@ mod tests {
         let got = go(&store, &mut sender, &item, None, false, 100).await;
         assert!(matches!(got, Attempt::Held(Hold::NoAccount)));
         assert!(sender.sent.is_empty());
-        assert!(store.outbox().unwrap()[0].failed, "it waits for the user");
+        let row = store.outbox().unwrap().remove(0);
+        assert!(row.failed && !row.possibly_sent, "it waits for the user");
         assert!(store.sent_copies().unwrap().is_empty(), "no copy without a send");
     }
 
@@ -944,11 +945,16 @@ mod tests {
         );
         let rows = store.outbox().unwrap();
         let by = |id| rows.iter().find(|i| i.id == id).unwrap();
-        assert!(by(cut.id).failed && !by(late.id).failed);
+        assert!(by(cut.id).failed && by(cut.id).possibly_sent && !by(late.id).failed);
         // Overdue by hours from before the app woke: held, with the word.
         let held = hold_missed(&store, 1_000_000 - 100, 1_000_000 - 200, &English).unwrap();
         assert_eq!(held, [late.id]);
-        assert!(store.outbox().unwrap().iter().all(|i| i.id == fresh.id || i.failed));
+        let rows = store.outbox().unwrap();
+        assert!(rows.iter().all(|i| i.id == fresh.id || i.failed));
+        assert!(rows.iter().all(|i| i.possibly_sent == (i.id == cut.id)));
+        // Sent again by the user, it is a letter like any other, until its own attempt settles.
+        store.outbox_requeue(cut.id, 20).unwrap();
+        assert!(store.outbox().unwrap().iter().all(|i| !i.possibly_sent));
     }
 
     fn row(id: i64, next_attempt: i64, attempts: u32, failed: bool) -> OutboxItem {
@@ -961,6 +967,7 @@ mod tests {
             last_error: None,
             failed,
             broken: false,
+            possibly_sent: false,
             sending_started: 0,
             created: 0,
             followup_secs: 0,

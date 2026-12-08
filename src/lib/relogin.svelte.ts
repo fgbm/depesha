@@ -10,10 +10,13 @@ export function needsLogin(task: Task): boolean {
   return task.error?.kind === "auth" && kinds.includes(task.kind) && !!task.account_id && app.mailboxes.account(task.account_id) !== undefined;
 }
 
-/** The mailbox's letters the refused login held back go out again: the outbox stops a mailbox at the first refusal. */
+/**
+ * The mailbox's letters the refused login held back go out again: the outbox stops a mailbox at the first refusal.
+ * One that may have left is not among them: sent again unasked, it would come twice.
+ */
 async function resendHeld(accountId: string) {
   // An outbox that cannot be read holds nothing to restart; the sign-in itself is done.
-  const held = (await api.outbox().catch(() => [])).filter((x) => x.account_id === accountId && x.failed);
+  const held = (await api.outbox().catch(() => [])).filter((x) => x.account_id === accountId && x.failed && !x.possibly_sent);
   await Promise.all(held.map((x) => api.outboxRetry(x.id).catch((e) => app.ui.fail(e))));
 }
 

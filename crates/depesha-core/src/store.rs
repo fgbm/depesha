@@ -91,6 +91,7 @@ const MIGRATIONS: &[Step] = &[
     v30_flags_state,
     missed::v31_missed_letters,
     v32_outbox_message_id,
+    v33_outbox_possibly_sent,
 ];
 
 /// Tables as step 1 creates them; later columns are added by their steps. Caches of the
@@ -540,6 +541,14 @@ fn v32_outbox_message_id(conn: &Connection) -> Result<()> {
     Ok(())
 }
 
+/// 33: the outbox tells a letter that may have left from one that was refused. Until now only the
+/// words of the failure did, so each one held before counts as possibly sent.
+fn v33_outbox_possibly_sent(conn: &Connection) -> Result<()> {
+    add_column(conn, "outbox", "possibly_sent", "INTEGER NOT NULL DEFAULT 0")?;
+    conn.execute_batch("UPDATE outbox SET possibly_sent = 1 WHERE failed = 1;")?;
+    Ok(())
+}
+
 /// Counts again the rows of `threads` that match `which`, `{0}` standing for the table.
 fn count_threads(which: &str) -> String {
     let rows = which.replace("{0}", "");
@@ -670,6 +679,9 @@ pub struct OutboxItem {
     /// the user to discard it. It is never sent, and its letter is not hidden from the list.
     #[serde(default)]
     pub broken: bool,
+    /// It may have left: only the user's word about this very letter sends it again.
+    #[serde(default)]
+    pub possibly_sent: bool,
     /// When the send of this letter started (0: it has not); a restart that finds it set
     /// cannot know whether the server took the letter.
     pub sending_started: i64,
@@ -2921,7 +2933,7 @@ impl Store {
         let mut stmt = conn.prepare(
             "SELECT id, account_id, draft, attempts, next_attempt, last_error, failed, sending_started, created, followup_secs,
                 followup_deadline_secs, followup_repeat_secs, followup_expect, followup_kind,
-                followup_due_at, followup_deadline_at, followup_park, followup_archive
+                followup_due_at, followup_deadline_at, followup_park, followup_archive, possibly_sent
              FROM outbox ORDER BY next_attempt, id",
         )?;
         // A draft that does not parse is not sent as a blank letter and is not hidden: the row
@@ -2942,6 +2954,7 @@ impl Store {
                     account_id: r.get(1)?,
                     draft: draft.unwrap_or_default(),
                     broken,
+                    possibly_sent: r.get(18)?,
                     attempts: r.get(3)?,
                     next_attempt: r.get(4)?,
                     last_error: r.get(5)?,
@@ -3054,6 +3067,15 @@ impl Store {
         Ok(())
     }
 
+    /// Settles an attempt after which the letter may have left: it waits for the user.
+    pub fn outbox_possibly_sent(&self, id: i64, now: i64, error: &str) -> Result<()> {
+        self.conn().execute(
+            "UPDATE outbox SET attempts = attempts + 1, next_attempt = ?2, last_error = ?3, failed = 1, possibly_sent = 1, sending_started = 0 WHERE id = ?1",
+            params![id, now, error],
+        )?;
+        Ok(())
+    }
+
     /// «Send now»: due at once, unless the letter is already on the wire. A send marks
     /// `sending_started` before it leaves and only its own settling clears it
     /// (`outbox_sending`, `outbox_retry_later`); resetting it here too, underneath that
@@ -3063,7 +3085,7 @@ impl Store {
     pub fn outbox_requeue(&self, id: i64, now: i64) -> Result<Requeued> {
         let conn = self.conn();
         let updated = conn.execute(
-            "UPDATE outbox SET failed = 0, next_attempt = ?2, sending_started = 0 WHERE id = ?1 AND sending_started = 0",
+            "UPDATE outbox SET failed = 0, possibly_sent = 0, next_attempt = ?2, sending_started = 0 WHERE id = ?1 AND sending_started = 0",
             params![id, now],
         )? == 1;
         if updated {
@@ -5925,6 +5947,28 @@ mod tests {
         let second = store.outbox_sending(id, 30).unwrap().unwrap();
         assert!(second.repeat);
         assert_eq!(second.message_id, first.message_id);
+    }
+
+    #[test]
+    fn a_letter_held_before_the_reason_was_kept_may_have_left() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("mail.sqlite");
+        {
+            let mut conn = Connection::open(&path).unwrap();
+            migrate(&mut conn, &MIGRATIONS[..32]).unwrap();
+            conn.execute_batch(
+                "INSERT INTO outbox (account_id, draft, next_attempt, created, attempts, failed)
+                 VALUES ('a', '{}', 1, 1, 1, 1), ('a', '{}', 2, 1, 1, 0);",
+            )
+            .unwrap();
+        }
+        let held = |store: &Store| -> Vec<bool> { store.outbox().unwrap().iter().map(|i| i.possibly_sent).collect() };
+        let store = Store::open(&path).unwrap();
+        assert_eq!(held(&store), [true, false]);
+        let id = store.outbox().unwrap()[0].id;
+        store.outbox_requeue(id, 1).unwrap();
+        drop(store);
+        assert_eq!(held(&Store::open(&path).unwrap()), [false, false]);
     }
 
     #[test]

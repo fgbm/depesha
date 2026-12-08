@@ -825,6 +825,10 @@ failed: boolean,
  */
 broken: boolean, 
 /**
+ * It may have left: only the user's word about this very letter sends it again.
+ */
+possibly_sent: boolean, 
+/**
  * When the send of this letter started (0: it has not); a restart that finds it set
  * cannot know whether the server took the letter.
  */
