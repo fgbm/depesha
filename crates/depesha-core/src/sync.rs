@@ -18,11 +18,16 @@ const BATCH: usize = 200;
 pub struct SyncOptions {
     /// How many newest messages to load into a folder seen for the first time.
     pub initial_limit: usize,
+    /// A pass nobody waits for: Exchange may read ahead what makes the next passes short.
+    pub scheduled: bool,
 }
 
 impl Default for SyncOptions {
     fn default() -> Self {
-        Self { initial_limit: 500 }
+        Self {
+            initial_limit: 500,
+            scheduled: false,
+        }
     }
 }
 

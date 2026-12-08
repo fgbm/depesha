@@ -73,7 +73,10 @@ async fn a_coalesced_move_of_a_uid_set_is_undone_by_message_id() {
     }
     let store = Store::open_in_memory().unwrap();
     sync::sync_folder_list(&mut conn, &store, "c").await.unwrap();
-    let opts = SyncOptions { initial_limit: 500 };
+    let opts = SyncOptions {
+        initial_limit: 500,
+        ..Default::default()
+    };
     sync::sync_folder(&mut conn, &store, "c", "INBOX", opts).await.unwrap();
 
     let rows = store
@@ -183,7 +186,10 @@ async fn a_move_burst_in_one_mailbox_does_not_stall_another() {
     let store = Arc::new(Store::open_in_memory().unwrap());
     sync::sync_folder_list(&mut conn_a, &store, "a").await.unwrap();
     sync::sync_folder_list(&mut conn_b, &store, "b").await.unwrap();
-    let opts = SyncOptions { initial_limit: 500 };
+    let opts = SyncOptions {
+        initial_limit: 500,
+        ..Default::default()
+    };
     sync::sync_folder(&mut conn_a, &store, "a", "INBOX", opts)
         .await
         .unwrap();
@@ -222,7 +228,10 @@ async fn a_move_burst_in_one_mailbox_does_not_stall_another() {
         let a_store = store.clone();
         tokio::spawn(async move {
             let mut ops = 0usize;
-            let opts = SyncOptions { initial_limit: 500 };
+            let opts = SyncOptions {
+                initial_limit: 500,
+                ..Default::default()
+            };
             for uid in inbox_a.into_iter().take(50) {
                 imap::move_messages(&mut conn_a, "INBOX", None, &[uid], "Archive")
                     .await

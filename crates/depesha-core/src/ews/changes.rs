@@ -3,6 +3,7 @@
 //! the whole folder, so a folder is gone through a few pages a pass until then.
 
 use std::collections::HashMap;
+use std::time::Instant;
 
 use roxmltree::Node;
 
@@ -18,6 +19,12 @@ use crate::{Error, Result, mailbox_tag};
 const PAGE: usize = 512;
 /// Pages a pass may take to go through a folder: its listing waits for them.
 const BUILD_PAGES: usize = 8;
+
+/// After an asking that failed for now, the next waits so many times as long as it took: a server
+/// that answers only with silence costs a twentieth of the time, not a wait on every folder.
+const PAUSE_TIMES: u32 = 20;
+/// A folder is listed once in so many seconds whatever its changes say.
+const LIST_EVERY: i64 = 24 * 60 * 60;
 
 const IDS_ONLY: &str = "<m:ItemShape><t:BaseShape>IdOnly</t:BaseShape></m:ItemShape>";
 
@@ -58,21 +65,24 @@ pub async fn sync_folder(
     };
     // UIDVALIDITY changes only when the cache is cleared: UIDs start again then.
     let (validity, finished) = store.folder_state(account_id, folder)?;
-    let due = store.missed_due(account_id, folder, chrono::Utc::now().timestamp(), &Default::default())?;
+    let now = chrono::Utc::now().timestamp();
+    let due = store.missed_due(account_id, folder, now, &Default::default())?;
     let mut report = FolderSync::default();
 
     let sync = store.ews_sync(account_id, folder)?;
-    let followed =
-        sync.ready && !store.ews_flags_due(account_id, folder)? && t.follow(s, sync.state.clone(), &mut report).await?;
+    // A clock put back makes it late too.
+    let late = opts.scheduled && !(0..LIST_EVERY).contains(&(now - sync.listed_at));
+    let owed = late || store.ews_listing_due(account_id, folder)?;
+    let followed = sync.ready && !owed && t.follow(s, sync.state.clone(), &mut report).await?;
     if !followed {
-        let built = !sync.ready && store.ews_window(account_id, folder)? >= 0 && t.build(s, sync.state).await?;
+        let begun = store.ews_window(account_id, folder)? >= 0;
+        let built = opts.scheduled && !sync.ready && begun && t.build(s, sync.state).await?;
         store.begin_flags_reconcile(account_id, folder)?;
         let joined = ops::list_folder(s, store, account_id, folder, opts, &mut report).await?;
-        store.ews_flags_read(account_id, folder)?;
         // Only a list taken after the state was given holds all that the state leaves out. One
         // that lost a letter between its pages must be taken again.
         let ready = joined && (built || store.ews_sync(account_id, folder)?.ready);
-        store.ews_set_sync_ready(account_id, folder, ready)?;
+        store.ews_listed(account_id, folder, ready, now)?;
     }
 
     let due = &due[..due.len().min(ops::FETCH_BATCH)];
@@ -122,12 +132,19 @@ impl Target<'_> {
         self.store.ews_set_sync_state(self.account_id, self.folder, state)
     }
 
-    /// The page of changes after `state`; none when the server refuses it. A state the server
-    /// does not know is forgotten.
+    /// The page of changes after `state`; none when it did not come: the folder can be synced
+    /// without it. A state the server does not know is forgotten.
     async fn page(&self, s: &mut Session, state: &str, shape: &str) -> Result<Option<Page>> {
+        if s.no_changes_until.is_some_and(|until| Instant::now() < until) {
+            return Ok(None);
+        }
+        let asked = Instant::now();
         match changes_since(s, &self.fid, state, shape).await {
             Ok(page) => Ok(Some(page)),
-            Err(e) if refused(&e) => {
+            Err(e) if dispensable(&e) => {
+                if e.is_transient() {
+                    s.no_changes_until = Some(Instant::now() + asked.elapsed() * PAUSE_TIMES);
+                }
                 if matches!(&e, Error::Ews { code, .. } if code == "ErrorInvalidSyncStateData") {
                     self.store.ews_forget_sync(self.account_id, self.folder)?;
                 }
@@ -164,7 +181,7 @@ impl Target<'_> {
                 (Some(uid), Change::Listed(item)) => cached.push((*uid, item)),
                 (Some(uid), Change::Read(seen)) => read.push((*uid, *seen)),
                 (Some(uid), Change::Gone) => gone.push(*uid),
-                (None, Change::Listed(item)) if item.received >= window => new.push(item),
+                (None, Change::Listed(item)) if item.is_since(window) => new.push(item),
                 (None, _) => {}
             }
         }
@@ -175,14 +192,16 @@ impl Target<'_> {
     }
 }
 
-/// The server answered and did not give the changes, as against a lost link, a busy server or
-/// a refused login.
-fn refused(e: &Error) -> bool {
-    let answered = matches!(
+/// The changes did not come, and a listing may: as against a busy server or a refused login, which
+/// another request would only make worse.
+fn dispensable(e: &Error) -> bool {
+    let of_the_server = matches!(
         e,
-        Error::Ews { .. } | Error::Protocol(_) | Error::Said(Say::EwsHttp { .. } | Say::EwsEmptyAnswer)
+        Error::Ews { .. }
+            | Error::Protocol(_)
+            | Error::Said(Say::EwsHttp { .. } | Say::EwsUnavailable { .. } | Say::EwsEmptyAnswer)
     );
-    answered && !e.is_transient()
+    !e.is_busy() && (of_the_server || e.link_lost())
 }
 
 async fn changes_since(s: &mut Session, fid: &str, state: &str, shape: &str) -> Result<Page> {

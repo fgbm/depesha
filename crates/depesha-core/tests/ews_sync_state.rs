@@ -5,6 +5,7 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use depesha_core::account::{Credentials, EwsConfig};
 use depesha_core::domain::FlagChange;
@@ -57,7 +58,9 @@ struct Server {
     sync_refused: Option<&'static str>,
     broken: HashMap<String, &'static str>,
     /// The connection is closed instead of answering this operation, after so many answered.
-    cut: Option<(&'static str, usize)>,
+    cuts: Vec<(&'static str, usize)>,
+    /// No answer to this operation ever comes: the connection is closed after a while.
+    dead: Option<(&'static str, Duration)>,
     /// What happens on the server right after it answers an operation.
     after: VecDeque<(&'static str, Hook)>,
 }
@@ -138,11 +141,15 @@ fn scanned_xml(it: &Item) -> String {
         .category
         .map(|c| format!("<t:Categories><t:String>{c}</t:String></t:Categories>"))
         .unwrap_or_default();
+    let received = if it.received == 0 {
+        String::new()
+    } else {
+        format!("<t:DateTimeReceived>{}</t:DateTimeReceived>", iso(it.received))
+    };
     item_xml(
         it,
         &format!(
-            "<t:DateTimeReceived>{}</t:DateTimeReceived>{categories}{}{}",
-            iso(it.received),
+            "{received}{categories}{}{}",
             prop("0xe07", it.read.into()),
             prop("0x1090", if it.flagged { 2 } else { 0 }),
         ),
@@ -206,6 +213,9 @@ fn find_item(server: &Server, doc: &Document<'_>) -> String {
         let before = el(doc, "Constant").unwrap().attribute("Value").unwrap();
         let before = chrono::DateTime::parse_from_rfc3339(before).unwrap().timestamp();
         list.retain(|i| i.received < before);
+    }
+    if let Some(word) = el(doc, "QueryString").and_then(|n| n.text()) {
+        list.retain(|i| i.id == word.trim_matches('"'));
     }
     list.sort_by_key(|i| std::cmp::Reverse(i.received));
     let total = list.len();
@@ -273,26 +283,30 @@ fn handle(server: &mut Server, op: &str, doc: &Document<'_>) -> String {
     wrap(op, &messages)
 }
 
-/// The answer, or none when the connection is to be cut instead.
-fn answer(server: &mut Server, request: &str) -> Option<String> {
+/// The answer, or how long to wait before the connection is cut instead.
+fn answer(server: &mut Server, request: &str) -> std::result::Result<String, Duration> {
     let doc = Document::parse(request).expect("request XML");
     let op = el(&doc, "Body").and_then(|b| b.first_element_child()).unwrap();
     let op = op.tag_name().name();
     server.ops.push(op.to_owned());
-    match &mut server.cut {
-        Some((name, 0)) if *name == op => {
-            server.cut = None;
-            return None;
+    if let Some((_, wait)) = server.dead.filter(|(name, _)| *name == op) {
+        return Err(wait);
+    }
+    if let Some(at) = server.cuts.iter().position(|(name, _)| *name == op) {
+        match &mut server.cuts[at].1 {
+            0 => {
+                server.cuts.remove(at);
+                return Err(Duration::ZERO);
+            }
+            left => *left -= 1,
         }
-        Some((name, left)) if *name == op => *left -= 1,
-        _ => {}
     }
     let reply = handle(server, op, &doc);
     if server.after.front().is_some_and(|(name, _)| *name == op) {
         let (_, hook) = server.after.pop_front().unwrap();
         hook(server);
     }
-    Some(reply)
+    Ok(reply)
 }
 
 async fn connection(stream: TcpStream, server: Shared) {
@@ -316,7 +330,13 @@ async fn connection(stream: TcpStream, server: Shared) {
         let mut body = vec![0; len];
         r.read_exact(&mut body).await.unwrap();
         let reply = answer(&mut server.lock().unwrap(), &String::from_utf8(body).unwrap());
-        let Some(reply) = reply else { return };
+        let reply = match reply {
+            Ok(reply) => reply,
+            Err(wait) => {
+                tokio::time::sleep(wait).await;
+                return;
+            }
+        };
         let head = format!(
             "HTTP/1.1 200 OK\r\nContent-Type: text/xml; charset=utf-8\r\nContent-Length: {}\r\n\r\n",
             reply.len()
@@ -327,11 +347,17 @@ async fn connection(stream: TcpStream, server: Shared) {
     }
 }
 
+async fn connect(config: &EwsConfig) -> Session {
+    let creds = Credentials::new("me", "secret");
+    ews::connect(config, &creds, "me@corp.example").await.unwrap()
+}
+
 struct Fixture {
     server: Shared,
     session: Session,
     store: Store,
     opts: SyncOptions,
+    config: EwsConfig,
 }
 
 impl Fixture {
@@ -347,7 +373,8 @@ impl Fixture {
             ops: Vec::new(),
             sync_refused: None,
             broken: HashMap::new(),
-            cut: None,
+            cuts: Vec::new(),
+            dead: None,
             after: VecDeque::new(),
         };
         for n in 0..letters {
@@ -365,15 +392,18 @@ impl Fixture {
                 tokio::spawn(connection(stream, shared.clone()));
             }
         });
-        let creds = Credentials::new("me", "secret");
-        let mut session = ews::connect(&config, &creds, "me@corp.example").await.unwrap();
+        let mut session = connect(&config).await;
         let store = Store::open_in_memory().unwrap();
         ews::sync_folder_list(&mut session, &store, ACCOUNT).await.unwrap();
         Self {
             server,
             session,
             store,
-            opts: SyncOptions::default(),
+            opts: SyncOptions {
+                scheduled: true,
+                ..Default::default()
+            },
+            config,
         }
     }
 
@@ -399,6 +429,17 @@ impl Fixture {
             self.sync().await.unwrap();
         }
         self.on_server(Server::take_ops);
+    }
+
+    async fn reconnect(&mut self) {
+        self.session = connect(&self.config).await;
+        self.on_server(Server::take_ops);
+    }
+
+    async fn load_older(&mut self, count: usize) -> usize {
+        ews::load_older(&mut self.session, &self.store, ACCOUNT, INBOX, count)
+            .await
+            .unwrap()
     }
 
     fn on_server<T>(&self, change: impl FnOnce(&mut Server) -> T) -> T {
@@ -516,9 +557,13 @@ async fn a_pass_broken_between_its_pages_is_gone_on_with() {
         s.add("b", T0 + 11);
         s.delete("m0");
         s.add("c", T0 + 12);
-        s.cut = Some(("SyncFolderItems", 1));
+        let no_answer = |s: &mut Server| s.dead = Some(("SyncFolderItems", Duration::from_secs(60)));
+        s.after.push_back(("SyncFolderItems", Box::new(no_answer)));
     });
-    assert!(f.sync().await.unwrap_err().is_transient());
+    // As the worker drops a sync for a letter the user opens.
+    assert!(tokio::time::timeout(Duration::from_secs(2), f.sync()).await.is_err());
+    f.reconnect().await;
+    f.on_server(|s| s.dead = None);
     assert_eq!(f.letters(), ["m1", "a", "b"]);
     // The worker tells of the letters above the last UID of a finished pass: this one is not.
     assert_eq!(f.store.folder_state(ACCOUNT, INBOX).unwrap().1, before);
@@ -543,7 +588,7 @@ async fn a_page_broken_in_the_middle_is_asked_for_again() {
         s.delete("m1");
         s.add("a", T0 + 10);
         s.add("b", T0 + 11);
-        s.cut = Some(("GetItem", 0));
+        s.cuts = vec![("GetItem", 0)];
     });
     assert!(f.sync().await.unwrap_err().is_transient());
     assert_eq!(f.letters(), ["m0"]);
@@ -561,15 +606,12 @@ async fn letters_cached_by_a_broken_pass_keep_their_uids_in_a_listing() {
         s.page = 1;
         s.add("a", T0 + 10);
         s.add("b", T0 + 11);
-        s.cut = Some(("SyncFolderItems", 1));
+        s.cuts = vec![("SyncFolderItems", 1), ("FindItem", 0)];
     });
-    assert!(f.sync().await.is_err());
-    f.on_server(|s| {
-        s.epoch += 1;
-        s.page = 512;
-    });
+    assert!(f.sync().await.unwrap_err().is_transient());
+    assert_eq!(f.letters(), ["m0", "a"]);
     let (report, ops) = f.pass().await;
-    assert_eq!(ops, ["SyncFolderItems", "FindItem", "GetItem"]);
+    assert_eq!(ops, ["FindItem", "GetItem"]);
     assert_eq!(report.added, 2);
     assert_eq!(f.letters(), ["m0", "a", "b"]);
     f.assert_whole();
@@ -634,12 +676,8 @@ async fn a_letter_older_than_the_window_is_cached_only_with_the_whole_folder() {
     assert_eq!(f.letters(), ["m2", "m3"]);
 
     // The user goes back to the start of the folder; from now on all of it is cached.
-    assert_eq!(
-        ews::load_older(&mut f.session, &f.store, ACCOUNT, INBOX, 10)
-            .await
-            .unwrap(),
-        3
-    );
+    assert_eq!(f.load_older(10).await, 3);
+    assert_eq!(f.pass().await.1, ["FindItem"]);
     f.on_server(|s| {
         s.add("older", T0 - 10);
         s.delete("m0");
@@ -650,6 +688,105 @@ async fn a_letter_older_than_the_window_is_cached_only_with_the_whole_folder() {
     let cached: HashSet<String> = f.letters().into_iter().collect();
     assert_eq!(cached, ["m1", "m2", "m3", "old", "older"].map(String::from).into());
     f.assert_whole();
+}
+
+#[tokio::test]
+async fn a_window_that_cuts_one_second_in_two_leaves_no_letter_out() {
+    let mut f = Fixture::warm_window(6).await;
+    f.on_server(|s| {
+        s.list_page = 2;
+        s.add("twin", T0 + 3);
+    });
+    f.sync().await.unwrap();
+    assert_eq!(f.load_older(1).await, 1);
+    let cached = |f: &Fixture| -> HashSet<String> { f.letters().into_iter().collect() };
+    assert_eq!(cached(&f), ["m3", "m4", "m5"].map(String::from).into());
+    let (_, ops) = f.pass().await;
+    assert_eq!(ops.iter().filter(|op| *op == "SyncFolderItems").count(), 0);
+    assert_eq!(cached(&f), ["m3", "twin", "m4", "m5"].map(String::from).into());
+    assert_eq!(f.pass().await.1, ["SyncFolderItems"]);
+    f.assert_whole();
+}
+
+/// A search cached the letter; the way to the first state does not read what became of it.
+#[tokio::test]
+async fn a_window_moved_past_a_letter_found_before_puts_it_right() {
+    let mut f = Fixture::new(4).await;
+    f.opts.initial_limit = 2;
+    f.on_server(|s| s.list_page = 2);
+    f.sync().await.unwrap();
+    let found = ews::search_server(&mut f.session, &f.store, ACCOUNT, INBOX, "m0")
+        .await
+        .unwrap();
+    assert!(!found.is_empty());
+    f.on_server(|s| s.edit(Change::Read, "m0", |i| i.read = true));
+    f.sync().await.unwrap();
+    assert!(!f.row("m0").flags.seen);
+    f.on_server(|s| s.list_page = 1000);
+    f.load_older(10).await;
+    f.sync().await.unwrap();
+    assert!(f.row("m0").flags.seen);
+}
+
+/// No window leaves it out, and no listing that stops at the window takes it for deleted.
+#[tokio::test]
+async fn a_letter_without_a_date_is_cached() {
+    let mut f = Fixture::warm_window(4).await;
+    f.on_server(|s| {
+        s.list_page = 2;
+        s.add("undated", 0);
+    });
+    assert_eq!(f.sync().await.unwrap().added, 1);
+    assert_eq!(f.letters(), ["m2", "m3", "undated"]);
+    f.store.fail_flags(ACCOUNT, INBOX).unwrap();
+    let (report, ops) = f.pass().await;
+    assert!(ops.iter().all(|op| op == "FindItem"), "{ops:?}");
+    assert!(!report.changed(), "{report:?}");
+    f.on_server(|s| s.delete("undated"));
+    assert_eq!(f.sync().await.unwrap().removed, 1);
+}
+
+#[tokio::test]
+async fn a_folder_is_listed_once_a_day_all_the_same() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("mail.sqlite");
+    let mut f = Fixture::new(2).await;
+    f.store = Store::open(&path).unwrap();
+    ews::sync_folder_list(&mut f.session, &f.store, ACCOUNT).await.unwrap();
+    f.warm_up().await;
+    let shift = |secs: i64| {
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        conn.execute("UPDATE ews_folders SET listed_at = listed_at - ?1", [secs])
+            .unwrap();
+    };
+    shift(24 * 60 * 60 - 60);
+    assert_eq!(f.pass().await.1, ["SyncFolderItems"]);
+    shift(60);
+    // Not while the user waits.
+    f.opts.scheduled = false;
+    assert_eq!(f.pass().await.1, ["SyncFolderItems"]);
+    f.opts.scheduled = true;
+    assert_eq!(f.pass().await.1, ["FindItem"]);
+    assert_eq!(f.pass().await.1, ["SyncFolderItems"]);
+    // The clock was put back by a week.
+    shift(-7 * 24 * 60 * 60);
+    assert_eq!(f.pass().await.1, ["FindItem"]);
+    assert_eq!(f.pass().await.1, ["SyncFolderItems"]);
+}
+
+#[tokio::test]
+async fn a_sync_after_an_action_does_not_go_through_the_folder() {
+    let mut f = Fixture::new(2).await;
+    f.sync().await.unwrap();
+    f.opts.scheduled = false;
+    for _ in 0..2 {
+        assert_eq!(f.pass().await.1, ["FindItem"]);
+    }
+    f.opts.scheduled = true;
+    assert_eq!(f.pass().await.1, ["SyncFolderItems", "FindItem"]);
+    f.opts.scheduled = false;
+    f.on_server(|s| s.add("new", T0 + 10));
+    assert_eq!(f.pass().await.1, ["SyncFolderItems", "GetItem"]);
 }
 
 #[tokio::test]
@@ -706,7 +843,7 @@ async fn a_long_folder_is_gone_through_a_part_a_pass_and_stays_in_sync() {
 async fn a_listing_that_failed_does_not_end_the_building() {
     let mut f = Fixture::new(2).await;
     f.sync().await.unwrap();
-    f.on_server(|s| s.cut = Some(("FindItem", 0)));
+    f.on_server(|s| s.cuts = vec![("FindItem", 0)]);
     assert!(f.sync().await.is_err());
     f.on_server(|s| s.add("new", T0 + 10));
     assert_eq!(f.pass().await.1, ["SyncFolderItems", "FindItem", "GetItem"]);
@@ -730,10 +867,19 @@ async fn a_listing_that_shifted_under_the_reader_does_not_end_the_building() {
             }),
         ));
     });
-    f.sync().await.unwrap();
-    f.sync().await.unwrap();
-    f.sync().await.unwrap();
+    let kept = |f: &Fixture| -> Vec<i64> {
+        let rows = f.rows().into_iter();
+        rows.filter(|r| !["m1198", "m1199"].contains(&r.subject.as_str()))
+            .map(|r| r.id)
+            .collect()
+    };
+    let before = kept(&f);
+    let report = f.sync().await.unwrap();
+    assert_eq!((report.added, report.removed), (0, 0));
+    let report = f.sync().await.unwrap();
+    assert_eq!((report.added, report.removed), (0, 2));
     assert_eq!(f.letters().len(), 1198);
+    assert_eq!(kept(&f), before, "the same rows, with their bodies and marks");
     f.assert_whole();
     assert_eq!(f.pass().await.1, ["SyncFolderItems"]);
 }
@@ -760,6 +906,52 @@ async fn a_server_without_the_operation_lists_its_folders_as_before() {
     f.on_server(|s| s.sync_refused = None);
     assert_eq!(f.pass().await.1, ["SyncFolderItems"]);
     assert_eq!(f.letters(), ["m1", "new0", "new1", "new2"]);
+}
+
+#[tokio::test]
+async fn changes_not_told_for_now_do_not_stop_the_mail() {
+    for code in ["ErrorTimeoutExpired", "ErrorInternalServerTransientError"] {
+        let mut f = Fixture::new(1).await;
+        f.sync().await.unwrap();
+        f.on_server(|s| {
+            s.sync_refused = Some(code);
+            s.add("a", T0 + 10);
+        });
+        assert_eq!(f.pass().await.1, ["SyncFolderItems", "FindItem", "GetItem"]);
+
+        f.reconnect().await;
+        f.on_server(|s| s.sync_refused = None);
+        f.warm_up().await;
+        f.on_server(|s| {
+            s.sync_refused = Some(code);
+            s.add("b", T0 + 11);
+        });
+        assert_eq!(f.pass().await.1, ["SyncFolderItems", "FindItem", "GetItem"]);
+
+        f.reconnect().await;
+        f.on_server(|s| {
+            s.sync_refused = None;
+            s.add("c", T0 + 12);
+        });
+        assert_eq!(f.pass().await.1, ["SyncFolderItems", "GetItem"]);
+        assert_eq!(f.letters(), ["m0", "a", "b", "c"]);
+    }
+}
+
+#[tokio::test]
+async fn changes_that_never_come_are_not_waited_for_again_and_again() {
+    let mut f = Fixture::warm(1).await;
+    f.on_server(|s| {
+        s.dead = Some(("SyncFolderItems", Duration::from_millis(500)));
+        s.add("a", T0 + 10);
+    });
+    assert_eq!(f.pass().await.1, ["SyncFolderItems", "FindItem", "GetItem"]);
+    f.on_server(|s| s.add("b", T0 + 11));
+    assert_eq!(f.pass().await.1, ["FindItem", "GetItem"]);
+    assert_eq!(f.letters(), ["m0", "a", "b"]);
+    f.on_server(|s| s.dead = None);
+    f.reconnect().await;
+    assert_eq!(f.pass().await.1, ["SyncFolderItems"]);
 }
 
 #[tokio::test]

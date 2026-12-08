@@ -678,9 +678,18 @@ async fn ews_mailbox_round_trip() {
     assert!(!by_name("INBOX").hidden);
 
     // The first sync takes the newest messages only.
-    let report = ews::sync_folder(&mut s, &store, ACCOUNT, "INBOX", SyncOptions { initial_limit: 2 })
-        .await
-        .unwrap();
+    let report = ews::sync_folder(
+        &mut s,
+        &store,
+        ACCOUNT,
+        "INBOX",
+        SyncOptions {
+            initial_limit: 2,
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
     assert_eq!(report.added, 2);
     assert_eq!(inbox_subjects(&store, "INBOX"), ["Новое", "Среднее"]);
     let row = &store
@@ -1120,9 +1129,18 @@ async fn clearing_exchange_folders() {
         }
     }
     let mail::Conn::Ews(s) = &mut conn else { unreachable!() };
-    ews::sync_folder(s, &store, ACCOUNT, junk, SyncOptions { initial_limit: 10 })
-        .await
-        .unwrap();
+    ews::sync_folder(
+        s,
+        &store,
+        ACCOUNT,
+        junk,
+        SyncOptions {
+            initial_limit: 10,
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
     let cached = store.ews_items(ACCOUNT, junk).unwrap();
     assert_eq!(cached.len(), 3);
     let (keep_uid, keep_item, _) = cached[0].clone();
@@ -1239,9 +1257,18 @@ async fn clearing_exchange_folders() {
 
     // Only the newest two drafts are cached; the newest is kept (open in a window).
     let mail::Conn::Ews(s) = &mut conn else { unreachable!() };
-    ews::sync_folder(s, &store, ACCOUNT, "Черновики", SyncOptions { initial_limit: 2 })
-        .await
-        .unwrap();
+    ews::sync_folder(
+        s,
+        &store,
+        ACCOUNT,
+        "Черновики",
+        SyncOptions {
+            initial_limit: 2,
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
     let newest = store
         .list(&ListQuery {
             account_id: Some(ACCOUNT.into()),

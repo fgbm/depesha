@@ -463,7 +463,10 @@ async fn a_lone_letter_the_parser_refuses_costs_one_pass() {
 async fn older_mail_goes_on_past_a_letter_the_server_does_not_give() {
     let fx = Fixture::new(10, &[(3, Bad::Refuse("NO no"))]).await;
     let mut conn = fx.connect().await;
-    let newest = SyncOptions { initial_limit: 2 };
+    let newest = SyncOptions {
+        initial_limit: 2,
+        ..Default::default()
+    };
     sync::sync_folder(&mut conn, &fx.store, ACCOUNT, INBOX, newest)
         .await
         .unwrap();

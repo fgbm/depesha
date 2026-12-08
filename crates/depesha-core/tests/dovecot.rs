@@ -102,7 +102,10 @@ async fn starttls_sync_move_and_fallbacks() {
         Some(FolderRole::Trash)
     );
 
-    let small = SyncOptions { initial_limit: 20 };
+    let small = SyncOptions {
+        initial_limit: 20,
+        ..Default::default()
+    };
     let r = sync::sync_folder(&mut conn, &store, "d", "INBOX", small).await.unwrap();
     assert_eq!(r.added, 20, "first sync takes the newest window");
     assert_eq!(
@@ -380,9 +383,18 @@ async fn server_search_finds_uncached_mail_in_russian() {
     let store = Store::open_in_memory().unwrap();
     sync::sync_folder_list(&mut conn, &store, "s").await.unwrap();
     // Only the newest 10 are cached; the contract is old.
-    sync::sync_folder(&mut conn, &store, "s", "INBOX", SyncOptions { initial_limit: 10 })
-        .await
-        .unwrap();
+    sync::sync_folder(
+        &mut conn,
+        &store,
+        "s",
+        "INBOX",
+        SyncOptions {
+            initial_limit: 10,
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
     assert!(store.search("договор", None, 0, &[]).unwrap().is_empty());
 
     for literal_plus in [true, false] {
@@ -976,7 +988,10 @@ async fn a_forward_and_an_answer_set_here_come_back_with_the_sync() {
     }
     let store = Store::open_in_memory().unwrap();
     sync::sync_folder_list(&mut conn, &store, "d").await.unwrap();
-    let opts = SyncOptions { initial_limit: 20 };
+    let opts = SyncOptions {
+        initial_limit: 20,
+        ..Default::default()
+    };
     sync::sync_folder(&mut conn, &store, "d", "INBOX", opts).await.unwrap();
     let rows = || {
         let mut r = store
@@ -1073,7 +1088,10 @@ async fn labels_reach_the_cache_from_the_sync_and_at_once() {
     imap::append(&mut conn, "INBOX", &mail("Метки", 0), "").await.unwrap();
     let store = Store::open_in_memory().unwrap();
     sync::sync_folder_list(&mut conn, &store, "d").await.unwrap();
-    let opts = SyncOptions { initial_limit: 20 };
+    let opts = SyncOptions {
+        initial_limit: 20,
+        ..Default::default()
+    };
     sync::sync_folder(&mut conn, &store, "d", "INBOX", opts).await.unwrap();
     let keywords = || {
         store

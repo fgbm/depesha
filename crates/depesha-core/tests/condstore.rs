@@ -313,7 +313,10 @@ fn respond(
 const REFUSED: &str = "REFUSED";
 
 fn options() -> SyncOptions {
-    SyncOptions { initial_limit: 500 }
+    SyncOptions {
+        initial_limit: 500,
+        ..Default::default()
+    }
 }
 
 struct Fixture {

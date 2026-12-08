@@ -518,6 +518,13 @@ pub(super) struct Scanned {
     importance: Importance,
 }
 
+impl Scanned {
+    /// An item without a date is in every window: nothing else would ever bring it.
+    pub(super) fn is_since(&self, window: i64) -> bool {
+        self.received == 0 || self.received >= window
+    }
+}
+
 struct Page {
     items: Vec<Scanned>,
     last: bool,
@@ -1061,7 +1068,7 @@ pub(super) async fn list_folder(
         }
         seen.extend(page.items);
         offset += if n > 1 { n - 1 } else { n };
-        let oldest = seen.last().map(|i| i.received);
+        let oldest = oldest(&seen);
         if page.last || n == 0 {
             complete = true;
             break;
@@ -1080,7 +1087,7 @@ pub(super) async fn list_folder(
     let new_window = if complete {
         0
     } else if window < 0 {
-        seen.last().map(|i| i.received).unwrap_or(0)
+        oldest(&seen).unwrap_or(0)
     } else {
         window
     };
@@ -1092,20 +1099,28 @@ pub(super) async fn list_folder(
     update_items(store, account_id, folder, &cached, report)?;
 
     let seen_ids: HashSet<&str> = seen.iter().map(|i| i.id.as_str()).collect();
-    let gone: Vec<u32> = mapped
-        .iter()
-        .filter(|(_, id, received)| *received >= new_window && !seen_ids.contains(id.as_str()))
-        .map(|(uid, _, _)| *uid)
-        .collect();
-    remove_items(store, account_id, folder, &gone, report)?;
+    // One that slipped between the pages would lose its body and come back as a new letter.
+    if joined {
+        let gone: Vec<u32> = mapped
+            .iter()
+            .filter(|(_, id, received)| *received >= new_window && !seen_ids.contains(id.as_str()))
+            .map(|(uid, _, _)| *uid)
+            .collect();
+        remove_items(store, account_id, folder, &gone, report)?;
+    }
 
     let new = seen
         .iter()
-        .filter(|i| i.received >= new_window && !known.contains_key(i.id.as_str()))
+        .filter(|i| i.is_since(new_window) && !known.contains_key(i.id.as_str()))
         .collect();
     add_new(s, store, account_id, folder, new).await?;
     store.ews_set_window(account_id, folder, new_window)?;
     Ok(joined)
+}
+
+/// The date of the last item that has one, of a list sorted by it.
+fn oldest(items: &[Scanned]) -> Option<i64> {
+    items.iter().rev().map(|i| i.received).find(|received| *received != 0)
 }
 
 /// Flags and categories of cached items, by their UIDs.
@@ -1154,7 +1169,7 @@ pub async fn load_older(s: &mut Session, store: &Store, account_id: &str, folder
     } else {
         page.items.last().map(|i| i.received).unwrap_or(0)
     };
-    store.ews_set_window(account_id, folder, new_window)?;
+    store.ews_grow_window(account_id, folder, new_window)?;
     Ok(page.items.len())
 }
 

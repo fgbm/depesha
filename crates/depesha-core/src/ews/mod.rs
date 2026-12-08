@@ -12,6 +12,7 @@ pub use ops::*;
 
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
+use std::time::Instant;
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
@@ -70,6 +71,8 @@ pub struct Session {
     receiver: Receiver,
     /// Set once a streaming request of this session was answered with 200: it has worked.
     worked: Arc<AtomicBool>,
+    /// The changes of folders are not asked for until then: the last asking took its time and failed.
+    no_changes_until: Option<Instant>,
 }
 
 impl Session {
@@ -313,6 +316,7 @@ pub async fn connect(config: &EwsConfig, creds: &Credentials, email: &str) -> Re
         version: 0,
         receiver: Receiver::default(),
         worked: Arc::new(AtomicBool::new(false)),
+        no_changes_until: None,
     };
     let text = session
         .call(r#"<m:GetFolder><m:FolderShape><t:BaseShape>IdOnly</t:BaseShape></m:FolderShape><m:FolderIds><t:DistinguishedFolderId Id="inbox"/></m:FolderIds></m:GetFolder>"#)

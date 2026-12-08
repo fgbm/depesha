@@ -1923,7 +1923,11 @@ async fn perform(
     let work = match op {
         Op::Work(work) => work,
         Op::PassFolder(folder) => {
-            return match sync_one(state, account, conn, folder, *notify_new).await {
+            let opts = SyncOptions {
+                scheduled: true,
+                ..Default::default()
+            };
+            return match sync_one(state, account, conn, folder, opts, *notify_new).await {
                 Ok(_) => Ok(Output::None),
                 Err(e) if pass_stops_on(&e) => Err(e),
                 // One broken folder (Exchange shows some odd ones) must not stop the rest.
@@ -1964,7 +1968,7 @@ async fn perform(
             Ok(Output::None)
         }
         Work::SyncFolder(folder) => Ok(Output::Count(
-            sync_one(state, account, conn, folder, *notify_new).await?,
+            sync_one(state, account, conn, folder, SyncOptions::default(), *notify_new).await?,
         )),
         Work::LoadBody {
             id: msg_id,
@@ -2468,7 +2472,7 @@ pub(crate) async fn sync_after(
 ) {
     for &folder in folders {
         if !conn.is_broken() {
-            match sync_one(state, account, conn, folder, false).await {
+            match sync_one(state, account, conn, folder, SyncOptions::default(), false).await {
                 Ok(_) => continue,
                 Err(e) => note_failed_sync(&account.id, conn, action, folder, &e),
             }
@@ -2499,12 +2503,13 @@ pub(crate) async fn sync_one(
     account: &Account,
     conn: &mut Conn,
     folder: &str,
+    opts: SyncOptions,
     notify: bool,
 ) -> Result<usize> {
     let id = account.id.as_str();
     let (_, before) = state.store.folder_state(id, folder)?;
     let missed = state.store.missed_letters(id, folder)?;
-    let report = mail::sync_folder(conn, &state.store, id, folder, SyncOptions::default()).await?;
+    let report = mail::sync_folder(conn, &state.store, id, folder, opts).await?;
     state.tray.checked();
     if report.changed() {
         emit_folder_change(state, id, folder);

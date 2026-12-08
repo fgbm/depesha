@@ -9,10 +9,12 @@ use super::{ModSeqMark, Store, add_column, json_list, missed};
 use crate::Result;
 
 /// 34: `sync_state` is the server's, empty before the first; `sync_ready` says the cached window
-/// agreed with the server after the state was given.
+/// agreed with the server after the state was given; `listed_at` is when the folder was last
+/// listed, in unix seconds.
 pub(super) fn v34_ews_sync_state(conn: &Connection) -> Result<()> {
     add_column(conn, "ews_folders", "sync_state", "TEXT NOT NULL DEFAULT ''")?;
     add_column(conn, "ews_folders", "sync_ready", "INTEGER NOT NULL DEFAULT 0")?;
+    add_column(conn, "ews_folders", "listed_at", "INTEGER NOT NULL DEFAULT 0")?;
     Ok(())
 }
 
@@ -21,10 +23,11 @@ pub(crate) struct EwsSync {
     pub state: String,
     /// The changes since `state` are all the cache lacks.
     pub ready: bool,
+    pub listed_at: i64,
 }
 
-/// Not a mod-sequence: Exchange has none, and any but 0 says the flags agree with the server.
-const FLAGS_READ: ModSeqMark = ModSeqMark {
+/// Not a mod-sequence: Exchange has none, and any but 0 says the folder owes no listing.
+const LISTED: ModSeqMark = ModSeqMark {
     modseq: 1,
     exists: 0,
     uid_next: 0,
@@ -35,12 +38,13 @@ impl Store {
         let sync = self
             .conn()
             .query_row(
-                "SELECT sync_state, sync_ready FROM ews_folders WHERE account_id = ?1 AND name = ?2",
+                "SELECT sync_state, sync_ready, listed_at FROM ews_folders WHERE account_id = ?1 AND name = ?2",
                 params![account_id, name],
                 |r| {
                     Ok(EwsSync {
                         state: r.get(0)?,
                         ready: r.get(1)?,
+                        listed_at: r.get(2)?,
                     })
                 },
             )
@@ -56,14 +60,6 @@ impl Store {
         Ok(())
     }
 
-    pub(crate) fn ews_set_sync_ready(&self, account_id: &str, name: &str, ready: bool) -> Result<()> {
-        self.conn().execute(
-            "UPDATE ews_folders SET sync_ready = ?3 WHERE account_id = ?1 AND name = ?2",
-            params![account_id, name, ready],
-        )?;
-        Ok(())
-    }
-
     pub(crate) fn ews_forget_sync(&self, account_id: &str, name: &str) -> Result<()> {
         self.conn().execute(
             "UPDATE ews_folders SET sync_state = '', sync_ready = 0 WHERE account_id = ?1 AND name = ?2",
@@ -72,15 +68,37 @@ impl Store {
         Ok(())
     }
 
-    /// Whether a flag changed here was refused or never confirmed: the server has no change to
-    /// tell of, so only its own flags put the cache right.
-    pub(crate) fn ews_flags_due(&self, account_id: &str, folder: &str) -> Result<bool> {
+    /// Whether the folder is to be listed though the server has no change to tell of: a flag
+    /// changed here was refused or never confirmed, or the window has grown.
+    pub(crate) fn ews_listing_due(&self, account_id: &str, folder: &str) -> Result<bool> {
         Ok(self.modseq_mark(account_id, folder)?.modseq == 0)
     }
 
-    /// Every flag of the window was read by a pass that started with `begin_flags_reconcile`.
-    pub(crate) fn ews_flags_read(&self, account_id: &str, folder: &str) -> Result<()> {
-        self.set_modseq_mark(account_id, folder, FLAGS_READ)
+    /// Ends a listing that started with `begin_flags_reconcile`. `ready`: see `EwsSync`.
+    pub(crate) fn ews_listed(&self, account_id: &str, folder: &str, ready: bool, now: i64) -> Result<()> {
+        self.conn().execute(
+            "UPDATE ews_folders SET sync_ready = ?3, listed_at = ?4 WHERE account_id = ?1 AND name = ?2",
+            params![account_id, folder, ready, now],
+        )?;
+        // Last: a listing whose outcome was not kept is taken again.
+        self.set_modseq_mark(account_id, folder, LISTED)
+    }
+
+    /// Moves the window into the past. What it now takes in may lack letters and hold outdated
+    /// ones (a letter of the same second, one cached by a search), so a listing is owed.
+    pub(crate) fn ews_grow_window(&self, account_id: &str, folder: &str, window_date: i64) -> Result<()> {
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        tx.execute(
+            "UPDATE ews_folders SET window_date = ?3 WHERE account_id = ?1 AND name = ?2",
+            params![account_id, folder, window_date],
+        )?;
+        tx.execute(
+            "UPDATE folders SET highest_modseq = 0 WHERE account_id = ?1 AND name = ?2",
+            params![account_id, folder],
+        )?;
+        tx.commit()?;
+        Ok(())
     }
 
     /// The UIDs of those of `item_ids` that have one.
@@ -179,7 +197,7 @@ mod tests {
     fn start(store: &Store) {
         store.ews_set_window("a", "INBOX", 100).unwrap();
         store.ews_set_sync_state("a", "INBOX", STARTED).unwrap();
-        store.ews_set_sync_ready("a", "INBOX", true).unwrap();
+        store.ews_listed("a", "INBOX", true, 5).unwrap();
     }
 
     #[test]
@@ -203,12 +221,29 @@ mod tests {
             let sync = store.ews_sync("a", "INBOX").unwrap();
             assert_eq!((sync.state.as_str(), sync.ready), (STARTED, true));
             reset();
-            assert_eq!(store.ews_sync("a", "INBOX").unwrap(), EwsSync::default());
+            let sync = store.ews_sync("a", "INBOX").unwrap();
+            assert_eq!((sync.state.as_str(), sync.ready), ("", false));
             assert_eq!(store.ews_window("a", "INBOX").unwrap(), -1);
         }
         start(&store);
         store.forget_account("a").unwrap();
         assert_eq!(store.ews_sync("a", "INBOX").unwrap(), EwsSync::default());
+    }
+
+    #[test]
+    fn a_window_does_not_grow_without_owing_a_listing() {
+        let store = cache();
+        start(&store);
+        assert!(!store.ews_listing_due("a", "INBOX").unwrap());
+        store.break_for_test(
+            "CREATE TEMP TRIGGER broken BEFORE UPDATE ON folders BEGIN SELECT RAISE(ABORT, 'broken'); END;",
+        );
+        assert!(store.ews_grow_window("a", "INBOX", 50).is_err());
+        assert_eq!(store.ews_window("a", "INBOX").unwrap(), 100);
+        store.break_for_test("DROP TRIGGER broken;");
+        store.ews_grow_window("a", "INBOX", 50).unwrap();
+        assert_eq!(store.ews_window("a", "INBOX").unwrap(), 50);
+        assert!(store.ews_listing_due("a", "INBOX").unwrap());
     }
 
     #[test]
