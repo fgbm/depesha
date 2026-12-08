@@ -32,7 +32,7 @@ env:
   CARGO_PROFILE_DEV_DEBUG: line-tables-only
 
 jobs:
-  # What the heavy platform jobs (Windows, macOS) are run for. main, release/** and a manual run: always.
+  # What the heavy platform jobs (Windows) are run for; macOS has macos.yml. main, release/** and a manual run: always.
   # A branch: only when it touches what those jobs test (the core and the shell of the app, dependencies, the drop code, their scripts, this file).
   changes:
     name: Which platforms
@@ -61,7 +61,7 @@ jobs:
           fi
           echo "platform=$platform" >> "$GITHUB_OUTPUT"
           if [ "$platform" = true ]; then
-            echo 'build_os=["ubuntu-24.04","windows-latest","macos-latest"]' >> "$GITHUB_OUTPUT"
+            echo 'build_os=["ubuntu-24.04","windows-latest"]' >> "$GITHUB_OUTPUT"
           else
             echo 'build_os=["ubuntu-24.04"]' >> "$GITHUB_OUTPUT"
           fi
@@ -70,7 +70,7 @@ jobs:
   # A push to main of a commit already green on a branch (scripts/check.sh --ci) is not checked
   # again: the branch run for the same head_sha already did. A branch is usually not pushed now, so
   # main normally runs the full CI and this job finds nothing. Only a fully green run whose platform
-  # jobs (Windows, macOS) actually ran counts; if the branch skipped them (it did not touch a
+  # jobs (Windows) actually ran counts; if the branch skipped them (it did not touch a
   # platform path), main runs the full CI. Tags and a manual run always run in full (this job is
   # skipped there, and its empty output leaves every other job running).
   reuse:
@@ -104,8 +104,7 @@ jobs:
             # failure is not. And the platform jobs must have actually run (success, not skipped).
             bad=$(jq '[.jobs[] | select(.conclusion != "success" and .conclusion != "skipped")] | length' <<<"$jobs")
             win=$(jq '[.jobs[] | select((.name | test("Windows")) and .conclusion == "success")] | length' <<<"$jobs")
-            mac=$(jq '[.jobs[] | select((.name | test("macOS")) and .conclusion == "success")] | length' <<<"$jobs")
-            if [[ $bad -eq 0 && $win -gt 0 && $mac -gt 0 ]]; then
+            if [[ $bad -eq 0 && $win -gt 0 ]]; then
               url=$(gh api "repos/$REPO/actions/runs/$id" --jq .html_url)
               echo "skip=true" >> "$GITHUB_OUTPUT"
               echo "commit ${SHA:0:9} is already green in run $id ($url), platform jobs included: skipping the rest"
@@ -113,7 +112,7 @@ jobs:
                 echo "### CI skipped: the same commit is already green"
                 echo ""
                 echo "Commit \`${SHA:0:9}\` was checked on a branch in run [$id]($url),"
-                echo "with the platform jobs (Windows, macOS) — so this run on \`main\` is the same commit and needs nothing."
+                echo "with the platform jobs (Windows) — so this run on \`main\` is the same commit and needs nothing."
               } >> "$GITHUB_STEP_SUMMARY"
               exit 0
             fi
@@ -348,38 +347,6 @@ jobs:
             e2e/screens
             e2e/logs
 
-  # Printing a letter's sheet on macOS (#70): the sheet is printed into a PDF through the code the
-  # app prints with, and the header's text is looked for in the file. A platform job: see `changes`.
-  mac-print:
-    name: Print a sheet (macOS)
-    needs: [changes, reuse]
-    if: ${{ always() && needs.changes.outputs.platform == 'true' && !inputs.windows_only && needs.reuse.outputs.skip != 'true' }}
-    runs-on: macos-latest
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-        with:
-          # Branches read the cache but do not write it: one writer (main) keeps the entry
-          # stable instead of every branch overwriting and growing it (#185).
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-      - uses: actions/setup-node@v7
-        with:
-          node-version: 22
-          cache: npm
-      - run: npm ci
-      # tauri's build script wants the built frontend.
-      - run: npm run build
-      - run: brew install poppler
-      - run: cargo test -p depesha --test mac_print -- --nocapture
-      # A crash of the test leaves nothing in the log: run it again under the debugger to get the stack.
-      - name: Where the print test crashed
-        if: failure()
-        run: |
-          bin=$(ls -t target/debug/deps/mac_print-* | grep -v '\.d$' | head -1)
-          lldb --batch -o run -o "bt all" -o quit -- "$bin" || true
-
   build:
     if: ${{ always() && !inputs.windows_only && needs.reuse.outputs.skip != 'true' }}
     name: Build ${{ matrix.os }}
@@ -413,8 +380,8 @@ jobs:
           cache: npm
       - run: npm ci
       - run: cargo test -p depesha-core --lib
-      # The code behind `cfg(windows)` and `cfg(target_os = "macos")` is not compiled by the Linux job's clippy.
-      - if: runner.os != 'Linux'
+      # The code behind `cfg(windows)` is not compiled by the Linux job's clippy.
+      - if: runner.os == 'Windows'
         run: cargo clippy -p depesha --lib -- -D warnings
       # Attachment path spellings (#79): string tests plus one on a real file, which only Windows can run.
       - if: runner.os == 'Windows'
@@ -430,5 +397,4 @@ jobs:
             target/release/bundle/**/*.AppImage
             target/release/bundle/**/*.msi
             target/release/bundle/**/*.exe
-            target/release/bundle/**/*.dmg
           if-no-files-found: error

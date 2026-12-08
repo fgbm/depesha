@@ -1,0 +1,84 @@
+name: macOS
+
+# Apart from ci.yml, whose green run a release needs: GitHub may have no macOS machine to give for
+# hours, and that must hold neither main nor a release.
+on:
+  push:
+    branches: ["**"]
+    paths:
+      - "crates/**"
+      - "src-tauri/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "package.json"
+      - "package-lock.json"
+      - "vite.config.*"
+      - ".github/workflows/macos.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: macos-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  # As in ci.yml (#185).
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+
+jobs:
+  # Printing a letter's sheet on macOS (#70): the sheet is printed into a PDF through the code the
+  # app prints with, and the header's text is looked for in the file.
+  mac-print:
+    name: Print a sheet (macOS)
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          # Branches read the cache but do not write it: one writer (main) keeps the entry
+          # stable instead of every branch overwriting and growing it (#185).
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      # tauri's build script wants the built frontend.
+      - run: npm run build
+      - run: brew install poppler
+      - run: cargo test -p depesha --test mac_print -- --nocapture
+      # A crash of the test leaves nothing in the log: run it again under the debugger to get the stack.
+      - name: Where the print test crashed
+        if: failure()
+        run: |
+          bin=$(ls -t target/debug/deps/mac_print-* | grep -v '\.d$' | head -1)
+          lldb --batch -o run -o "bt all" -o quit -- "$bin" || true
+
+  mac-build:
+    name: Build macos-latest
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: cargo test -p depesha-core --lib
+      # The code behind `cfg(target_os = "macos")` is compiled by no job of ci.yml.
+      - run: cargo clippy -p depesha --lib -- -D warnings
+      # Packages only; update artifacts need the signing key, which only releases get.
+      - run: npx tauri build --config '{"bundle":{"createUpdaterArtifacts":false}}'
+      - uses: actions/upload-artifact@v7
+        with:
+          name: bundles-macos-latest
+          path: target/release/bundle/**/*.dmg
+          if-no-files-found: error

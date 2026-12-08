@@ -49,12 +49,8 @@ jobs:
             args: ""
           - os: windows-latest
             args: ""
-          - os: macos-latest
-            args: "--target aarch64-apple-darwin"
-          - os: macos-latest
-            args: "--target x86_64-apple-darwin"
     runs-on: ${{ matrix.os }}
-    steps:
+    steps: &build
       - uses: actions/checkout@v7
       - name: System packages (Linux)
         if: runner.os == 'Linux'
@@ -94,11 +90,29 @@ jobs:
           uploadUpdaterJson: true
           args: ${{ matrix.args }}
 
-  # The draft above collects the files of all four builds; installed copies see the
-  # release (latest.json) only once it is published, so it is published only when every
-  # build succeeded. A failed build leaves the draft for a look by hand.
+  # A job of its own: GitHub may have no macOS machine to give, and the release goes out without one.
+  release-macos:
+    needs: ci-green
+    permissions:
+      contents: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            args: "--target aarch64-apple-darwin"
+          - os: macos-latest
+            args: "--target x86_64-apple-darwin"
+    runs-on: ${{ matrix.os }}
+    steps: *build
+
+  # The draft above collects the files of the builds; installed copies see the release
+  # (latest.json) only once it is published, so it is published only when the Linux and Windows
+  # builds succeeded, and after those of macOS, however they ended. A failed build leaves the draft
+  # for a look by hand.
   publish:
-    needs: release
+    needs: [release, release-macos]
+    if: ${{ !cancelled() && needs.release.result == 'success' }}
     runs-on: ubuntu-24.04
     permissions:
       contents: write
