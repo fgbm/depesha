@@ -1,33 +1,34 @@
-//! The menu of the right button that WebView2 opens in a field of a letter. Next to the edits it
-//! offers the emoji keyboard, the writing direction, an import of passwords and tools of its own —
-//! none of which a letter has. The engine lets its host take items out of that menu before it is
-//! shown; this is that list. A debug build keeps the whole menu, for the inspector and the reload
-//! there are worth more than a short one.
+//! The menu of the right button that WebView2 opens in a field of a letter and on a picture. Next
+//! to the edits it offers the emoji keyboard, the writing direction, an import of passwords and
+//! tools of its own — none of which a letter has. The engine lets its host take items out of that
+//! menu before it is shown; the list is in `names`. A debug build keeps the whole menu, for the
+//! inspector and the reload there are worth more than a short one.
 
 use webview2_com::Microsoft::Web::WebView2::Win32::{
     COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND, COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_SEPARATOR,
+    COREWEBVIEW2_CONTEXT_MENU_TARGET_KIND, COREWEBVIEW2_CONTEXT_MENU_TARGET_KIND_IMAGE,
     ICoreWebView2ContextMenuItemCollection, ICoreWebView2ContextMenuRequestedEventArgs,
 };
 use webview2_com::take_pwstr;
-use windows::core::PWSTR;
+use windows::core::{BOOL, PWSTR};
 
-/// The items a field of a letter is about. A name is the engine's own word for the item, not its
-/// label: the labels are translated into the language of Windows, the names are not.
-const EDITS: &[&str] = &[
-    "cut",
-    "copy",
-    "paste",
-    "pasteAndMatchStyle",
-    "selectAll",
-    "undo",
-    "redo",
-    "addToDictionary",
-    "addToDictionaryAndIgnore",
-];
+use super::names::stays;
 
-/// The name the engine gives an item it has none for: one of Chromium's own, newer than this list.
-/// It stays, for there is no telling what it is; the suggestions of the spelling are among them.
-const NAMELESS: &str = "unknown";
+/// Whether the menu is a picture's that is read: one in an editor has the editor's menu.
+fn of_picture(args: &ICoreWebView2ContextMenuRequestedEventArgs) -> bool {
+    let mut kind = COREWEBVIEW2_CONTEXT_MENU_TARGET_KIND::default();
+    let mut editable = BOOL::default();
+    // SAFETY: the target belongs to the arguments of the event, which live while the handler runs.
+    unsafe {
+        let Ok(target) = args.ContextMenuTarget() else {
+            return false;
+        };
+        target.Kind(&mut kind).is_ok()
+            && target.IsEditable(&mut editable).is_ok()
+            && kind == COREWEBVIEW2_CONTEXT_MENU_TARGET_KIND_IMAGE
+            && !editable.as_bool()
+    }
+}
 
 /// The kind and the name of the item at `index`, or nothing when the engine will not say.
 fn read(
@@ -57,20 +58,19 @@ fn items_of(items: &ICoreWebView2ContextMenuItemCollection) -> Vec<(COREWEBVIEW2
 }
 
 /// Takes the engine's own items out of the menu, leaving the edits, the spelling and their
-/// separators.
-pub fn edits_only(args: &ICoreWebView2ContextMenuRequestedEventArgs) {
+/// separators, or the copying of a picture.
+pub fn ours_only(args: &ICoreWebView2ContextMenuRequestedEventArgs) {
     // SAFETY: the items belong to the arguments of the event, which live while the handler runs.
     let Ok(items) = (unsafe { args.MenuItems() }) else {
         return;
     };
+    let picture = of_picture(args);
     let all = items_of(&items);
     let mut kept = Vec::new();
     let mut gone = Vec::new();
     // Downwards: a removal shifts every item above it.
     for (index, (kind, name)) in all.iter().enumerate().rev() {
-        let ours = *kind == COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_SEPARATOR
-            || name == NAMELESS
-            || EDITS.contains(&name.as_str());
+        let ours = *kind == COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_SEPARATOR || stays(name, picture);
         if ours {
             kept.push(name.clone());
             continue;

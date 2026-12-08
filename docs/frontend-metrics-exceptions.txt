@@ -93,3 +93,4 @@ function	src/lib/list.svelte.ts::withTail	7	При смене письма-пр�
 function	src/lib/compose.ts::fromDraft	33	скрытая копия черновика: нужна и письму, и правилу, по которому адрес автора в «Кому» считается заглушкой
 function	src/components/Compose.client.test.ts::open	14	тест окна с заполненной скрытой копией
 function	src/components/Outbox.test.ts::item	28	новое поле possibly_sent в образце строки очереди
+component	src/components/viewer/ImageView.svelte	87	класс copyable у картинки: по нему меню движка копирует её (#206)

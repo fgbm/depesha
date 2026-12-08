@@ -7,9 +7,11 @@
 
 #[cfg(windows)]
 mod menu;
+#[cfg(any(windows, test))]
+mod names;
 
 /// Turns off the browser's accelerator keys of a window, and takes the engine's own items out of
-/// its menu of the right button: the edits and the spelling stay, the rest goes. A debug build
+/// its menu of the right button: the edits, the spelling and the copying of a picture stay. A debug build
 /// keeps both, and a test build too, for the run drives the app by keyboard.
 #[cfg(windows)]
 pub fn quiet(window: &tauri::WebviewWindow) {
@@ -41,7 +43,7 @@ pub fn quiet(window: &tauri::WebviewWindow) {
                 };
                 let edits = ContextMenuRequestedEventHandler::create(Box::new(|_, args| {
                     if let Some(args) = args {
-                        menu::edits_only(&args);
+                        menu::ours_only(&args);
                     }
                     Ok(())
                 }));
@@ -55,7 +57,65 @@ pub fn quiet(window: &tauri::WebviewWindow) {
     );
 }
 
-/// WKWebView and WebKitGTK reload nothing and open no inspector from the keyboard, and their menu
-/// of a field is short: the app's own keys and the window's guard of the engine are the whole of it.
-#[cfg(not(windows))]
+/// WebKitGTK reloads nothing and opens no inspector from the keyboard, and its menu of a field is
+/// short. Its menu of a picture is not: next to the copying it opens windows and saves files.
+#[cfg(target_os = "linux")]
+pub fn quiet(window: &tauri::WebviewWindow) {
+    use webkit2gtk::{ContextMenuExt, ContextMenuItemExt, HitTestResultExt, WebViewExt};
+    depesha_core::best_effort(
+        "set the engine's menu of a picture",
+        window.with_webview(|wv| {
+            wv.inner().connect_context_menu(|_, menu, _, at| {
+                // A picture in an editor has the editor's menu.
+                if !at.context_is_image() || at.context_is_editable() {
+                    return false;
+                }
+                for item in menu.items() {
+                    if !copies(item.stock_action()) {
+                        menu.remove(&item);
+                    }
+                }
+                // `true` shows no menu at all.
+                menu.n_items() == 0
+            });
+        }),
+    );
+}
+
+/// Whether an item of a picture's menu copies what is shown. A separator has no action.
+#[cfg(target_os = "linux")]
+fn copies(action: webkit2gtk::ContextMenuAction) -> bool {
+    use webkit2gtk::ContextMenuAction as A;
+    matches!(action, A::Copy | A::CopyImageToClipboard)
+}
+
+/// WKWebView reloads nothing and opens no inspector from the keyboard, and its menus are short: the
+/// app's own keys and the window's guard of the engine are the whole of it.
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn quiet(_window: &tauri::WebviewWindow) {}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::copies;
+    use webkit2gtk::ContextMenuAction as A;
+
+    #[test]
+    fn the_menu_of_a_picture_only_copies() {
+        assert!(copies(A::CopyImageToClipboard));
+        assert!(copies(A::Copy));
+        for action in [
+            A::NoAction,
+            A::OpenImageInNewWindow,
+            A::DownloadImageToDisk,
+            A::CopyImageUrlToClipboard,
+            A::OpenLink,
+            A::OpenLinkInNewWindow,
+            A::DownloadLinkToDisk,
+            A::CopyLinkToClipboard,
+            A::Reload,
+            A::InspectElement,
+        ] {
+            assert!(!copies(action), "{action:?}");
+        }
+    }
+}
