@@ -152,14 +152,25 @@ export class Favourites {
     this.save();
   }
 
+  /** Puts the kept favourites back as they stood in `before`; one starred since stays where it is. */
+  reorder(account: string, before: Favourite[]) {
+    const id = (f: Favourite) => key(account, f.kind ?? "folder", f.name);
+    const at = new Map(before.map((f, i) => [id(f), i]));
+    this.arrange(account, this.sorted(account, (f) => at.get(id(f))));
+  }
+
   /** The kept favourites with the folders as they stand in `tree`; a label, and a folder that is
    *  not in the tree, stay where they are. */
   inTreeOrder(account: string, tree: string[]): Favourite[] {
     const at = new Map(tree.map((name, i) => [name, i]));
-    const place = (f: Favourite) => (f.kind === "label" ? undefined : at.get(f.name));
+    return this.sorted(account, (f) => (f.kind === "label" ? undefined : at.get(f.name)));
+  }
+
+  /** The kept favourites by `place`; those without one stay where they are. */
+  private sorted(account: string, place: (f: Favourite) => number | undefined): Favourite[] {
     const list = this.kept(account);
-    const inTree = (f: Favourite) => place(f) !== undefined;
-    return refill(list, inTree, list.filter(inTree).sort((a, b) => (place(a) ?? 0) - (place(b) ?? 0)));
+    const placed = (f: Favourite) => place(f) !== undefined;
+    return refill(list, placed, list.filter(placed).sort((a, b) => (place(a) ?? 0) - (place(b) ?? 0)));
   }
 
   private cancel(k: string) {

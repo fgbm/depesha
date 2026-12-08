@@ -46,7 +46,15 @@
   }
 
   async function byTree() {
-    favourites.arrange(account.id, ordered);
+    const id = account.id;
+    const before = list;
+    const name = t("favourites.title");
+    const undo = () => {
+      favourites.reorder(id, before);
+      app.ui.toast(t("settings.undone", { name }));
+    };
+    favourites.arrange(id, ordered);
+    app.ui.toast(t("account.autosaved", { names: name }), false, { label: t("settings.undo"), run: undo });
     await tick();
     box?.querySelector<HTMLElement>(".row")?.focus();
   }

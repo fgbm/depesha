@@ -112,7 +112,9 @@ describe("the favourites on a mailbox's page (#199)", () => {
     expect(arrows(1).map((b) => b.getAttribute("aria-label"))).toEqual(["Выше: B", "Ниже: B"]);
     expect(arrows(1).map((b) => b.title)).toEqual(["Выше", "Ниже"]);
   });
+});
 
+describe("the favourites by the order of the folders", () => {
   it("take the order of the sidebar's tree by the button, which then has nothing to do", async () => {
     open(["C", "A", "B"], ["A", "B", "C"]);
     expect(byTree().disabled).toBe(false);
@@ -123,5 +125,17 @@ describe("the favourites on a mailbox's page (#199)", () => {
     expect(byTree().disabled).toBe(true);
     // The button that went out of use leaves the focus in the list.
     expect(document.activeElement?.textContent?.trim()).toBe("A");
+  });
+
+  it("go back to their own order by the toast of the button", async () => {
+    open(["C", "A", "B"], ["A", "B", "C"]);
+    byTree().click();
+    await settle();
+    const toast = app.ui.toasts.at(-1)!;
+    expect([toast.text, toast.action?.label]).toEqual(["Сохранено: Избранное", "Отменить"]);
+    toast.action!.run();
+    await settle();
+    expect(shown()).toEqual(["C", "A", "B"]);
+    expect(app.ui.toasts.at(-1)!.text).toBe("Отменено: Избранное");
   });
 });

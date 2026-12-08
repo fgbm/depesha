@@ -126,6 +126,23 @@ describe("the order of a mailbox's favourites (#199)", () => {
   });
 });
 
+describe("the order of a mailbox's favourites taken back", () => {
+  it("is the one they stood in, with what was starred and unstarred since", () => {
+    const { favs, saved } = make();
+    for (const n of ["C", "A", "B", "D"]) favs.add("a", folder(n));
+    favs.add("b", folder("A"));
+    const before = favs.kept("a");
+    favs.arrange("a", favs.inTreeOrder("a", ["A", "B", "C", "D"]));
+    favs.add("a", folder("New"));
+    favs.remove("a", "A");
+    vi.advanceTimersByTime(FADE_MS);
+    favs.reorder("a", before);
+    expect(favs.of("a").map((f) => f.name)).toEqual(["C", "B", "D", "New"]);
+    expect(saved().a.map((f) => f.name)).toEqual(["C", "B", "D", "New"]);
+    expect(favs.of("b").map((f) => f.name)).toEqual(["A"]);
+  });
+});
+
 describe("unstarring in the tree", () => {
   // The block sits above the tree: a row gone at once would move the tree under the pointer.
   it("keeps the folder's row in the block while it fades, the star empty at once", () => {
