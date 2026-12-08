@@ -7,7 +7,7 @@ use base64::engine::general_purpose::STANDARD as BASE64;
 use chrono::{DateTime, TimeZone, Utc};
 use roxmltree::Node;
 
-use super::{Session, child, children, desc, escape, parse, responses, single, text};
+use super::{Failure, Session, child, children, desc, escape, parse, responses, single, text};
 use crate::avatar::Receiver;
 use crate::blocking::off_runtime_thread;
 use crate::domain::{Addr, Importance};
@@ -546,6 +546,18 @@ async fn find_page(
     restriction: Option<&str>,
     query: Option<&str>,
 ) -> Result<Page> {
+    find_page_in(s, &folder_ref(folder_id), offset, max, restriction, query).await
+}
+
+/// `folder`: its reference in XML.
+async fn find_page_in(
+    s: &mut Session,
+    folder: &str,
+    offset: usize,
+    max: usize,
+    restriction: Option<&str>,
+    query: Option<&str>,
+) -> Result<Page> {
     let body = format!(
         r#"<m:FindItem Traversal="Shallow">{}<m:IndexedPageItemView MaxEntriesReturned="{max}" Offset="{offset}" BasePoint="Beginning"/>{}<m:SortOrder><t:FieldOrder Order="Descending">{}</t:FieldOrder></m:SortOrder><m:ParentFolderIds>{}</m:ParentFolderIds>{}</m:FindItem>"#,
         scan_shape(),
@@ -553,7 +565,7 @@ async fn find_page(
             .map(|r| format!("<m:Restriction>{r}</m:Restriction>"))
             .unwrap_or_default(),
         field("item:DateTimeReceived"),
-        folder_ref(folder_id),
+        folder,
         query
             .map(|q| format!("<m:QueryString>{}</m:QueryString>", escape(q)))
             .unwrap_or_default(),
@@ -1529,13 +1541,7 @@ async fn find_by_message_ids(
     }
     let missing: Vec<&String> = bare.iter().filter(|m| !known.contains(*m)).collect();
     for chunk in missing.chunks(FIND_BATCH) {
-        // Exchange keeps the angle brackets; match both spellings in one request.
-        let mut values: Vec<String> = Vec::with_capacity(chunk.len() * 2);
-        for m in chunk {
-            values.push(format!("<{m}>"));
-            values.push((*m).clone());
-        }
-        let Some(restriction) = or_restriction(&values) else {
+        let Some(restriction) = with_message_ids(chunk) else {
             continue;
         };
         let page = find_page(s, folder_id, 0, 50, Some(&restriction), None).await?;
@@ -1548,14 +1554,12 @@ async fn find_by_message_ids(
     Ok(ids)
 }
 
-/// `Or` over `message:InternetMessageId` equalities, one per value.
-fn or_restriction(values: &[String]) -> Option<String> {
-    let mut iter = values.iter();
-    let mut acc = eq_message_id(iter.next()?);
-    for v in iter {
-        acc = format!("<t:Or>{}{acc}</t:Or>", eq_message_id(v));
-    }
-    Some(acc)
+/// `Or` over `message:InternetMessageId` equalities. Exchange keeps the angle brackets; both
+/// spellings of a bare Message-ID match.
+fn with_message_ids(bare: &[impl std::fmt::Display]) -> Option<String> {
+    let mut values = bare.iter().flat_map(|m| [format!("<{m}>"), m.to_string()]);
+    let first = eq_message_id(&values.next()?);
+    Some(values.fold(first, |acc, v| format!("<t:Or>{}{acc}</t:Or>", eq_message_id(&v))))
 }
 
 fn eq_message_id(value: &str) -> String {
@@ -1738,6 +1742,7 @@ pub async fn create_folder(s: &mut Session, store: &Store, account_id: &str, nam
 
 /// Sends a message and keeps a copy in Sent Items (the server does it, not us).
 /// Returns the RFC 822 bytes. Bcc recipients travel outside the MIME, which has none.
+/// `Error::Unconfirmed`: the server may have sent it.
 pub async fn send(s: &mut Session, message: &lettre::Message) -> Result<Vec<u8>> {
     let raw = message.formatted();
     let summary = message::parse_summary(&raw);
@@ -1768,10 +1773,38 @@ pub async fn send(s: &mut Session, message: &lettre::Message) -> Result<Vec<u8>>
         r#"<m:CreateItem MessageDisposition="SendAndSaveCopy"><m:SavedItemFolderId><t:DistinguishedFolderId Id="sentitems"/></m:SavedItemFolderId><m:Items><t:Message><t:MimeContent CharacterSet="UTF-8">{}</t:MimeContent>{bcc_xml}</t:Message></m:Items></m:CreateItem>"#,
         BASE64.encode(&raw)
     );
-    let text_ = s.call(&body).await?;
-    let doc = parse(&text_)?;
-    single(&doc)?;
-    Ok(raw)
+    let Failure { error, unsettled } = match s.exchange(&body).await {
+        Ok(answer) => match parse(&answer).and_then(|doc| single(&doc).map(drop)) {
+            Ok(()) => return Ok(raw),
+            Err(error) => Failure {
+                unsettled: !matches!(error, Error::Ews { .. }),
+                error,
+            },
+        },
+        Err(failure) => failure,
+    };
+    // The server ran out of time in the middle of the work: the one refusal that does not say
+    // the letter stayed.
+    let timed_out = matches!(&error, Error::Ews { code, .. } if code == "ErrorTimeoutExpired");
+    Err(if unsettled || timed_out {
+        Error::Unconfirmed(Box::new(error))
+    } else {
+        error
+    })
+}
+
+/// Whether the letter is in Sent Items, by its Message-ID.
+pub async fn is_sent(s: &mut Session, message: &lettre::Message) -> Result<bool> {
+    let id = message
+        .headers()
+        .get_raw("Message-ID")
+        .map(|id| id.trim_matches(['<', '>']));
+    let Some(restriction) = with_message_ids(id.as_slice()) else {
+        return Ok(false);
+    };
+    let sent = r#"<t:DistinguishedFolderId Id="sentitems"/>"#;
+    let page = find_page_in(s, sent, 0, 1, Some(&restriction), None).await?;
+    Ok(!page.items.is_empty())
 }
 
 /// Advanced Query Syntax for FindItem's QueryString (Exchange 2013 and later).

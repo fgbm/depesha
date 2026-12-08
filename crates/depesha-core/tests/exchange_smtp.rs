@@ -13,7 +13,7 @@ use depesha_core::domain::Addr;
 use depesha_core::domain::Draft;
 use depesha_core::outbox::{self, Attempt, English, Hold, Progress, Words};
 use depesha_core::port::Sender;
-use depesha_core::store::Store;
+use depesha_core::store::{LetterToSend, Store};
 use depesha_core::{Error, smtp};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::TcpListener;
@@ -191,7 +191,7 @@ async fn a_broken_connection_after_the_data_terminator_is_not_retried() {
     let err = smtp::send_with_stage(&plain(port), &creds(), &smtp::build(&draft()).unwrap(), &stage)
         .await
         .unwrap_err();
-    assert!(matches!(err, Error::SmtpUnconfirmed(_)), "{err}");
+    assert!(matches!(err, Error::Unconfirmed(_)), "{err}");
     assert!(!err.is_transient(), "the server may have accepted the message: {err}");
     assert_eq!(stage.get(), "send");
     assert_eq!(seen.await.unwrap().last().map(String::as_str), Some("."));
@@ -214,10 +214,7 @@ async fn invalid_final_data_replies_do_not_confirm_delivery() {
         let result = smtp::send(&plain(port), &creds(), &smtp::build(&draft()).unwrap())
             .await
             .map(|_| ());
-        assert!(
-            matches!(result, Err(Error::SmtpUnconfirmed(_))),
-            "{reply:?}: {result:?}"
-        );
+        assert!(matches!(result, Err(Error::Unconfirmed(_))), "{reply:?}: {result:?}");
     }
 }
 
@@ -245,9 +242,10 @@ struct OutboxSender {
 }
 
 impl Sender for &mut OutboxSender {
-    async fn send(&mut self, draft: &Draft) -> depesha_core::Result<Vec<u8>> {
+    async fn send(&mut self, letter: &LetterToSend) -> depesha_core::Result<Vec<u8>> {
         self.attempts += 1;
-        smtp::send(&self.server, &creds(), &smtp::build_sent(draft)?).await
+        let message = smtp::build_sent(&letter.draft, &letter.message_id)?;
+        smtp::send(&self.server, &creds(), &message).await
     }
 }
 
@@ -294,6 +292,44 @@ async fn outbox_holds_a_letter_whose_server_closed_before_confirming_delivery() 
         .unwrap();
     assert!(matches!(stale, Attempt::Skipped), "{stale:?}");
     assert_eq!(sender.attempts, 1);
+}
+
+#[tokio::test]
+async fn a_letter_tried_again_goes_with_the_same_message_id() {
+    let store = Store::open_in_memory().unwrap();
+    store.outbox_add("a", &draft(), 1, 1, 0, &Default::default()).unwrap();
+    let mut ids = Vec::new();
+    for script in [Script::FinalReply("451 try again\r\n"), Script::Accept] {
+        let (port, seen) = fake_exchange(script).await;
+        let account: Account = serde_json::from_value(serde_json::json!({
+            "id": "a", "display_name": "", "email": "j.doe@example.com", "username": "j.doe",
+            "imap": plain(port), "smtp": plain(port), "save_sent_copy": false,
+        }))
+        .unwrap();
+        let mut sender = OutboxSender {
+            server: plain(port),
+            attempts: 0,
+        };
+        let progress = Progress {
+            starting: &mut || {},
+            aborted: &mut || {},
+            words: &English,
+        };
+        let item = store.outbox().unwrap().remove(0);
+        let now = item.next_attempt;
+        let got = outbox::attempt(&store, &item, Some(&account), false, now, progress, |_| &mut sender)
+            .await
+            .unwrap();
+        let seen = seen.await.unwrap();
+        let on_the_wire = seen.iter().find_map(|l| l.strip_prefix("Message-ID: <")).unwrap();
+        let on_the_wire = on_the_wire.trim_end_matches('>').to_owned();
+        if let Attempt::Delivered(d) = &got {
+            assert_eq!(d.message_id.as_deref(), Some(on_the_wire.as_str()));
+        }
+        ids.push(on_the_wire);
+    }
+    assert!(store.outbox().unwrap().is_empty());
+    assert_eq!(ids[0], ids[1]);
 }
 
 #[tokio::test]

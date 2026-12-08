@@ -414,15 +414,15 @@ struct MailSender<'a> {
 }
 
 impl depesha_core::port::Sender for MailSender<'_> {
-    async fn send(&mut self, draft: &depesha_core::domain::Draft) -> depesha_core::Result<Vec<u8>> {
+    async fn send(&mut self, letter: &depesha_core::store::LetterToSend) -> depesha_core::Result<Vec<u8>> {
         // The letter as it goes out: the plain part stands for the pictures of the text.
-        let msg = smtp::build_sent(draft)?;
+        let msg = smtp::build_sent(&letter.draft, &letter.message_id)?;
         let account = &self.account;
         let msg = &msg;
         let stage = self.stage;
         self.state
             .with_credentials(account, |creds| async move {
-                mail::send_with_stage(account, &creds, msg, stage).await
+                mail::send_with_stage(account, &creds, msg, letter.repeat, stage).await
             })
             .await
     }

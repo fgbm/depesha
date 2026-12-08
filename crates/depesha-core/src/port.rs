@@ -16,7 +16,7 @@
 use std::future::Future;
 
 use crate::Result;
-use crate::store::Store;
+use crate::store::{LetterToSend, Store};
 
 /// What a count of a folder named, as a dialog took it: the messages the folder held then.
 /// What arrives afterwards is not in it, and a run repeated from the same count goes on with
@@ -178,9 +178,10 @@ pub(crate) mod fake {
 
 /// Sends a letter: SMTP, or Exchange Web Services, which files the copy in Sent Items itself.
 /// The implementation builds the message and holds the credentials; what comes back are the
-/// bytes that left, whose Message-ID the rules read.
+/// bytes that left, whose Message-ID the rules read. `Error::Unconfirmed`: the letter may have
+/// left, and the rules do not send it again.
 pub trait Sender: Send {
-    fn send(&mut self, draft: &crate::domain::Draft) -> impl Future<Output = Result<Vec<u8>>> + Send;
+    fn send(&mut self, letter: &LetterToSend) -> impl Future<Output = Result<Vec<u8>>> + Send;
 }
 
 #[cfg(test)]
@@ -203,18 +204,18 @@ pub(crate) mod fake_sender {
     pub(crate) const RAW: &[u8] = b"Message-ID: <sent@x>\r\nSubject: s\r\n\r\nbody";
 
     impl super::Sender for Sender {
-        async fn send(&mut self, draft: &crate::domain::Draft) -> Result<Vec<u8>> {
+        async fn send(&mut self, letter: &LetterToSend) -> Result<Vec<u8>> {
             if let Some(probe) = self.probe.as_mut() {
-                probe(draft);
+                probe(&letter.draft);
             }
-            self.sent.push(draft.clone());
+            self.sent.push(letter.draft.clone());
             self.results.pop_front().unwrap_or_else(|| Ok(RAW.to_vec()))
         }
     }
 }
 
 impl<T: Sender> Sender for &mut T {
-    fn send(&mut self, draft: &crate::domain::Draft) -> impl Future<Output = Result<Vec<u8>>> + Send {
-        (**self).send(draft)
+    fn send(&mut self, letter: &LetterToSend) -> impl Future<Output = Result<Vec<u8>>> + Send {
+        (**self).send(letter)
     }
 }

@@ -36,6 +36,22 @@ enum Auth {
     Ntlm(&'static str),
 }
 
+struct Failure {
+    error: Error,
+    /// The request went out in full and no answer settles it: the server may have carried it out.
+    unsettled: bool,
+}
+
+impl Failure {
+    /// The server refused the request, or it never went out.
+    fn settled(error: Error) -> Self {
+        Self {
+            error,
+            unsettled: false,
+        }
+    }
+}
+
 /// An EWS connection with its login; a broken connection is simply opened again.
 pub struct Session {
     url: Url,
@@ -111,6 +127,11 @@ impl Session {
 
     /// Sends one SOAP request and returns the answer's XML.
     pub async fn call(&mut self, body: &str) -> Result<String> {
+        self.exchange(body).await.map_err(|f| f.error)
+    }
+
+    /// Goes round again only after an answer that says the server refused the request unread.
+    async fn exchange(&mut self, body: &str) -> std::result::Result<String, Failure> {
         // A logged-in NTLM connection the server forgot gets one fresh handshake.
         let mut relogged = false;
         loop {
@@ -118,9 +139,9 @@ impl Session {
             let was_ready = self.conn_ready;
             let resp = match self.send(envelope).await {
                 Ok(r) => r,
-                Err(e) => {
-                    self.conn = None;
-                    return Err(e);
+                Err(error) => {
+                    let unsettled = self.conn.take().is_some_and(|c| c.request_went_out());
+                    return Err(Failure { error, unsettled });
                 }
             };
             if resp.status != 401 && matches!(self.auth, Auth::Ntlm(_)) {
@@ -136,7 +157,7 @@ impl Session {
                             self.conn_ready = false;
                             continue;
                         }
-                        Auth::Ntlm(scheme) => return Err(ntlm_refused(scheme)),
+                        Auth::Ntlm(scheme) => return Err(Failure::settled(ntlm_refused(scheme))),
                         Auth::Header(_) => {}
                     }
                     // Basic is off: Windows login instead, unless this is OAuth.
@@ -148,7 +169,7 @@ impl Session {
                         self.conn_ready = false;
                         continue;
                     }
-                    return Err(unauthorized(&challenges));
+                    return Err(Failure::settled(unauthorized(&challenges)));
                 }
                 // SOAP faults come with 500.
                 500 => {
@@ -159,13 +180,17 @@ impl Session {
                         self.version += 1;
                         continue;
                     }
-                    return Err(e);
+                    return Err(Failure::settled(e));
                 }
                 s @ (502..=504) => {
-                    return Err(Error::Said(Say::EwsUnavailable { status: s }));
+                    return Err(Failure {
+                        error: Error::Said(Say::EwsUnavailable { status: s }),
+                        // A gateway gave up on the server behind it; 503 turns a request away.
+                        unsettled: s != 503,
+                    });
                 }
                 s => {
-                    return Err(Error::Said(Say::EwsHttp { status: s }));
+                    return Err(Failure::settled(Error::Said(Say::EwsHttp { status: s })));
                 }
             }
         }

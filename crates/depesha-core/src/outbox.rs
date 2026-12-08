@@ -231,14 +231,14 @@ pub async fn attempt<S: Sender>(
     // Taken before the letter leaves, with the draft as the cache has it: a quit between here
     // and the removal leaves the mark, and the next start asks the user to check «Sent» instead
     // of sending again; a letter the user took back, or another round took, is not sent.
-    let Some(draft) = store.outbox_sending(item.id, now)? else {
+    let Some(letter) = store.outbox_sending(item.id, now)? else {
         return Ok(Attempt::Skipped);
     };
     (progress.starting)();
     let settled = async {
-        match sender(account).send(&draft).await {
+        match sender(account).send(&letter).await {
             Ok(raw) => Ok(Attempt::Delivered(delivered(store, item, account, &raw)?)),
-            Err(crate::Error::SmtpUnconfirmed(_)) => {
+            Err(crate::Error::Unconfirmed(_)) => {
                 store.outbox_retry_later(item.id, now, &words.possibly_sent(), true)?;
                 Ok(Attempt::Held(Hold::PossiblySent))
             }

@@ -79,27 +79,40 @@ pub async fn check(account: &Account, creds: &Credentials) -> Result<(), (&'stat
     Ok(())
 }
 
-/// Sends a message: SMTP, or EWS with the copy in Sent Items made by the server.
-pub async fn send(account: &Account, creds: &Credentials, msg: &lettre::Message) -> Result<Vec<u8>> {
-    send_with_stage(account, creds, msg, &smtp::Stage::new()).await
-}
+/// How long the look in Sent Items after an unconfirmed send may take.
+const LOOK_IN_SENT: Duration = Duration::from_secs(30);
 
-/// Like `send`, but also tells the caller which step the attempt reached when it failed
-/// (`smtp::send_with_stage`); EWS has no such detail yet, so its `stage` always reads "send"
-/// once past the connect.
+/// Sends a message: SMTP, or EWS with the copy in Sent Items made by the server. `repeat`: an
+/// earlier attempt had this message, and one found in Sent Items is not sent again. Tells the
+/// caller which step the attempt reached when it failed (`smtp::send_with_stage`); EWS has no
+/// such detail yet, so its `stage` always reads "send" once past the connect.
 pub async fn send_with_stage(
     account: &Account,
     creds: &Credentials,
     msg: &lettre::Message,
+    repeat: bool,
     stage: &smtp::Stage,
 ) -> Result<Vec<u8>> {
-    match &account.ews {
-        Some(cfg) => {
-            let mut s = ews::connect(cfg, creds, &account.email).await?;
-            stage.set("send");
-            ews::send(&mut s, msg).await
-        }
-        None => smtp::send_with_stage(&account.smtp, creds, msg, stage).await,
+    let Some(cfg) = &account.ews else {
+        return smtp::send_with_stage(&account.smtp, creds, msg, stage).await;
+    };
+    let mut s = ews::connect(cfg, creds, &account.email).await?;
+    stage.set("send");
+    if repeat && ews::is_sent(&mut s, msg).await? {
+        return Ok(msg.formatted());
+    }
+    let sent = ews::send(&mut s, msg).await;
+    if !matches!(sent, Err(Error::Unconfirmed(_))) {
+        return sent;
+    }
+    let found = tokio::time::timeout(LOOK_IN_SENT, async {
+        let mut fresh = ews::connect(cfg, creds, &account.email).await?;
+        ews::is_sent(&mut fresh, msg).await
+    });
+    match found.await {
+        Ok(Ok(true)) => Ok(msg.formatted()),
+        // Not there proves nothing: the server may still be at work on it.
+        _ => sent,
     }
 }
 

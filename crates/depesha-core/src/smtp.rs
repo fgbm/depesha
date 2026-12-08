@@ -90,35 +90,36 @@ fn html_part(html: String) -> SinglePart {
 /// the window. Its plain part carries the pictures as they are, so the draft opens with
 /// them.
 pub fn build(draft: &Draft) -> Result<Message> {
-    build_with(draft, false)
+    build_with(draft, &new_message_id(draft), false)
 }
 
 /// The letter as it goes out: the plain part stands for the pictures of the text, so a
 /// reader without HTML sees a picture as a picture and not as a service address.
-pub fn build_sent(draft: &Draft) -> Result<Message> {
-    build_with(draft, true)
+pub fn build_sent(draft: &Draft, message_id: &str) -> Result<Message> {
+    build_with(draft, message_id, true)
 }
 
-fn build_with(draft: &Draft, sent: bool) -> Result<Message> {
+/// Without the angle brackets.
+pub fn new_message_id(draft: &Draft) -> String {
+    let domain = draft
+        .from
+        .as_ref()
+        .and_then(|from| from.email.rsplit_once('@'))
+        .map(|(_, d)| d.trim())
+        .filter(|d| !d.is_empty())
+        .unwrap_or("localhost");
+    format!("{}.{}@{domain}", chrono::Utc::now().timestamp_millis(), random_token())
+}
+
+fn build_with(draft: &Draft, message_id: &str, sent: bool) -> Result<Message> {
     let from = draft.from.as_ref().ok_or(Error::Said(Say::NoSender))?;
     if draft.to.is_empty() && draft.cc.is_empty() && draft.bcc.is_empty() {
         return Err(Error::Said(Say::NoRecipients));
     }
-    let domain = from
-        .email
-        .rsplit_once('@')
-        .map(|(_, d)| d.trim())
-        .filter(|d| !d.is_empty())
-        .unwrap_or("localhost");
-    let message_id = format!(
-        "<{}.{}@{domain}>",
-        chrono::Utc::now().timestamp_millis(),
-        random_token()
-    );
     let mut builder = Message::builder()
         .from(mailbox(from)?)
         .subject(draft.subject.clone())
-        .message_id(Some(message_id))
+        .message_id(Some(angle(message_id)))
         .date_now();
     builder = importance_headers(builder, draft.importance);
     for a in &draft.to {
@@ -1128,12 +1129,12 @@ async fn data(conn: &mut Conn, raw: &[u8]) -> Result<()> {
     let reply = conn
         .command(".")
         .await
-        .map_err(|cause| Error::SmtpUnconfirmed(Box::new(cause)))?;
+        .map_err(|cause| Error::Unconfirmed(Box::new(cause)))?;
     match reply.code / 100 {
         // RFC 5321 §4.2 uses the reply class when the code has no known meaning.
         2 if !matches!(reply.code, 211 | 214 | 220 | 221 | 235 | 251 | 252 | 253) => Ok(()),
         4 | 5 => Err(reply.into_error()),
-        _ => Err(Error::SmtpUnconfirmed(Box::new(reply.into_error()))),
+        _ => Err(Error::Unconfirmed(Box::new(reply.into_error()))),
     }
 }
 
@@ -1562,7 +1563,7 @@ mod tests {
         let text =
             format!("План зала:\n\n![План зала](data:image/png;base64,{PNG})\n\n![](data:image/png;base64,{PNG})\n");
         let raw = String::from_utf8(
-            build_sent(&letter(BodyFormat::Markdown, &text, None))
+            build_sent(&letter(BodyFormat::Markdown, &text, None), "sent@x")
                 .unwrap()
                 .formatted(),
         )
@@ -1580,7 +1581,7 @@ mod tests {
     fn the_letter_that_goes_out_keeps_its_html_and_its_picture() {
         let text = format!("План зала:\n\n![План зала](data:image/png;base64,{PNG})\n");
         let raw = String::from_utf8(
-            build_sent(&letter(BodyFormat::Markdown, &text, None))
+            build_sent(&letter(BodyFormat::Markdown, &text, None), "sent@x")
                 .unwrap()
                 .formatted(),
         )
@@ -1611,7 +1612,7 @@ mod tests {
             picture_word: "Изображение".into(),
             ..letter(BodyFormat::Markdown, &text, None)
         };
-        let raw = String::from_utf8(build_sent(&draft).unwrap().formatted()).unwrap();
+        let raw = String::from_utf8(build_sent(&draft, "sent@x").unwrap().formatted()).unwrap();
         let plain = crate::message::parse_view(raw.as_bytes(), false).unwrap().text.unwrap();
         assert!(plain.contains("[Изображение: План]"), "{plain}");
         assert!(!plain.contains("cid:"), "{plain}");
@@ -1634,7 +1635,7 @@ mod tests {
     fn a_picture_of_the_letter_outside_stands_for_the_word_and_keeps_its_address() {
         let text = "![Схема](https://example.com/p.png)\n";
         let raw = String::from_utf8(
-            build_sent(&letter(BodyFormat::Markdown, text, None))
+            build_sent(&letter(BodyFormat::Markdown, text, None), "sent@x")
                 .unwrap()
                 .formatted(),
         )

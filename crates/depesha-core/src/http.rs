@@ -3,13 +3,18 @@
 //! the connection, not the request, so the caller must control reuse.
 
 use crate::best_effort;
+use std::convert::Infallible;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::pin::Pin;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::task::{Context, Poll};
 use std::time::Duration;
 
 use bytes::Bytes;
 use http::HeaderMap;
-use http_body_util::{BodyExt, Full, Limited};
-use hyper::body::Incoming;
+use http_body_util::{BodyExt, Limited};
+use hyper::body::{Body, Frame, Incoming, SizeHint};
 use hyper::client::conn::http1::SendRequest;
 use hyper_util::rt::TokioIo;
 use tokio::net::TcpStream;
@@ -24,6 +29,9 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(180);
 /// Largest response body read into memory: a big message as base64 MIME inside XML.
 const MAX_BODY: usize = 256 * 1024 * 1024;
+/// Small next to hyper's write buffer, which holds back the last piece of a long request until
+/// the pieces before it are written.
+const BODY_PIECE: usize = 16 * 1024;
 
 /// `https://host[:port]/path`; plain `http` only for local test servers.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -125,8 +133,43 @@ impl Response {
     }
 }
 
+struct RequestBody {
+    left: Bytes,
+    went_out: Arc<AtomicBool>,
+}
+
+impl Body for RequestBody {
+    type Data = Bytes;
+    type Error = Infallible;
+
+    fn poll_frame(
+        mut self: Pin<&mut Self>,
+        _: &mut Context<'_>,
+    ) -> Poll<Option<std::result::Result<Frame<Bytes>, Infallible>>> {
+        if self.left.is_empty() {
+            return Poll::Ready(None);
+        }
+        let piece = self.left.len().min(BODY_PIECE);
+        let piece = self.left.split_to(piece);
+        if self.left.is_empty() {
+            self.went_out.store(true, Ordering::Relaxed);
+        }
+        Poll::Ready(Some(Ok(Frame::data(piece))))
+    }
+
+    fn is_end_stream(&self) -> bool {
+        self.left.is_empty()
+    }
+
+    fn size_hint(&self) -> SizeHint {
+        SizeHint::with_exact(self.left.len() as u64)
+    }
+}
+
 pub struct Connection {
-    sender: SendRequest<Full<Bytes>>,
+    sender: SendRequest<RequestBody>,
+    /// The body of the last request was handed to the socket to the end.
+    went_out: Arc<AtomicBool>,
     authority: String,
     /// DER of the server certificate, for NTLM channel binding (Extended Protection).
     pub peer_cert: Option<Vec<u8>>,
@@ -169,6 +212,7 @@ impl Connection {
         });
         Ok(Self {
             sender,
+            went_out: Arc::default(),
             authority: url.authority(),
             peer_cert,
             task,
@@ -180,6 +224,12 @@ impl Connection {
         self.sender.is_closed()
     }
 
+    /// The last request may have reached the server in full, so the server may act on it even
+    /// when no answer comes. Never `true` for a request without a body.
+    pub fn request_went_out(&self) -> bool {
+        self.went_out.load(Ordering::Relaxed)
+    }
+
     async fn start(
         &mut self,
         method: &str,
@@ -187,6 +237,7 @@ impl Connection {
         headers: &[(&str, String)],
         body: Vec<u8>,
     ) -> Result<hyper::Response<Incoming>> {
+        self.went_out = Arc::default();
         let mut req = hyper::Request::builder()
             .method(method)
             .uri(path)
@@ -201,7 +252,10 @@ impl Connection {
             req = req.header("Content-Length", body.len());
         }
         let req = req
-            .body(Full::new(Bytes::from(body)))
+            .body(RequestBody {
+                left: Bytes::from(body),
+                went_out: self.went_out.clone(),
+            })
             .map_err(|e| Error::Protocol(e.to_string()))?;
         self.sender.ready().await.map_err(http_error)?;
         self.sender.send_request(req).await.map_err(http_error)
@@ -541,6 +595,39 @@ mod tests {
             let e = request_public("GET", url, &[], Vec::new()).await.unwrap_err();
             assert!(matches!(e, Error::PrivateAddress(_)), "{url}: {e}");
         }
+    }
+
+    /// A server that reads `read` bytes of a request and closes the connection.
+    async fn closing_after(read: usize) -> Connection {
+        use tokio::io::AsyncReadExt;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = Url::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
+        tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut got = vec![0; read];
+            stream.read_exact(&mut got).await.unwrap();
+        });
+        Connection::open(&url, None).await.unwrap()
+    }
+
+    #[tokio::test]
+    async fn tells_a_request_that_went_out_whole() {
+        const LONG: usize = 8 * 1024 * 1024;
+        let mut conn = closing_after(LONG).await;
+        conn.send("POST", "/", &[], vec![0; LONG]).await.unwrap_err();
+        assert!(conn.request_went_out());
+        let mut conn = closing_after(100).await;
+        conn.send("POST", "/", &[], vec![0; LONG]).await.unwrap_err();
+        assert!(!conn.request_went_out());
+        let mut conn = closing_after(100).await;
+        conn.send("POST", "/", &[], vec![0; 100]).await.unwrap_err();
+        assert!(conn.request_went_out());
+        // The next request on a connection that is gone.
+        conn.send("POST", "/", &[], vec![0; 100]).await.unwrap_err();
+        assert!(!conn.request_went_out());
+        let mut conn = closing_after(10).await;
+        conn.send("POST", "/", &[], Vec::new()).await.unwrap_err();
+        assert!(!conn.request_went_out());
     }
 
     #[test]

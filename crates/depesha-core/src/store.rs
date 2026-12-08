@@ -90,6 +90,7 @@ const MIGRATIONS: &[Step] = &[
     v29_ews_headers,
     v30_flags_state,
     missed::v31_missed_letters,
+    v32_outbox_message_id,
 ];
 
 /// Tables as step 1 creates them; later columns are added by their steps. Caches of the
@@ -533,6 +534,12 @@ fn v30_flags_state(conn: &Connection) -> Result<()> {
     Ok(())
 }
 
+/// 32: the Message-ID a queued letter goes out with, from its first attempt on.
+fn v32_outbox_message_id(conn: &Connection) -> Result<()> {
+    add_column(conn, "outbox", "message_id", "TEXT")?;
+    Ok(())
+}
+
 /// Counts again the rows of `threads` that match `which`, `{0}` standing for the table.
 fn count_threads(which: &str) -> String {
     let rows = which.replace("{0}", "");
@@ -671,6 +678,16 @@ pub struct OutboxItem {
     pub followup_secs: i64,
     /// Remaining fields of the wait plan.
     pub followup: FollowupPlan,
+}
+
+/// A queued letter taken to be sent.
+#[derive(Debug, Clone)]
+pub struct LetterToSend {
+    pub draft: Draft,
+    /// The same at every attempt, without the angle brackets.
+    pub message_id: String,
+    /// An earlier attempt had this letter: the server may hold it already.
+    pub repeat: bool,
 }
 
 /// A snoozed message that is due to come back.
@@ -2977,26 +2994,40 @@ impl Store {
     }
 
     /// Takes the letter `id` to send: marks that its send has started (`started`) and gives
-    /// the draft as the cache has it now, in one step. A send cut short by a quit leaves the
-    /// mark, and the restart offers no automatic repeat. `None`: the letter is not there to
+    /// the draft as the cache has it now, in one step, with the Message-ID all its attempts
+    /// share. A send cut short by a quit leaves the mark, and the restart offers no automatic
+    /// repeat. `None`: the letter is not there to
     /// take (the user took it back after the round read the queue), is being sent already, or
     /// waits for the user. Two rounds, or a round and a cancel, cannot both have the letter.
-    pub fn outbox_sending(&self, id: i64, started: i64) -> Result<Option<Draft>> {
+    pub fn outbox_sending(&self, id: i64, started: i64) -> Result<Option<LetterToSend>> {
         // A draft that does not parse is not sent as a blank letter: the mark is rolled back,
         // the row stays, and the caller hears why.
         let mut conn = self.conn();
         let tx = conn.transaction()?;
-        let draft: Option<String> = tx
+        let taken: Option<(String, Option<String>)> = tx
             .query_row(
                 "UPDATE outbox SET sending_started = ?2
-                 WHERE id = ?1 AND sending_started = 0 AND failed = 0 RETURNING draft",
+                 WHERE id = ?1 AND sending_started = 0 AND failed = 0 RETURNING draft, message_id",
                 params![id, started],
-                |r| r.get(0),
+                |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .optional()?;
-        let draft = draft.map(|d| json_col("outbox", "draft", id, &d)).transpose()?;
+        let Some((draft, known)) = taken else { return Ok(None) };
+        let draft: Draft = json_col("outbox", "draft", id, &draft)?;
+        let repeat = known.is_some();
+        let message_id = known.unwrap_or_else(|| crate::smtp::new_message_id(&draft));
+        if !repeat {
+            tx.execute(
+                "UPDATE outbox SET message_id = ?2 WHERE id = ?1",
+                params![id, message_id],
+            )?;
+        }
         tx.commit()?;
-        Ok(draft)
+        Ok(Some(LetterToSend {
+            draft,
+            message_id,
+            repeat,
+        }))
     }
 
     /// Settles a failed attempt: `next_attempt` is when it is tried again (the caller's
@@ -5838,6 +5869,35 @@ mod tests {
                 .unwrap(),
             "the column was added back"
         );
+    }
+
+    #[test]
+    fn a_letter_queued_before_message_ids_were_kept_gets_one_when_it_leaves() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("mail.sqlite");
+        {
+            let mut conn = Connection::open(&path).unwrap();
+            migrate(&mut conn, &MIGRATIONS[..31]).unwrap();
+            conn.execute_batch(
+                r#"INSERT INTO outbox (account_id, draft, next_attempt, created, attempts)
+                   VALUES ('a', '{"from":{"name":null,"email":"me@corp.example"},"to":[],"cc":[],"bcc":[],
+                       "subject":"s","text":"","html":null,"in_reply_to":null,"references":[],"attachments":[]}', 1, 1, 3);"#,
+            )
+            .unwrap();
+        }
+        let store = Store::open(&path).unwrap();
+        let id = store.outbox().unwrap()[0].id;
+        let first = store.outbox_sending(id, 10).unwrap().unwrap();
+        assert!(!first.repeat);
+        assert!(first.message_id.ends_with("@corp.example"), "{}", first.message_id);
+        // Kept from the moment the letter is taken: the app may quit before the attempt settles.
+        drop(store);
+        let store = Store::open(&path).unwrap();
+        store.outbox_retry_later(id, 20, "cut short", true).unwrap();
+        store.outbox_requeue(id, 30).unwrap();
+        let second = store.outbox_sending(id, 30).unwrap().unwrap();
+        assert!(second.repeat);
+        assert_eq!(second.message_id, first.message_id);
     }
 
     #[test]
