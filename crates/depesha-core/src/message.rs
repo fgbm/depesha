@@ -1,7 +1,7 @@
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
@@ -17,6 +17,9 @@ use crate::{Error, Result};
 
 /// Inline images above this size are not embedded into the rendered HTML.
 pub const MAX_INLINE_IMAGE: usize = 5 * 1024 * 1024;
+
+// Bytes the repeats of a letter's pictures may add to its HTML: each is the whole picture once more.
+const REPEATED_PICTURES: usize = 8 * 1024 * 1024;
 
 /// Header fields kept in the local cache for message lists.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -828,9 +831,56 @@ fn addressed<'a>(
     }
 }
 
+struct Picture {
+    uri: String,
+    shown: AtomicBool,
+}
+
+// The letter's own pictures by the plain spelling of their Content-ID.
+struct Pictures {
+    by_id: HashMap<String, Picture>,
+    repeats_left: AtomicUsize,
+}
+
+impl Pictures {
+    fn new(inline: &HashMap<String, String>) -> Self {
+        let by_id = inline
+            .iter()
+            .map(|(cid, uri)| {
+                let picture = Picture {
+                    uri: uri.clone(),
+                    shown: AtomicBool::new(false),
+                };
+                (plain_cid(cid), picture)
+            })
+            .collect();
+        Self {
+            by_id,
+            repeats_left: AtomicUsize::new(REPEATED_PICTURES),
+        }
+    }
+
+    // The first time a picture is always given: those add up to the letter's own size.
+    fn give(&self, cid: &str) -> Option<String> {
+        let picture = self.by_id.get(&plain_cid(cid))?;
+        if picture.shown.swap(true, Ordering::Relaxed) {
+            self.repeats_left
+                .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |left| {
+                    left.checked_sub(picture.uri.len())
+                })
+                .ok()?;
+        }
+        Some(picture.uri.clone())
+    }
+}
+
+fn plain_cid(cid: &str) -> String {
+    cid.trim_matches(['<', '>']).to_ascii_lowercase()
+}
+
 pub fn sanitize_html(html: &str, inline: &HashMap<String, String>, allow_remote: bool) -> (String, bool) {
     let remote = Arc::new(AtomicBool::new(false));
-    let inline = Arc::new(inline.clone());
+    let pictures = Pictures::new(inline);
 
     let mut builder = ammonia::Builder::default();
     builder
@@ -872,11 +922,8 @@ pub fn sanitize_html(html: &str, inline: &HashMap<String, String>, allow_remote:
         }
         let lower = value.trim_start().to_ascii_lowercase();
         if let Some(cid) = lower.strip_prefix("cid:") {
-            let cid = cid.trim_matches(['<', '>']);
-            return inline
-                .iter()
-                .find(|(k, _)| k.trim_matches(['<', '>']).eq_ignore_ascii_case(cid))
-                .map(|(_, uri)| Cow::Owned(uri.clone()));
+            let picture = element == "img" && attribute == "src";
+            return picture.then(|| pictures.give(cid)).flatten().map(Cow::Owned);
         }
         if lower.starts_with("data:") {
             let ok = element == "img" && attribute == "src" && lower.starts_with("data:image/");
@@ -1398,6 +1445,94 @@ JVBERi0xLjQK\r\n\
 
         let allowed = parse_view(MAIL, true).unwrap();
         assert!(allowed.html.unwrap().contains("tracker.example"));
+    }
+
+    // The pictures' ids are `0@x`, `1@x`…
+    fn with_pictures(kind: &str, body: &str, sizes: &[usize]) -> Vec<u8> {
+        let mut raw = format!(
+            "From: a@example.org\r\nSubject: s\r\nMIME-Version: 1.0\r\n\
+Content-Type: multipart/related; boundary=\"b\"\r\n\r\n--b\r\nContent-Type: multipart/alternative; boundary=\"c\"\r\n\r\n\
+--c\r\nContent-Type: text/{kind}; charset=utf-8\r\n\r\n{body}\r\n--c--\r\n"
+        );
+        for (i, size) in sizes.iter().enumerate() {
+            let data = BASE64.encode(vec![i as u8; *size]);
+            raw += &format!(
+                "--b\r\nContent-Type: image/png\r\nContent-ID: <{i}@x>\r\nContent-Disposition: inline\r\n\
+Content-Transfer-Encoding: base64\r\n\r\n{data}\r\n"
+            );
+        }
+        (raw + "--b--\r\n").into_bytes()
+    }
+
+    fn shown_pictures(html: &str) -> usize {
+        html.matches("src=\"data:image/png;base64,").count()
+    }
+
+    #[test]
+    fn a_picture_repeated_without_end_keeps_the_letter_bounded() {
+        const SIZE: usize = 200 * 1024;
+        let bound = BASE64.encode(vec![0; SIZE]).len() + REPEATED_PICTURES + 64 * 1024;
+        let html = r#"<img src="cid:0@x">"#.repeat(100);
+        let clean = parse_view(&with_pictures("html", &html, &[SIZE]), false)
+            .unwrap()
+            .html
+            .unwrap();
+        assert!(clean.len() < bound, "{} bytes", clean.len());
+        assert!(shown_pictures(&clean) > 1);
+
+        let markdown = "![](cid:0@x)\n\n".repeat(100);
+        let clean = parse_view(&with_pictures("markdown", &markdown, &[SIZE]), false)
+            .unwrap()
+            .markdown
+            .unwrap();
+        assert!(clean.len() < bound, "{} bytes", clean.len());
+        assert!(shown_pictures(&clean) > 1);
+    }
+
+    #[test]
+    fn spellings_of_one_content_id_are_one_picture() {
+        const SIZE: usize = 200 * 1024;
+        let html = [
+            r#"<img src="cid:0@x">"#,
+            r#"<img src="CID:0@X">"#,
+            r#"<img src="cid:<0@x>">"#,
+        ]
+        .concat();
+        let shown = parse_view(&with_pictures("html", &html, &[SIZE]), false)
+            .unwrap()
+            .html
+            .unwrap();
+        assert_eq!(shown_pictures(&shown), 3);
+        let many = parse_view(&with_pictures("html", &html.repeat(34), &[SIZE]), false)
+            .unwrap()
+            .html
+            .unwrap();
+        assert!(many.len() < REPEATED_PICTURES + 2 * SIZE, "{} bytes", many.len());
+    }
+
+    #[test]
+    fn a_small_icon_stands_everywhere_it_is_called() {
+        let html = r#"<p>x</p><img src="cid:0@x" width="16">"#.repeat(100);
+        let view = parse_view(&with_pictures("html", &html, &[2048]), false).unwrap();
+        assert_eq!(shown_pictures(&view.html.unwrap()), 100);
+    }
+
+    #[test]
+    fn several_big_pictures_are_all_shown() {
+        let html: String = (0..4).map(|i| format!(r#"<img src="cid:{i}@x">"#)).collect();
+        let view = parse_view(&with_pictures("html", &html, &[3 * 1024 * 1024; 4]), false).unwrap();
+        assert_eq!(shown_pictures(&view.html.unwrap()), 4);
+    }
+
+    #[test]
+    fn a_part_is_put_only_where_a_picture_is_loaded() {
+        let html = r#"<a href="cid:0@x">a</a><p title="cid:0@x" style="cid:0@x" align="cid:0@x">b</p><img src="https://a.example/p" alt="cid:0@x" width="cid:0@x"><table background="cid:0@x"><tr><td background="cid:0@x">c</td></tr></table><input src="cid:0@x">"#;
+        let clean = parse_view(&with_pictures("html", html, &[16]), true)
+            .unwrap()
+            .html
+            .unwrap();
+        assert!(!clean.contains("data:"), "{clean}");
+        assert!(!clean.contains("cid:"), "{clean}");
     }
 
     #[test]
