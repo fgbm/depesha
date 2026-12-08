@@ -11,7 +11,7 @@ use html5ever::tokenizer::{
     TokenizerOpts,
 };
 
-use crate::message::{BodyView, MessageView};
+use crate::message::{self, BodyView, MessageView};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Visible {
@@ -66,6 +66,74 @@ pub fn of_text(text: &str) -> Visible {
     Visible {
         text: tidy(&clean),
         hidden,
+    }
+}
+
+/// The text of an attached file as its reader sees it; `None` when the file is not text.
+pub fn of_file(name: &str, mime: &str, bytes: &[u8]) -> Option<Visible> {
+    let mime = mime.split(';').next().unwrap_or_default().trim().to_ascii_lowercase();
+    let extension = name
+        .rsplit_once('.')
+        .map_or_else(String::new, |(_, e)| e.to_ascii_lowercase());
+    let html = mime == "text/html" || matches!(extension.as_str(), "html" | "htm");
+    let letter = mime == "message/rfc822" || extension == "eml";
+    let plain = mime.starts_with("text/")
+        || matches!(
+            mime.as_str(),
+            "application/json" | "application/xml" | "application/ics"
+        )
+        || matches!(
+            extension.as_str(),
+            "txt" | "csv" | "tsv" | "md" | "json" | "xml" | "yaml" | "yml" | "log" | "ini" | "ics"
+        );
+    if !(html || letter || plain) || bytes.iter().take(8192).any(|&b| b == 0) {
+        return None;
+    }
+    if letter {
+        return of_attached_letter(bytes);
+    }
+    let text = decoded(bytes);
+    Some(if html {
+        of_html(&message::document_html(&text, false))
+    } else {
+        of_text(&text)
+    })
+}
+
+fn of_attached_letter(bytes: &[u8]) -> Option<Visible> {
+    let view = message::parse_view(bytes, false).ok()?;
+    let summary = &view.summary;
+    let (from, from_hidden) = one_line(
+        &summary
+            .from
+            .as_ref()
+            .map(|a| format!("{} <{}>", a.name.as_deref().unwrap_or_default(), a.email))
+            .unwrap_or_default(),
+    );
+    let (subject, subject_hidden) = one_line(&summary.subject);
+    let body = of_message(&view);
+    let date = summary
+        .date
+        .and_then(|d| chrono::DateTime::from_timestamp(d, 0))
+        .map(|d| {
+            format!(
+                "\nDate: {}",
+                d.with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M %:z")
+            )
+        })
+        .unwrap_or_default();
+    Some(Visible {
+        text: tidy(&format!("From: {from}{date}\nSubject: {subject}\n\n{}", body.text)),
+        hidden: body.hidden || from_hidden || subject_hidden,
+    })
+}
+
+/// UTF-8, or else windows-1251, the one legacy charset that Russian files still come in.
+fn decoded(bytes: &[u8]) -> String {
+    match std::str::from_utf8(bytes) {
+        Ok(text) => text.to_owned(),
+        Err(_) => mail_parser::decoders::charsets::map::charset_decoder(b"windows-1251")
+            .map_or_else(|| String::from_utf8_lossy(bytes).into_owned(), |decode| decode(bytes)),
     }
 }
 
@@ -1656,5 +1724,37 @@ mod tests {
         let out = of_message(&view);
         assert_eq!(out.text, "Html says hello\nand goodbye");
         assert!(out.hidden);
+    }
+
+    #[test]
+    fn a_file_is_read_when_it_is_text() {
+        let utf8 = of_file("a.txt", "text/plain", "привет".as_bytes()).unwrap();
+        assert_eq!(utf8.text, "привет");
+        let cp1251 = [0xCF, 0xF0, 0xE8, 0xE2, 0xE5, 0xF2];
+        assert_eq!(
+            of_file("a.csv", "application/octet-stream", &cp1251).unwrap().text,
+            "Привет"
+        );
+        assert_eq!(of_file("x", "application/json", b"{}").unwrap().text, "{}");
+        assert!(of_file("a.pdf", "application/pdf", b"%PDF-1.4 text").is_none());
+        assert!(of_file("a.txt", "text/plain", b"ab\0cd").is_none());
+        assert!(of_file("a.png", "image/png", b"\x89PNG").is_none());
+    }
+
+    #[test]
+    fn a_html_file_loses_what_a_reader_does_not_see() {
+        let html = "<p>shown</p><div style=\"display:none\">secret</div><script>alert(1)</script>";
+        let out = of_file("a.html", "text/html", html.as_bytes()).unwrap();
+        assert_eq!(out.text, "shown");
+        assert!(out.hidden);
+    }
+
+    #[test]
+    fn an_attached_letter_shows_its_headers_and_its_text() {
+        let eml = "From: Ann <ann@example.org>\r\nSubject: Inner\r\n\r\nbody text\r\n";
+        let out = of_file("fwd.eml", "message/rfc822", eml.as_bytes()).unwrap();
+        assert!(out.text.starts_with("From: Ann <ann@example.org>"), "{}", out.text);
+        assert!(out.text.contains("Subject: Inner"));
+        assert!(out.text.ends_with("body text"));
     }
 }

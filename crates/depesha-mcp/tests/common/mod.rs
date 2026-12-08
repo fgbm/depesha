@@ -1,0 +1,343 @@
+#![allow(clippy::unwrap_used, reason = "a panic in a test is the failure it reports")]
+#![allow(dead_code, reason = "each test file uses its own part of these helpers")]
+
+use std::{
+    collections::{HashMap, HashSet},
+    net::SocketAddr,
+    path::PathBuf,
+    sync::{Arc, Mutex},
+};
+
+use depesha_core::{
+    domain::{Addr, Flags, Folder, FolderRole},
+    message::{index_text, parse_summary},
+    store::{LetterId, MessageRow, NewMessage, Reader, Store},
+};
+use depesha_mcp::{BoxFuture, Call, Client, Host, Level, Mailbox, Server, hash};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::TcpStream,
+};
+
+pub const TOKEN: &str = "dpsh_test-token";
+
+pub struct Fake {
+    pub clients: Mutex<Vec<Client>>,
+    pub calls: Mutex<Vec<Call>>,
+    pub store: Store,
+    reader: Mutex<Option<Arc<Reader>>>,
+    downloads: Mutex<HashMap<i64, Result<Vec<u8>, String>>>,
+    confirmed: Mutex<HashSet<String>>,
+    _dir: tempfile::TempDir,
+}
+
+fn folder(name: &str, role: Option<FolderRole>) -> Folder {
+    Folder {
+        name: name.into(),
+        display_name: name.into(),
+        delimiter: Some("/".into()),
+        role,
+        selectable: true,
+        hidden: false,
+    }
+}
+
+impl Fake {
+    /// Mailboxes `a` and `b` both exist; the client may see `accounts`.
+    pub fn new(accounts: &[&str]) -> Arc<Self> {
+        let dir = tempfile::tempdir().unwrap();
+        let path: PathBuf = dir.path().join("cache.db");
+        let store = Store::open(&path).unwrap();
+        for id in ["a", "b"] {
+            let mut folders = vec![
+                folder("INBOX", Some(FolderRole::Inbox)),
+                folder("Archive", Some(FolderRole::Archive)),
+                folder("Sent", Some(FolderRole::Sent)),
+                folder("Trash", Some(FolderRole::Trash)),
+                folder("Spam", Some(FolderRole::Junk)),
+                folder("Calendar", None),
+                folder("Noselect", None),
+                folder("Работа", None),
+            ];
+            folders[5].hidden = true;
+            folders[6].selectable = false;
+            folders[7].name = "Work".into();
+            store.replace_folders(id, &folders).unwrap();
+        }
+        let reader = Arc::new(Reader::open(&path).unwrap());
+        Arc::new(Self {
+            clients: Mutex::new(vec![Client {
+                id: "c1".into(),
+                name: "Agent".into(),
+                level: Level::Read,
+                accounts: accounts.iter().map(|a| (*a).to_owned()).collect(),
+                token_hash: hash(TOKEN),
+                created_at: 0,
+            }]),
+            calls: Mutex::new(vec![]),
+            store,
+            reader: Mutex::new(Some(reader)),
+            downloads: Mutex::new(HashMap::new()),
+            confirmed: Mutex::new(HashSet::new()),
+            _dir: dir,
+        })
+    }
+
+    pub fn lock(&self) {
+        *self.reader.lock().unwrap() = None;
+    }
+
+    pub fn confirm(&self, email: &str) {
+        self.confirmed.lock().unwrap().insert(email.to_owned());
+    }
+
+    /// Puts a letter into the cache; the body is cached, comes from `raw`, or fails, as `body` says.
+    pub fn put(&self, account: &str, folder: &str, uid: u32, raw: &[u8], body: Body) -> i64 {
+        self.put_with(account, folder, uid, raw, body, Flags::default(), Vec::new())
+    }
+
+    #[allow(clippy::too_many_arguments, reason = "a fixture: every column a test varies")]
+    pub fn put_with(
+        &self,
+        account: &str,
+        folder: &str,
+        uid: u32,
+        raw: &[u8],
+        body: Body,
+        flags: Flags,
+        keywords: Vec<String>,
+    ) -> i64 {
+        let summary = parse_summary(raw);
+        let msg = NewMessage {
+            uid,
+            summary: &summary,
+            fallback_date: 0,
+            size: u32::try_from(raw.len()).unwrap(),
+            flags,
+            keywords,
+        };
+        let id = self.store.insert_message(account, folder, &msg).unwrap();
+        match body {
+            Body::Cached => self.store.save_body(id, raw, &index_text(raw)).unwrap(),
+            Body::Download => {
+                self.downloads.lock().unwrap().insert(id, Ok(raw.to_vec()));
+            }
+            Body::Fails(why) => {
+                self.downloads.lock().unwrap().insert(id, Err(why.to_owned()));
+            }
+        }
+        id
+    }
+
+    pub fn row(&self, account: &str, folder: &str, message_id: &str) -> MessageRow {
+        self.store
+            .find_by_message_id(account, folder, message_id)
+            .unwrap()
+            .unwrap()
+    }
+
+    pub fn id(&self, account: &str, folder: &str, message_id: &str) -> String {
+        LetterId::of(&self.row(account, folder, message_id)).to_string()
+    }
+}
+
+#[derive(Clone, Copy)]
+pub enum Body {
+    Cached,
+    Download,
+    Fails(&'static str),
+}
+
+impl Host for Fake {
+    fn clients(&self) -> Vec<Client> {
+        self.clients.lock().unwrap().clone()
+    }
+    fn mailboxes(&self) -> Vec<Mailbox> {
+        ["a", "b"]
+            .iter()
+            .map(|id| Mailbox {
+                id: (*id).into(),
+                name: format!("Box {id}"),
+                email: format!("{id}@example.org"),
+            })
+            .collect()
+    }
+    fn called(&self, call: Call) {
+        self.calls.lock().unwrap().push(call);
+    }
+    fn reader(&self) -> Option<Arc<Reader>> {
+        self.reader.lock().unwrap().clone()
+    }
+    fn raw(&self, row: &MessageRow) -> BoxFuture<Result<Vec<u8>, String>> {
+        let found = self.downloads.lock().unwrap().get(&row.id).cloned();
+        Box::pin(async move { found.unwrap_or_else(|| Err("no such download".into())) })
+    }
+    fn confirmed(&self, row: &MessageRow, _raw: &[u8]) -> bool {
+        row.from
+            .as_ref()
+            .is_some_and(|Addr { email, .. }| self.confirmed.lock().unwrap().contains(email))
+    }
+}
+
+pub struct Reply {
+    pub status: u16,
+    pub head: String,
+    pub body: String,
+}
+
+pub async fn send(addr: SocketAddr, method: &str, headers: &[(&str, &str)], body: &str) -> Reply {
+    let mut stream = TcpStream::connect(addr).await.unwrap();
+    let mut text = format!(
+        "{method} /mcp HTTP/1.1\r\nConnection: close\r\nContent-Length: {}\r\n",
+        body.len()
+    );
+    if !headers.iter().any(|(k, _)| k.eq_ignore_ascii_case("host")) {
+        text.push_str(&format!("Host: {addr}\r\n"));
+    }
+    for (k, v) in headers {
+        text.push_str(&format!("{k}: {v}\r\n"));
+    }
+    text.push_str("\r\n");
+    text.push_str(body);
+    stream.write_all(text.as_bytes()).await.unwrap();
+    let mut raw = Vec::new();
+    stream.read_to_end(&mut raw).await.unwrap();
+    let raw = String::from_utf8_lossy(&raw).into_owned();
+    let status = raw.split(' ').nth(1).unwrap().parse().unwrap();
+    let (head, body) = raw.split_once("\r\n\r\n").unwrap_or((&raw, ""));
+    Reply {
+        status,
+        head: head.to_owned(),
+        body: body.to_owned(),
+    }
+}
+
+pub fn auth() -> (&'static str, String) {
+    ("Authorization", format!("Bearer {TOKEN}"))
+}
+
+pub async fn rpc(addr: SocketAddr, extra: &[(&str, &str)], body: &str) -> Reply {
+    let (k, v) = auth();
+    let mut headers = vec![
+        (k, v.as_str()),
+        ("Content-Type", "application/json"),
+        ("Accept", "application/json, text/event-stream"),
+    ];
+    headers.extend_from_slice(extra);
+    send(addr, "POST", &headers, body).await
+}
+
+pub fn json_of(reply: &Reply) -> serde_json::Value {
+    let start = reply.body.find('{').unwrap();
+    let end = reply.body.rfind('}').unwrap();
+    serde_json::from_str(&reply.body[start..=end]).unwrap()
+}
+
+const META_2026: &str = r#""_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientInfo":{"name":"t","version":"1"},"io.modelcontextprotocol/clientCapabilities":{}}"#;
+
+pub fn stateless(method: &str, extra_params: &str) -> (String, Vec<(&'static str, String)>) {
+    let body = format!(r#"{{"jsonrpc":"2.0","id":1,"method":"{method}","params":{{{extra_params}{META_2026}}}}}"#);
+    (
+        body,
+        vec![
+            ("MCP-Protocol-Version", "2026-07-28".into()),
+            ("Mcp-Method", method.to_owned()),
+        ],
+    )
+}
+
+pub async fn call_stateless(addr: SocketAddr, method: &str, params: &str) -> Reply {
+    let (body, headers) = stateless(method, params);
+    let mut headers: Vec<(&str, &str)> = headers.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    if let Some(name) = params
+        .strip_prefix(r#""name":""#)
+        .and_then(|rest| rest.split('"').next())
+    {
+        headers.push(("Mcp-Name", name));
+    }
+    rpc(addr, &headers, &body).await
+}
+
+pub async fn start(fake: &Arc<Fake>) -> Server {
+    Server::start(fake.clone(), 0).await.unwrap()
+}
+
+/// What a tool answered: its blocks, and the text of the first one.
+pub struct Tool {
+    pub error: bool,
+    pub text: String,
+    pub blocks: Vec<serde_json::Value>,
+}
+
+pub async fn tool(addr: SocketAddr, name: &str, arguments: &str) -> Tool {
+    let params = format!(r#""name":"{name}","arguments":{arguments},"#);
+    let reply = call_stateless(addr, "tools/call", &params).await;
+    let value = json_of(&reply);
+    let result = &value["result"];
+    let blocks = result["content"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{value}"))
+        .clone();
+    Tool {
+        error: result["isError"].as_bool().unwrap_or(false),
+        text: blocks[0]["text"].as_str().unwrap_or_default().to_owned(),
+        blocks,
+    }
+}
+
+impl Tool {
+    pub fn json(&self) -> serde_json::Value {
+        assert!(!self.error, "{}", self.text);
+        serde_json::from_str(&self.text).unwrap()
+    }
+}
+
+pub const NO_LETTER: &str = "No such letter, or you may not see it. Search again.";
+pub const LOCKED: &str = "Depesha is locked or still starting. Try again later.";
+pub const NO_MAILBOX: &str = "No such mailbox, or you may not see it. Call list_mailboxes.";
+
+/// A letter as the server hands it over; `day` of December 2026 orders letters.
+pub fn letter(from: &str, subject: &str, message_id: &str, in_reply_to: Option<&str>, day: u32, body: &str) -> Vec<u8> {
+    let reply = in_reply_to.map_or(String::new(), |id| {
+        format!("In-Reply-To: <{id}>\r\nReferences: <{id}>\r\n")
+    });
+    format!(
+        "From: {from}\r\nTo: Box a <a@example.org>\r\nSubject: {subject}\r\nMessage-ID: <{message_id}>\r\n{reply}\
+         Date: {day} Dec 2026 10:00:00 +0000\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n{body}\r\n"
+    )
+    .into_bytes()
+}
+
+pub struct Part<'a> {
+    pub name: &'a str,
+    pub mime: &'a str,
+    pub bytes: &'a [u8],
+}
+
+pub fn with_files(from: &str, subject: &str, message_id: &str, day: u32, body: &str, files: &[Part<'_>]) -> Vec<u8> {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let mut out = format!(
+        "From: {from}\r\nTo: Box a <a@example.org>\r\nSubject: {subject}\r\nMessage-ID: <{message_id}>\r\n\
+         Date: {day} Dec 2026 10:00:00 +0000\r\nMIME-Version: 1.0\r\n\
+         Content-Type: multipart/mixed; boundary=\"bd\"\r\n\r\n\
+         --bd\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n{body}\r\n"
+    );
+    for file in files {
+        let data = STANDARD.encode(file.bytes);
+        let wrapped: Vec<&str> = data
+            .as_bytes()
+            .chunks(76)
+            .map(|c| std::str::from_utf8(c).unwrap())
+            .collect();
+        out.push_str(&format!(
+            "--bd\r\nContent-Type: {}; name=\"{}\"\r\nContent-Disposition: attachment; filename=\"{}\"\r\n\
+             Content-Transfer-Encoding: base64\r\n\r\n{}\r\n",
+            file.mime,
+            file.name,
+            file.name,
+            wrapped.join("\r\n")
+        ));
+    }
+    out.push_str("--bd--\r\n");
+    out.into_bytes()
+}

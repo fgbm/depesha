@@ -3,9 +3,11 @@
 mod access;
 mod gate;
 mod host;
+mod letters;
+mod reading;
 mod server;
 mod tools;
 
 pub use access::{Client, Grant, Level, hash, issue};
-pub use host::{Call, Host, Mailbox, Outcome};
+pub use host::{BoxFuture, Call, Host, Mailbox, Outcome};
 pub use server::Server;
