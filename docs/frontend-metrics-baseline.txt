@@ -1,6 +1,6 @@
 component	src/App.svelte	339	217	76	46
 component	src/MessageWindow.svelte	142	104	33	5
-component	src/components/Accounts.svelte	153	59	35	59
+component	src/components/Accounts.svelte	125	40	22	63
 component	src/components/AddressInput.svelte	272	129	43	100
 component	src/components/AttachmentMenu.svelte	158	9	99	50
 component	src/components/Avatar.svelte	46	12	7	27
@@ -24,6 +24,7 @@ component	src/components/MailFrame.svelte	190	148	8	34
 component	src/components/MarkdownEditor.svelte	93	67	9	17
 component	src/components/MarkdownPartsNote.svelte	48	7	8	33
 component	src/components/MessageList.svelte	809	234	132	443
+component	src/components/OrderArrows.svelte	41	7	8	26
 component	src/components/Outbox.svelte	90	11	37	42
 component	src/components/OutboxBroken.svelte	51	12	14	25
 component	src/components/PluginBanner.svelte	93	15	26	52
@@ -55,6 +56,7 @@ component	src/components/account/CheckError.svelte	73	8	27	38
 component	src/components/account/ColorField.svelte	62	7	13	42
 component	src/components/account/ConnectionFields.svelte	189	10	60	119
 component	src/components/account/ConnectionSection.svelte	157	36	61	60
+component	src/components/account/FavouritesField.svelte	146	60	24	62
 component	src/components/account/FieldError.svelte	18	7	5	6
 component	src/components/account/FoldersTable.svelte	186	53	34	99
 component	src/components/account/FormatField.svelte	20	9	11	0
@@ -90,6 +92,7 @@ component	src/components/reader/AttachmentStrip.svelte	176	80	44	52
 component	src/components/reader/BulkActions.svelte	112	34	41	37
 component	src/components/reader/Conversation.svelte	129	88	15	26
 component	src/components/reader/LetterActions.svelte	214	83	82	49
+component	src/components/reader/MeetingCard.svelte	446	90	118	238
 component	src/components/reader/PersonCard.svelte	774	351	113	310
 component	src/components/reader/QuickReply.svelte	212	56	31	125
 component	src/components/reader/ReaderBody.svelte	185	106	43	36
@@ -286,11 +289,14 @@ function	plugins/snooze/times.ts::workdaySlots	3
 function	plugins/snooze/times.ts::inMinutes	5
 function	plugins/templates/TemplatesSettings.svelte::save	5
 function	plugins/templates/TemplatesSettings.svelte::changed	3
+function	plugins/typography/index.test.ts::fakeContext	5
 function	src/App.svelte::drag	18
 function	src/App.svelte::refocusList	6
 function	src/App.svelte::labelTarget	4
 function	src/App.svelte::action	4
 function	src/App.svelte::onKey	57
+function	src/App.test.ts::letterZone	7
+function	src/App.test.ts::ctrlA	3
 function	src/App.test.ts::press	4
 function	src/MessageWindow.svelte::onKey	32
 function	src/MessageWindow.test.ts::people	1
@@ -311,6 +317,8 @@ function	src/components/AddressInput.test.ts::type	8
 function	src/components/AttachmentMenu.svelte::onKey	15
 function	src/components/Compose.client.test.ts::open	13
 function	src/components/Compose.client.test.ts::altKey	4
+function	src/components/Compose.client.test.ts::press	9
+function	src/components/Compose.client.test.ts::type	3
 function	src/components/Compose.svelte::commitAll	4
 function	src/components/Compose.svelte::openCopyField	17
 function	src/components/Compose.svelte::openPart	17
@@ -323,6 +331,8 @@ function	src/components/Compose.svelte::acceptHint	3
 function	src/components/Compose.svelte::undoHint	11
 function	src/components/Confirm.svelte::answer	4
 function	src/components/Confirm.svelte::onKey	13
+function	src/components/Confirm.test.ts::ask	15
+function	src/components/Confirm.test.ts::key	4
 function	src/components/ExtensionConsent.svelte::answer	4
 function	src/components/ExtensionConsent.svelte::onKey	10
 function	src/components/ExtensionConsent.svelte::explain	13
@@ -360,22 +370,27 @@ function	src/components/LabelPicker.svelte::find	3
 function	src/components/LabelPicker.svelte::remove	13
 function	src/components/LabelPicker.test.ts::row	1
 function	src/components/LetterViewSwitch.svelte::pick	4
+function	src/components/MailFrame.height.test.ts::frameOf	5
+function	src/components/MailFrame.height.test.ts::from	3
 function	src/components/MailFrame.keys.test.ts::frameOf	2
 function	src/components/MailFrame.keys.test.ts::fromFrame	3
 function	src/components/MailFrame.keys.test.ts::key	12
 function	src/components/MailFrame.keys.test.ts::status	8
 function	src/components/MailFrame.keys.test.ts::told	7
+function	src/components/MailFrame.policy.test.ts::srcdoc	7
 function	src/components/MailFrame.svelte::themeCss	9
 function	src/components/MailFrame.svelte::markdownCss	9
 function	src/components/MailFrame.svelte::repaint	3
 function	src/components/MailFrame.svelte::sync	4
 function	src/components/MailFrame.svelte::onMessage	31
-function	src/components/MailFrame.test.ts::srcdoc	7
+function	src/components/MailFrame.svelte.test.ts::draw	4
+function	src/components/MailFrame.svelte.test.ts::fromFrame	3
 function	src/components/MessageList.svelte::tagsOf	3
 function	src/components/MessageList.svelte::folderLabel	9
 function	src/components/MessageList.svelte::chipsOf	5
 function	src/components/MessageList.svelte::onScroll	5
 function	src/components/MessageList.svelte::click	14
+function	src/components/MessageList.svelte::dragPress	3
 function	src/components/MessageList.svelte::context	7
 function	src/components/MessageList.svelte::menuByKey	4
 function	src/components/MessageList.svelte::pictureOf	6
@@ -390,6 +405,9 @@ function	src/components/MessageList.test.ts::unfold	6
 function	src/components/MessageList.test.ts::watch	8
 function	src/components/MessageList.test.ts::a	1
 function	src/components/MessageList.test.ts::b	1
+function	src/components/MessageList.test.ts::press	1
+function	src/components/MessageList.test.ts::drag	1
+function	src/components/MessageList.test.ts::release	1
 function	src/components/Outbox.svelte::retry	3
 function	src/components/Outbox.test.ts::item	27
 function	src/components/Outbox.test.ts::show	7
@@ -441,11 +459,13 @@ function	src/components/QuotaLine.svelte::open	4
 function	src/components/Reader.svelte::bannerAction	4
 function	src/components/Reader.svelte::trustSender	6
 function	src/components/Reader.svelte::reply	8
+function	src/components/Reader.svelte.remote.test.ts::opened	17
 function	src/components/Reader.svelte.test.ts::row	1
 function	src/components/Reader.svelte.test.ts::opened	5
 function	src/components/Reader.svelte.test.ts::menu	6
 function	src/components/Reader.svelte.test.ts::withRecipients	4
 function	src/components/Reader.svelte.test.ts::withFiles	4
+function	src/components/Reader.svelte.test.ts::savedAllToast	22
 function	src/components/RecipientRule.svelte::take	4
 function	src/components/RecipientRule.svelte::back	6
 function	src/components/Recipients.svelte::list	3
@@ -475,9 +495,19 @@ function	src/components/RichEditor.svelte::onpointermove	8
 function	src/components/RichEditor.svelte::place	10
 function	src/components/RichEditor.svelte::setSize	14
 function	src/components/RichEditor.svelte::removePicked	5
+function	src/components/RichEditor.svelte.test.ts::installExec	19
+function	src/components/RichEditor.svelte.test.ts::show	17
+function	src/components/RichEditor.svelte.test.ts::root	3
+function	src/components/RichEditor.svelte.test.ts::caret	8
+function	src/components/RichEditor.svelte.test.ts::press	21
+function	src/components/RichEditor.svelte.test.ts::type	3
+function	src/components/RichEditor.svelte.test.ts::down	8
 function	src/components/RowMenu.svelte::run	4
 function	src/components/RowMenu.svelte::withOpened	7
 function	src/components/RowMenu.svelte::fromSender	4
+function	src/components/RowMenu.test.ts::open	4
+function	src/components/RowMenu.test.ts::draw	9
+function	src/components/RowMenu.test.ts::item	3
 function	src/components/SearchBox.svelte::optionId	1
 function	src/components/SearchBox.svelte::onInput	9
 function	src/components/SearchBox.svelte::run	8
@@ -530,6 +560,13 @@ function	src/components/account/AccountPage.svelte::onKeydown	3
 function	src/components/account/AccountPage.test.ts::open	18
 function	src/components/account/AttachmentsDirSelect.svelte::pick	12
 function	src/components/account/ConnectionSection.svelte::onKey	12
+function	src/components/account/FavouritesField.client.test.ts::infos	1
+function	src/components/account/FavouritesField.client.test.ts::open	8
+function	src/components/account/FavouritesField.client.test.ts::settle	4
+function	src/components/account/FavouritesField.svelte::look	6
+function	src/components/account/FavouritesField.svelte::move	5
+function	src/components/account/FavouritesField.svelte::onRowKey	5
+function	src/components/account/FavouritesField.svelte::byTree	13
 function	src/components/account/FoldersTable.svelte::access	8
 function	src/components/account/FoldersTable.svelte::labelsOf	10
 function	src/components/account/FoldersTable.svelte::ownerText	6
@@ -645,10 +682,17 @@ function	src/components/reader/Conversation.svelte::reply	4
 function	src/components/reader/Conversation.svelte::forward	4
 function	src/components/reader/Conversation.test.ts::row	2
 function	src/components/reader/Conversation.test.ts::opened	9
+function	src/components/reader/Conversation.test.ts::letter	5
 function	src/components/reader/Conversation.test.ts::draw	8
 function	src/components/reader/LetterActions.svelte::editDraft	8
 function	src/components/reader/LetterActions.test.ts::mountActions	7
 function	src/components/reader/LetterActions.test.ts::resize	12
+function	src/components/reader/MeetingCard.svelte.test.ts::wall	11
+function	src/components/reader/MeetingCard.svelte.test.ts::meeting	20
+function	src/components/reader/MeetingCard.svelte.test.ts::notice	10
+function	src/components/reader/MeetingCard.svelte.test.ts::draw	18
+function	src/components/reader/MeetingCard.svelte.test.ts::buttons	3
+function	src/components/reader/MeetingCard.svelte.test.ts::press	6
 function	src/components/reader/PersonCard.svelte::setRule	8
 function	src/components/reader/PersonCard.svelte::cycle	4
 function	src/components/reader/PersonCard.svelte::write	4
@@ -685,15 +729,27 @@ function	src/components/reader/ReaderToolbar.test.ts::menu	11
 function	src/components/reader/ThreadLetter.svelte::isMine	4
 function	src/components/reader/ThreadLetter.svelte::roleOf	3
 function	src/components/reader/ThreadLetter.svelte::folderLabel	7
-function	src/components/reader/ThreadLetter.svelte::saveAttachment	9
+function	src/components/reader/ThreadLetter.svelte::saveAttachment	3
 function	src/components/reader/ThreadLetter.svelte::saveAttachmentAs	10
 function	src/components/reader/ThreadLetter.svelte::headKey	5
+function	src/components/reader/ThreadLetter.test.ts::draw	8
+function	src/components/reader/ThreadLetter.test.ts::from	4
 function	src/components/reader/useAttachmentViewer.svelte.test.ts::letter	1
+function	src/components/reader/useAttachmentViewer.svelte.test.ts::withFiles	10
 function	src/components/reader/useAttachmentViewer.svelte.ts::useAttachmentViewer	3
+function	src/components/reader/useQuickReply.svelte.test.ts::field	5
+function	src/components/reader/useQuickReply.svelte.test.ts::type	6
+function	src/components/reader/useQuickReply.svelte.test.ts::leavePane	5
+function	src/components/reader/useQuickReply.svelte.test.ts::openLetter	4
+function	src/components/reader/useQuickReply.svelte.test.ts::copies	6
+function	src/components/reader/useQuickReply.svelte.ts::keeper	4
 function	src/components/reader/useQuickReply.svelte.ts::useQuickReply	3
 function	src/components/sidebar/DndButton.svelte::setDnd	4
 function	src/components/sidebar/DndButton.svelte::dndOptions	11
 function	src/components/sidebar/FavouriteRow.svelte::closing	4
+function	src/components/sidebar/FolderRow.test.ts::folder	2
+function	src/components/sidebar/FolderRow.test.ts::draw	8
+function	src/components/sidebar/FolderRow.test.ts::dragFromList	8
 function	src/components/sidebar/Labels.svelte::view	1
 function	src/components/sidebar/Labels.svelte::fav	1
 function	src/components/sidebar/Problem.svelte::statusText	7
@@ -748,11 +804,13 @@ function	src/lib/attachFold.ts::keepFit	3
 function	src/lib/avatars.svelte.ts::avatarOf	16
 function	src/lib/background.svelte.ts::listenBackground	10
 function	src/lib/background.svelte.ts::quitApp	4
+function	src/lib/background.svelte.ts::tellUnsaved	4
 function	src/lib/background.svelte.ts::askClose	31
 function	src/lib/background.svelte.ts::askQuit	11
 function	src/lib/background.svelte.ts::trayAction	5
 function	src/lib/background.svelte.ts::takePendingOpen	5
-function	src/lib/background.svelte.ts::tellMissed	16
+function	src/lib/background.svelte.ts::sendMissed	8
+function	src/lib/background.svelte.ts::tellMissed	14
 function	src/lib/background.test.ts::started	6
 function	src/lib/banner.test.ts::run	1
 function	src/lib/banner.ts::foldBanner	13
@@ -766,10 +824,14 @@ function	src/lib/clearFolder.test.ts::folder	11
 function	src/lib/clearFolder.test.ts::fakeUi	11
 function	src/lib/clearFolder.test.ts::host	25
 function	src/lib/commands.test.ts::folder	2
+function	src/lib/commands.test.ts::invite	1
+function	src/lib/commands.test.ts::meetingLetter	5
 function	src/lib/commands.ts::readableFolder	5
+function	src/lib/commands.ts::meetingCommands	17
 function	src/lib/commands.ts::coreCommands	129
 function	src/lib/compose.test.ts::sig	3
 function	src/lib/compose.test.ts::msg	34
+function	src/lib/compose.test.ts::saved	4
 function	src/lib/compose.test.ts::html	4
 function	src/lib/compose.test.ts::md	1
 function	src/lib/compose.test.ts::view	1
@@ -779,6 +841,7 @@ function	src/lib/compose.ts::withHtml	3
 function	src/lib/compose.ts::replySubject	3
 function	src/lib/compose.ts::isForward	3
 function	src/lib/compose.ts::forwardSubject	3
+function	src/lib/compose.ts::attachmentsSubject	3
 function	src/lib/compose.ts::same	3
 function	src/lib/compose.ts::uniq	8
 function	src/lib/compose.ts::wrote	5
@@ -791,6 +854,8 @@ function	src/lib/compose.ts::reply	22
 function	src/lib/compose.ts::forwardHeader	11
 function	src/lib/compose.ts::forwardedInside	4
 function	src/lib/compose.ts::forward	13
+function	src/lib/compose.ts::forwardAttachments	6
+function	src/lib/compose.ts::forwardableFiles	3
 function	src/lib/compose.ts::fromDraft	32
 function	src/lib/compose.ts::isDirty	10
 function	src/lib/compose.ts::takeBodyPictures	6
@@ -800,6 +865,12 @@ function	src/lib/compose.ts::losesFormatting	3
 function	src/lib/compose.ts::head	2
 function	src/lib/compose/autosave.svelte.test.ts::setup	8
 function	src/lib/compose/autosave.svelte.ts::serverDue	3
+function	src/lib/compose/editableTypography.test.ts::editor	7
+function	src/lib/compose/editableTypography.test.ts::text	5
+function	src/lib/compose/editableTypography.test.ts::caret	9
+function	src/lib/compose/editableTypography.test.ts::selection	8
+function	src/lib/compose/editableTypography.test.ts::key	3
+function	src/lib/compose/editableTypography.ts::typedReplacement	17
 function	src/lib/compose/format.svelte.test.ts::letter	5
 function	src/lib/compose/format.svelte.ts::formatLabel	3
 function	src/lib/compose/format.svelte.ts::ruleReturnPlan	3
@@ -833,11 +904,18 @@ function	src/lib/compose/sending.test.ts::host	7
 function	src/lib/compose/sending.test.ts::alt	1
 function	src/lib/compose/sending.test.ts::press	1
 function	src/lib/compose/sending.test.ts::sendingHost	14
+function	src/lib/compose/typography.test.ts::field	7
+function	src/lib/compose/typography.test.ts::key	3
+function	src/lib/compose/typography.ts::matchReplacement	11
+function	src/lib/compose/typography.ts::replaceOnKey	11
+function	src/lib/compose/typography.ts::keyReplacement	5
+function	src/lib/compose/typography.ts::typesIn	9
 function	src/lib/composeKeys.test.ts::press	8
 function	src/lib/composeKeys.test.ts::alt	1
 function	src/lib/composeKeys.ts::composeAction	4
 function	src/lib/composeKeys.ts::keyLabel	4
 function	src/lib/composes.svelte.test.ts::manager	3
+function	src/lib/composes.svelte.test.ts::host	1
 function	src/lib/composes.svelte.ts::baseName	3
 function	src/lib/composes.svelte.ts::newKey	3
 function	src/lib/composes.svelte.ts::within	3
@@ -867,11 +945,25 @@ function	src/lib/drops.ts::attach	11
 function	src/lib/drops.ts::noCompose	4
 function	src/lib/drops.ts::watchDrops	17
 function	src/lib/drops.ts::listenDrops	7
+function	src/lib/engine.test.ts::element	6
+function	src/lib/engine.test.ts::menuOn	5
+function	src/lib/engine.test.ts::pressOn	5
+function	src/lib/engine.test.ts::chosen	4
+function	src/lib/engine.test.ts::press	5
+function	src/lib/engine.ts::engineMenuWanted	3
+function	src/lib/engine.ts::textChosen	4
+function	src/lib/engine.ts::keepEngineMenuOut	8
+function	src/lib/engine.ts::selectAllWanted	3
+function	src/lib/engine.ts::textZone	4
+function	src/lib/engine.ts::selectZone	11
+function	src/lib/engine.ts::engineKey	7
+function	src/lib/engine.ts::keepEngineHandsOff	18
+function	src/lib/engine.ts::undoByKeys	13
 function	src/lib/events.test.ts::typing	2
 function	src/lib/events.ts::common	26
 function	src/lib/events.ts::applySettingsChanged	8
 function	src/lib/events.ts::listenMain	63
-function	src/lib/events.ts::quitDrafts	20
+function	src/lib/events.ts::quitDrafts	19
 function	src/lib/events.ts::takeUndo	6
 function	src/lib/events.ts::parked	12
 function	src/lib/events.ts::archivedAfterSend	15
@@ -886,9 +978,11 @@ function	src/lib/extensions.svelte.ts::listenForMail	3
 function	src/lib/favourites.svelte.ts::readFavourites	23
 function	src/lib/favourites.svelte.ts::splitPath	8
 function	src/lib/favourites.svelte.ts::neighbour	3
+function	src/lib/favourites.svelte.ts::refill	4
 function	src/lib/favourites.svelte.ts::key	1
 function	src/lib/favourites.test.ts::folder	1
 function	src/lib/favourites.test.ts::make	5
+function	src/lib/favourites.test.ts::label	1
 function	src/lib/focusBack.ts::focusBack	7
 function	src/lib/folders.test.ts::f	1
 function	src/lib/folders.ts::isUnder	4
@@ -916,11 +1010,16 @@ function	src/lib/frameKeys.ts::frameTakes	14
 function	src/lib/frameLink.ts::linkAt	3
 function	src/lib/frameRelay.test.ts::frameEnv	17
 function	src/lib/frameRelay.test.ts::press	1
+function	src/lib/frameRelay.test.ts::menuOn	5
 function	src/lib/frameRelay.test.ts::stops	5
 function	src/lib/frameRelay.ts::send	4
 function	src/lib/frameRelay.ts::hrefOf	3
 function	src/lib/frameRelay.ts::linkAt	3
 function	src/lib/frameRelay.ts::ours	8
+function	src/lib/frameRelay.ts::heightOf	13
+function	src/lib/frameRelay.ts::tellHeight	7
+function	src/lib/frameRelay.ts::watchHeight	3
+function	src/lib/frameRelay.ts::watchBody	4
 function	src/lib/frameRelay.ts::themeMessage	5
 function	src/lib/frameRelay.ts::keysMessage	1
 function	src/lib/frameRelay.ts::toFrame	3
@@ -974,6 +1073,7 @@ function	src/lib/keymap.ts::typed	4
 function	src/lib/keymap.ts::physical	8
 function	src/lib/keymap.ts::pressName	6
 function	src/lib/keymap.ts::pressNames	8
+function	src/lib/keymap.ts::historyKey	7
 function	src/lib/keymap.ts::frameKey	15
 function	src/lib/keymap.ts::heldMods	7
 function	src/lib/keymap.ts::modName	3
@@ -1036,6 +1136,12 @@ function	src/lib/later.ts::fromLocalInput	4
 function	src/lib/layout.svelte.ts::sizeOf	3
 function	src/lib/layout.svelte.ts::readPanes	11
 function	src/lib/layout.test.ts::make	6
+function	src/lib/letterDrag.svelte.ts::dropTarget	6
+function	src/lib/letterDrag.svelte.ts::move	6
+function	src/lib/letterDrag.test.ts::pressOn	5
+function	src/lib/letterDrag.test.ts::moveTo	1
+function	src/lib/letterDrag.test.ts::upOn	1
+function	src/lib/letterDrag.test.ts::folderRow	9
 function	src/lib/letterView.test.ts::letter	8
 function	src/lib/letterView.ts::hasView	6
 function	src/lib/letterView.ts::senderView	4
@@ -1045,7 +1151,8 @@ function	src/lib/letterView.ts::switchViews	5
 function	src/lib/list.svelte.ts::threadKey	3
 function	src/lib/list.svelte.ts::threadSig	3
 function	src/lib/list.svelte.ts::rowsInSight	16
-function	src/lib/list.svelte.ts::stale	59
+function	src/lib/list.svelte.ts::patch	4
+function	src/lib/list.svelte.ts::stale	53
 function	src/lib/list.svelte.ts::goingToWait	3
 function	src/lib/list.svelte.ts::withTail	6
 function	src/lib/list.test.ts::serve	3
@@ -1061,11 +1168,13 @@ function	src/lib/mailboxes.test.ts::later	6
 function	src/lib/markdown/dialect.test.ts::tagsOf	33
 function	src/lib/markdown/dialect.ts::markdownSupport	3
 function	src/lib/markdown/field.test.ts::stateOf	3
-function	src/lib/markdown/field.test.ts::at	4
+function	src/lib/markdown/field.test.ts::at#1	4
+function	src/lib/markdown/field.test.ts::at#2	4
 function	src/lib/markdown/field.ts::editSpec	9
 function	src/lib/markdown/field.ts::under	4
 function	src/lib/markdown/field.ts::formatsAt	12
 function	src/lib/markdown/field.ts::inTableAt	6
+function	src/lib/markdown/field.ts::inCodeAt	6
 function	src/lib/markdown/lazy.test.ts::files	7
 function	src/lib/markdown/lazy.test.ts::staticImports	7
 function	src/lib/markdown/markdownEditor.ts::pictureAt	6
@@ -1083,6 +1192,8 @@ function	src/lib/markdown/markdownEditor.ts::intoTable	17
 function	src/lib/markdown/markdownEditor.ts::typedTable	20
 function	src/lib/markdown/markdownEditor.ts::pictures	3
 function	src/lib/markdown/markdownEditor.ts::windowEvents	20
+function	src/lib/markdown/markdownEditor.ts::typing	12
+function	src/lib/markdown/markdownEditor.ts::historyByPlace	6
 function	src/lib/markdown/markdownEditor.ts::fieldOf	36
 function	src/lib/markdown/markdownEditor.ts::applyOf	5
 function	src/lib/markdown/markdownEditor.ts::setValue	9
@@ -1139,6 +1250,15 @@ function	src/lib/markdown/tableWidget.ts::step	38
 function	src/lib/markdown/tableWidget.ts::drop	29
 function	src/lib/markdown/tableWidget.ts::up	15
 function	src/lib/markdown/tableWidget.ts::mid	4
+function	src/lib/markdown/typography.test.ts::stateOf	4
+function	src/lib/markdown/typography.test.ts::selected	3
+function	src/lib/markdown/typography.test.ts::key	3
+function	src/lib/markdown/typography.test.ts::press	6
+function	src/lib/markdown/typography.test.ts::editorOf	8
+function	src/lib/markdown/typography.test.ts::pressKey	5
+function	src/lib/markdown/typography.ts::typographySpec	23
+function	src/lib/markdown/undo.test.ts::none	1
+function	src/lib/markdown/undo.test.ts::press	5
 function	src/lib/marks.ts::moment	13
 function	src/lib/marks.ts::groups	8
 function	src/lib/marks.ts::rowMarks	9
@@ -1149,6 +1269,34 @@ function	src/lib/mdedit.ts::lineRange	5
 function	src/lib/mdedit.ts::linesEdit	14
 function	src/lib/mdedit.ts::linkEdit	6
 function	src/lib/mdedit.ts::clearEdit	13
+function	src/lib/meeting.test.ts::wall	11
+function	src/lib/meeting.test.ts::meeting	16
+function	src/lib/meeting.test.ts::rule	1
+function	src/lib/meeting.test.ts::attendee	1
+function	src/lib/meeting.ts::zoneOffset	16
+function	src/lib/meeting.ts::instant	17
+function	src/lib/meeting.ts::readerZone	3
+function	src/lib/meeting.ts::f	12
+function	src/lib/meeting.ts::dayLabel	4
+function	src/lib/meeting.ts::timeLabel	3
+function	src/lib/meeting.ts::timeIn	8
+function	src/lib/meeting.ts::whenLabel	17
+function	src/lib/meeting.ts::offsetText	7
+function	src/lib/meeting.ts::zoneCaption	13
+function	src/lib/meeting.ts::localCaption	10
+function	src/lib/meeting.ts::otherZone	17
+function	src/lib/meeting.ts::weekdays	4
+function	src/lib/meeting.ts::repeatLabel	17
+function	src/lib/meeting.ts::kindLabel	6
+function	src/lib/meeting.ts::answerLabel	14
+function	src/lib/meeting.ts::answersLine	7
+function	src/lib/meeting.ts::isUpdate	3
+function	src/lib/meeting.ts::isCancelled	3
+function	src/lib/meeting.ts::changed	9
+function	src/lib/meetingActions.ts::meetingFile	6
+function	src/lib/meetingActions.ts::addMeeting	7
+function	src/lib/meetingActions.ts::saveMeeting	15
+function	src/lib/meetingActions.ts::copyMeetingLink	9
 function	src/lib/menuScroll.ts::scrollToRow	4
 function	src/lib/office.ts::clean	4
 function	src/lib/office.ts::docxHtml	14
@@ -1192,6 +1340,7 @@ function	src/lib/pictureInput.ts::picturesFromFiles	14
 function	src/lib/pictureInput.ts::picturesFromBlobs	6
 function	src/lib/pictureInput.ts::clipboardPictures	13
 function	src/lib/platform.ts::isMac	3
+function	src/lib/platform.ts::isLinux	3
 function	src/lib/print.test.ts::key	3
 function	src/lib/print.test.ts::message	1
 function	src/lib/print.test.ts::cmd#1	1
@@ -1228,10 +1377,15 @@ function	src/lib/quota.ts::gb	4
 function	src/lib/quota.ts::usedOf	3
 function	src/lib/quota.ts::wholePercent	3
 function	src/lib/quote.ts::splitQuote	16
+function	src/lib/reader.svelte.test.ts::byAddress	1
 function	src/lib/reader.svelte.test.ts::unconfirmed#1	1
 function	src/lib/reader.svelte.test.ts::unconfirmed#2	1
+function	src/lib/reader.svelte.test.ts::start	9
+function	src/lib/reader.svelte.test.ts::read	10
 function	src/lib/reader.svelte.ts::senderChecked	10
+function	src/lib/reader.svelte.ts::boxName	5
 function	src/lib/reader.svelte.ts::unverifiedKey	14
+function	src/lib/reader.svelte.ts::unverifiedTip	22
 function	src/lib/reader.svelte.ts::shownConversation	10
 function	src/lib/recipients.test.ts::people	2
 function	src/lib/recipients.ts::foldsRecipients	3
@@ -1446,3 +1600,5 @@ function	src/plugin-host/host.svelte.ts::rest#2	2
 function	src/plugin-host/host.test.ts::run#1	1
 function	src/plugin-host/host.test.ts::run#2	1
 function	src/plugin-host/registry.svelte.ts::empty	18
+function	src/plugin-host/registry.test.ts::contextOf	3
+function	src/plugin-host/templates.client.test.ts::type	6

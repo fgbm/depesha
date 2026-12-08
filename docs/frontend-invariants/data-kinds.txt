@@ -8,6 +8,7 @@ data-compose
 data-consent
 data-copy
 data-count
+data-drop-folder
 data-drop-zone
 data-ext
 data-feature

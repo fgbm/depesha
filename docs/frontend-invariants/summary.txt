@@ -1,11 +1,11 @@
 # Снимок инвариантов фронтенда. Регенерация: scripts/frontend-invariants.sh --save
-components 118
-t_keys 778
-role_attrs 143
-aria_attrs 301
-role_aria_attrs 444
+components 121
+t_keys 812
+role_attrs 145
+aria_attrs 309
+role_aria_attrs 454
 role_aria_kinds 25
 role_values 28
 aria_names 24
-data_kinds 40
+data_kinds 41
 app_members 19
