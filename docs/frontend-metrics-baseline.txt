@@ -23,6 +23,7 @@ component	src/components/LostFilesNotice.svelte	31	14	10	7
 component	src/components/MailFrame.svelte	190	148	8	34
 component	src/components/MarkdownEditor.svelte	93	67	9	17
 component	src/components/MarkdownPartsNote.svelte	48	7	8	33
+component	src/components/MeetingMenu.svelte	50	37	13	0
 component	src/components/MessageList.svelte	809	234	132	443
 component	src/components/OrderArrows.svelte	41	7	8	26
 component	src/components/Outbox.svelte	90	11	37	42
@@ -385,6 +386,8 @@ function	src/components/MailFrame.svelte::sync	4
 function	src/components/MailFrame.svelte::onMessage	31
 function	src/components/MailFrame.svelte.test.ts::draw	4
 function	src/components/MailFrame.svelte.test.ts::fromFrame	3
+function	src/components/MeetingMenu.svelte::onKey	8
+function	src/components/MeetingMenu.test.ts::open	5
 function	src/components/MessageList.svelte::tagsOf	3
 function	src/components/MessageList.svelte::folderLabel	9
 function	src/components/MessageList.svelte::chipsOf	5
@@ -687,12 +690,18 @@ function	src/components/reader/Conversation.test.ts::draw	8
 function	src/components/reader/LetterActions.svelte::editDraft	8
 function	src/components/reader/LetterActions.test.ts::mountActions	7
 function	src/components/reader/LetterActions.test.ts::resize	12
+function	src/components/reader/MeetingCard.svelte::give	8
+function	src/components/reader/MeetingCard.svelte::change	5
 function	src/components/reader/MeetingCard.svelte.test.ts::wall	11
 function	src/components/reader/MeetingCard.svelte.test.ts::meeting	20
 function	src/components/reader/MeetingCard.svelte.test.ts::notice	10
 function	src/components/reader/MeetingCard.svelte.test.ts::draw	18
 function	src/components/reader/MeetingCard.svelte.test.ts::buttons	3
 function	src/components/reader/MeetingCard.svelte.test.ts::press	6
+function	src/components/reader/MeetingCard.svelte.test.ts::resetAnswers	4
+function	src/components/reader/MeetingCard.svelte.test.ts::openMore	4
+function	src/components/reader/MeetingCard.svelte.test.ts::answerable#1	1
+function	src/components/reader/MeetingCard.svelte.test.ts::answerable#2	1
 function	src/components/reader/PersonCard.svelte::setRule	8
 function	src/components/reader/PersonCard.svelte::cycle	4
 function	src/components/reader/PersonCard.svelte::write	4
@@ -773,6 +782,8 @@ function	src/lib/accountForm.svelte.ts::limitMb	4
 function	src/lib/accountForm.svelte.ts::parseLimit	5
 function	src/lib/accountForm.svelte.ts::fingerprint	3
 function	src/lib/accountForm.test.ts::waitingBrowser	8
+function	src/lib/actions.svelte.ts::take	5
+function	src/lib/actions.svelte.ts::withdraw	5
 function	src/lib/actions.test.ts::inbox	7
 function	src/lib/actions.test.ts::many	6
 function	src/lib/actions.test.ts::dated	1
@@ -966,7 +977,7 @@ function	src/lib/events.ts::listenMain	63
 function	src/lib/events.ts::quitDrafts	19
 function	src/lib/events.ts::takeUndo	6
 function	src/lib/events.ts::parked	12
-function	src/lib/events.ts::archivedAfterSend	15
+function	src/lib/events.ts::putAway	14
 function	src/lib/events.ts::listenWindow	9
 function	src/lib/extensions.svelte.ts::fromRow	16
 function	src/lib/extensions.svelte.ts::textOf	4
@@ -1297,6 +1308,11 @@ function	src/lib/meetingActions.ts::meetingFile	6
 function	src/lib/meetingActions.ts::addMeeting	7
 function	src/lib/meetingActions.ts::saveMeeting	15
 function	src/lib/meetingActions.ts::copyMeetingLink	9
+function	src/lib/meetingAnswers.svelte.test.ts::notice	1
+function	src/lib/meetingAnswers.svelte.test.ts::invite	9
+function	src/lib/meetingAnswers.svelte.test.ts::unsent	1
+function	src/lib/meetingAnswers.svelte.ts::keyOf	1
+function	src/lib/meetingAnswers.svelte.ts::unsent	6
 function	src/lib/menuScroll.ts::scrollToRow	4
 function	src/lib/office.ts::clean	4
 function	src/lib/office.ts::docxHtml	14
@@ -1455,7 +1471,6 @@ function	src/lib/serverFeatures.ts::report	9
 function	src/lib/settingsAutosave.test.ts::fixture	18
 function	src/lib/settingsAutosave.test.ts::slow	13
 function	src/lib/settingsCatalog.test.ts::options	1
-function	src/lib/settingsCatalog.test.ts::modeOf	5
 function	src/lib/settingsCatalog.ts::rowKind	3
 function	src/lib/settingsCatalog.ts::FORMATS	1
 function	src/lib/settingsCatalog.ts::letterViews	2

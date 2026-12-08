@@ -93,14 +93,17 @@ arrivals.openFirst
 bg.noTray.keep
 bulk.selectAll
 bulk.selected
+cal.accept
 cal.addToCalendar
 cal.attachment
 cal.attendees
 cal.cancelled
 cal.cancelledBy
 cal.cancelledByUnknown
+cal.change
 cal.changed
 cal.copyLink
+cal.decline
 cal.hide
 cal.join
 cal.kind.events
@@ -114,6 +117,7 @@ cal.organizer
 cal.organizerTime
 cal.saveIcs
 cal.show
+cal.tentative
 cal.was
 cancel
 clear
