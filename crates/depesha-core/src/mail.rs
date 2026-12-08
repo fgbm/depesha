@@ -484,6 +484,9 @@ pub async fn move_messages(
     uids: &[u32],
     to: &str,
 ) -> Result<Vec<(u32, u32)>> {
+    if imap::same_folder(from, to) {
+        return Ok(Vec::new());
+    }
     match conn {
         Conn::Imap(c) => {
             let floor = new_uid_floor(c, store, account_id, from, to).await;
@@ -524,6 +527,9 @@ pub async fn resume_move(
     uids: &[u32],
     to: &str,
 ) -> Result<Vec<(u32, u32)>> {
+    if imap::same_folder(from, to) {
+        return Ok(Vec::new());
+    }
     match conn {
         Conn::Imap(c) => {
             // No floor here: the letters of the cut run may already lie in the target, and the
@@ -1129,6 +1135,9 @@ pub async fn move_by_message_id(
                     Err(e) if imap::refused(&e) => best_effort("mark a moved letter unread", Err::<(), _>(e)),
                     stored => stored?,
                 }
+            }
+            if imap::same_folder(from, to) {
+                return Ok((uids.len(), Vec::new()));
             }
             let (pairs, floor) = if c.caps.move_ {
                 let floor = new_uid_floor(c, store, account_id, from, to).await;

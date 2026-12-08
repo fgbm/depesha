@@ -256,6 +256,46 @@ async fn a_resumed_move_copies_a_letter_once_though_its_flags_come_unasked() {
     assert_eq!(server.sent(&["UID COPY"]), [""; 0]);
 }
 
+/// Looked for in its own folder, a letter is its own copy, and the removal would wipe the only one.
+#[tokio::test]
+async fn a_move_into_its_own_folder_leaves_the_letter_alone() {
+    for caps in ["UIDPLUS", "", "MOVE"] {
+        for to in [INBOX, "Inbox"] {
+            let mut server = Server::start(caps, |command| match command {
+                _ if command.starts_with("UID FETCH 1 ") => Reply::Ok(named(1, "1@x")),
+                _ if command.starts_with("UID SEARCH ") => Reply::Ok("* SEARCH 1\r\n".into()),
+                _ => ok(),
+            })
+            .await;
+            let uids = [1];
+            let moved = imap::move_messages(&mut server.conn, INBOX, Some(VALIDITY), &uids, to).await;
+            assert_eq!(moved.unwrap(), [(0, 0); 0]);
+            let moved = imap::resume_move(&mut server.conn, INBOX, Some(VALIDITY), &uids, to).await;
+            assert_eq!(moved.unwrap(), [(0, 0); 0]);
+            assert_eq!(server.sent(REMOVING), [""; 0], "{caps} {to}");
+            assert_eq!(server.sent(&["UID COPY", "UID MOVE"]), [""; 0], "{caps} {to}");
+
+            let Server { conn, commands } = server;
+            let mut conn = mail::Conn::Imap(conn);
+            let (store, rows) = cache(&uids);
+            // A label to carry makes a move look for the letter in the target.
+            label(&mut conn, &store, true).await.unwrap();
+            commands.lock().unwrap().clear();
+            let moved = mail::move_messages(&mut conn, &store, ACCOUNT, INBOX, VALIDITY, &uids, to).await;
+            assert_eq!(moved.unwrap(), [(0, 0); 0]);
+            let moved = mail::resume_move(&mut conn, &store, ACCOUNT, INBOX, VALIDITY, &uids, to).await;
+            assert_eq!(moved.unwrap(), [(0, 0); 0]);
+            let ids = ["1@x".to_owned()];
+            let moved = mail::move_by_message_id(&mut conn, &store, ACCOUNT, INBOX, &ids, to, false).await;
+            assert_eq!(moved.unwrap(), (1, Vec::new()), "found, and where it has to be");
+
+            assert_eq!(sent(&commands, REMOVING), [""; 0], "{caps} {to}");
+            assert_eq!(sent(&commands, &["UID COPY", "UID MOVE"]), [""; 0], "{caps} {to}");
+            assert_eq!(store.get(rows[0].0).unwrap().unwrap().uid, 1);
+        }
+    }
+}
+
 #[tokio::test]
 async fn a_refused_flag_is_an_error() {
     for words in ["NO [NOPERM] no", "BAD no"] {

@@ -64,7 +64,8 @@ fn back(from: &str, to: &str, message_ids: Vec<String>) -> Move {
 pub fn releases(store: &Store, account_id: &str, folder: &str, message_ids: &[String]) -> Result<Vec<Release>> {
     let mut back: BTreeMap<String, Vec<Snooze>> = BTreeMap::new();
     for s in store.snoozes_in_folder(account_id, folder, message_ids)? {
-        back.entry(s.return_to.clone()).or_default().push(s);
+        let to = store.snooze_home(&s.account_id, &s.folder, &s.return_to)?;
+        back.entry(to).or_default().push(s);
     }
     Ok(back
         .into_iter()
@@ -161,10 +162,15 @@ pub async fn return_due<Q: MailQueue>(
 ) -> Returned {
     let mut out = Returned::default();
     for s in due {
-        let count = match queue
-            .move_by_message_id(back(&s.folder, &s.return_to, vec![s.message_id.clone()]))
-            .await
-        {
+        let moved = match store.snooze_home(&s.account_id, &s.folder, &s.return_to) {
+            Ok(to) => {
+                queue
+                    .move_by_message_id(back(&s.folder, &to, vec![s.message_id.clone()]))
+                    .await
+            }
+            Err(e) => Err(e),
+        };
+        let count = match moved {
             Ok(count) => count,
             Err(e) => {
                 out.failed.push(e);
@@ -402,6 +408,21 @@ mod tests {
         let out = return_due(&store, &left, &mut queue, &mut |_| {}).await;
         assert!(!out.changed && out.not_dropped.is_empty());
         assert_eq!(out.failed.len(), 1);
+    }
+
+    /// A row of an earlier version: the folder the letter waits in is where it was to come back to.
+    #[tokio::test]
+    async fn a_letter_that_was_to_come_back_to_snoozed_comes_back_to_the_inbox() {
+        let store = store();
+        let s = snooze(&store, "a", "<1@x>", "Snoozed", 10);
+        let groups = releases(&store, "a", "Snoozed", &ids(&["<1@x>"])).unwrap();
+        assert_eq!(groups.iter().map(|g| g.to.as_str()).collect::<Vec<_>>(), ["INBOX"]);
+
+        let mut queue = Queue::default();
+        let out = return_due(&store, &[s], &mut queue, &mut |_| {}).await;
+        assert!(out.changed && out.failed.is_empty());
+        assert_eq!(queue.moves[0].to, "INBOX");
+        assert_eq!(store.snoozes_due(100).unwrap(), []);
     }
 
     #[tokio::test]

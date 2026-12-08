@@ -1616,7 +1616,11 @@ pub async fn move_by_message_id(
     let to_id = folder_id(store, account_id, to)?;
     // One FindItem per batch of Message-IDs, and the cache first: not a request per letter.
     let ids = find_by_message_ids(s, store, account_id, from, &from_id, message_ids).await?;
-    let moved = move_ids(s, &ids, &to_id).await?;
+    let moved = if from_id == to_id {
+        ids.clone()
+    } else {
+        move_ids(s, &ids, &to_id).await?
+    };
     if unseen && !moved.is_empty() {
         update_flag(s, &moved, FlagChange::Seen(false)).await?;
     }

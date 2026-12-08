@@ -1248,9 +1248,15 @@ pub(crate) async fn fetch_raw_many_selected(
     Ok((bodies, refusal))
 }
 
-/// Moves messages. Without MOVE (RFC 6851): COPY, then \Deleted, then
-/// UID EXPUNGE. Without UIDPLUS: a plain EXPUNGE that spares what another client marked
-/// deleted (see `remove`). Returns the old UID → new UID pairs (`copy_pairs`): a move gives
+/// Whether two names are one folder: INBOX is the only one whose case does not matter (RFC 3501).
+pub(crate) fn same_folder(a: &str, b: &str) -> bool {
+    let inbox = |name: &str| name.eq_ignore_ascii_case("INBOX");
+    a == b || (inbox(a) && inbox(b))
+}
+
+/// Moves messages; those already in `to` stay as they are. Without MOVE (RFC 6851): COPY, then
+/// \Deleted, then UID EXPUNGE. Without UIDPLUS: a plain EXPUNGE that spares what another client
+/// marked deleted (see `remove`). Returns the old UID → new UID pairs (`copy_pairs`): a move gives
 /// every letter a new UID, and what the cache keeps by UID has to follow it.
 pub async fn move_messages(
     conn: &mut Conn,
@@ -1259,7 +1265,7 @@ pub async fn move_messages(
     uids: &[u32],
     to: &str,
 ) -> Result<Vec<(u32, u32)>> {
-    if uids.is_empty() {
+    if uids.is_empty() || same_folder(from, to) {
         return Ok(Vec::new());
     }
     select_at(conn, from, validity).await?;
@@ -1284,7 +1290,7 @@ pub async fn resume_move(
     uids: &[u32],
     to: &str,
 ) -> Result<Vec<(u32, u32)>> {
-    if uids.is_empty() {
+    if uids.is_empty() || same_folder(from, to) {
         return Ok(Vec::new());
     }
     select_at(conn, from, validity).await?;

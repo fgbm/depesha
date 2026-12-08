@@ -2497,7 +2497,7 @@ impl Store {
     /// Snoozes a series of letters in one commit: "Snooze" on a hundred letters wrote a
     /// hundred transactions. `rows` are `(message_id, subject)`; `folder` is where they are
     /// now, `snoozed` where they wait. A letter snoozed again keeps where it first came from,
-    /// and a letter already waiting in `snoozed` goes back where it was.
+    /// and a letter already waiting in `snoozed` goes back where it was (`snooze_home`).
     pub fn snooze_add_batch(
         &self,
         account_id: &str,
@@ -2506,6 +2506,7 @@ impl Store {
         until: i64,
         rows: &[(String, String)],
     ) -> Result<()> {
+        let home = self.snooze_home(account_id, snoozed, folder)?;
         let mut conn = self.conn();
         let tx = conn.transaction()?;
         {
@@ -2518,12 +2519,22 @@ impl Store {
                 let was: Option<String> = previous
                     .query_row(params![account_id, message_id], |r| r.get(0))
                     .optional()?;
-                let return_to = was.filter(|r| r != snoozed).unwrap_or_else(|| folder.to_owned());
+                let return_to = was.filter(|r| r != snoozed).unwrap_or_else(|| home.clone());
                 put.execute(params![account_id, message_id, snoozed, return_to, until, subject])?;
             }
         }
         tx.commit()?;
         Ok(())
+    }
+
+    /// Where a letter that waits in `snoozed` comes back to: `from`, or the inbox when that is
+    /// `snoozed` itself (another client put it there).
+    pub(crate) fn snooze_home(&self, account_id: &str, snoozed: &str, from: &str) -> Result<String> {
+        if from != snoozed {
+            return Ok(from.to_owned());
+        }
+        let inbox = self.folder_by_role(account_id, FolderRole::Inbox)?;
+        Ok(inbox.unwrap_or_else(|| "INBOX".to_owned()))
     }
 
     pub fn snooze_remove(&self, account_id: &str, message_id: &str) -> Result<Option<Snooze>> {
@@ -4014,10 +4025,26 @@ mod tests {
             .snooze_add_batch("a", "Snoozed", "Sent", 300, &[("m2".into(), "Ответ".into())])
             .unwrap();
         assert_eq!(return_to(&store, 300, "m2"), "Sent");
+        // Put into Snoozed by another client: back to Snoozed it would never come to the user.
+        store
+            .snooze_add_batch("a", "Snoozed", "Snoozed", 350, &[("m3".into(), String::new())])
+            .unwrap();
+        assert_eq!(return_to(&store, 350, "m3"), "INBOX", "with no folder list yet");
+        let mut inbox = folder("Inbox", Some(FolderRole::Inbox));
+        inbox.display_name = "Входящие".into();
+        store.replace_folders("a", &[inbox]).unwrap();
+        store
+            .snooze_add_batch("a", "Snoozed", "Snoozed", 350, &[("m3".into(), String::new())])
+            .unwrap();
+        assert_eq!(return_to(&store, 350, "m3"), "INBOX", "the first destination stays");
+        store
+            .snooze_add_batch("a", "Snoozed", "Snoozed", 350, &[("m4".into(), String::new())])
+            .unwrap();
+        assert_eq!(return_to(&store, 350, "m4"), "Inbox");
         // A whole series lands in one call.
         let batch: Vec<(String, String)> = (0..50).map(|i| (format!("b{i}"), format!("S{i}"))).collect();
         store.snooze_add_batch("a", "Snoozed", "INBOX", 400, &batch).unwrap();
-        assert_eq!(store.snoozes_due(1000).unwrap().len(), 52, "m1, m2 and the fifty");
+        assert_eq!(store.snoozes_due(1000).unwrap().len(), 54, "m1 to m4 and the fifty");
     }
 
     /// The GUI sends only the fields it sets; a folder query without `unread_only` once failed.
