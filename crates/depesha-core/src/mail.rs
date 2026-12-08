@@ -164,8 +164,8 @@ pub async fn load_body(conn: &mut Conn, store: &Store, id: i64) -> Result<Vec<u8
 }
 
 /// Downloads messages of one folder for offline reading: `(id, uid)` pairs.
-/// Returns how many were saved; messages gone from the server are skipped, and so are those it
-/// refuses to give, unless it gave none at all.
+/// Returns how many were saved; messages that did not come are skipped. An error when the server
+/// refused every one, or says "not now".
 pub async fn prefetch_bodies(conn: &mut Conn, store: &Store, folder: &str, messages: &[(i64, u32)]) -> Result<usize> {
     let mut saved = 0;
     match conn {
@@ -186,11 +186,6 @@ pub async fn prefetch_bodies(conn: &mut Conn, store: &Store, folder: &str, messa
             let uids: Vec<u32> = rows.iter().map(|(row, _)| row.uid).collect();
             imap::examine_at(c, folder, *validity).await?;
             let (bodies, mut refusal) = imap::fetch_raw_many_selected(c, &uids).await?;
-            let mut missing: Vec<_> = uids
-                .iter()
-                .copied()
-                .filter(|uid| !bodies.iter().any(|(got, _)| got == uid))
-                .collect();
             let mut save = |uid: u32, raw: &[u8]| -> Result<()> {
                 if let Some((row, _)) = rows.iter().find(|(row, _)| row.uid == uid) {
                     store.save_body(row.id, raw, &message::index_text(raw))?;
@@ -198,22 +193,24 @@ pub async fn prefetch_bodies(conn: &mut Conn, store: &Store, folder: &str, messa
                 }
                 Ok(())
             };
-            for (uid, raw) in bodies {
-                save(uid, &raw)?;
+            for (uid, raw) in &bodies {
+                save(*uid, raw)?;
             }
             // One letter the server cannot give may refuse the whole FETCH: the rest are asked
             // for one by one.
             if refusal.take().is_some() {
-                for uid in std::mem::take(&mut missing) {
+                for uid in uids {
+                    if bodies.iter().any(|(got, _)| *got == uid) {
+                        continue;
+                    }
                     match imap::fetch_raw_selected(c, uid).await {
                         Ok(raw) => save(uid, &raw)?,
-                        Err(Error::NotFound) => missing.push(uid),
-                        Err(e) if imap::refused(&e) => refusal = Some(e),
+                        Err(Error::NotFound) => {}
+                        Err(e) if imap::refused(&e) && !imap::refused_for_now(&e) => refusal = Some(e),
                         Err(e) => return Err(e),
                     }
                 }
             }
-            imap::verify_missing_uids(c, &missing).await?;
             if let (0, Some(e)) = (saved, refusal) {
                 return Err(e);
             }

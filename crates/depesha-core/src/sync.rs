@@ -523,22 +523,9 @@ async fn cache_headers(
 }
 
 /// A refusal that may be about one letter of those asked for, as against a server that says
-/// "not now" to everything. The code decides, not the words: "over the size limit" is about
-/// the letter.
+/// "not now" to everything.
 fn is_letters_fault(e: &Error) -> bool {
-    const NOT_NOW: &[&str] = &[
-        "[UNAVAILABLE]",
-        "[INUSE]",
-        "[OVERQUOTA]",
-        "[TRYAGAIN]",
-        "[LIMIT]",
-        "[THROTTLED]",
-    ];
-    let Error::Imap(async_imap::error::Error::No(m) | async_imap::error::Error::Bad(m)) = e else {
-        return false;
-    };
-    let answer = m.to_ascii_uppercase();
-    !NOT_NOW.iter().any(|code| answer.contains(code))
+    imap::refused(e) && !imap::refused_for_now(e)
 }
 
 enum Asked {

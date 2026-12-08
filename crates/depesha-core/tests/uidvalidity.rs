@@ -175,12 +175,12 @@ async fn a_body_already_cached_can_be_opened_after_the_server_recreates_the_fold
 }
 
 #[tokio::test]
-async fn offline_prefetch_retries_a_live_message_omitted_from_a_successful_fetch() {
+async fn offline_prefetch_leaves_out_a_live_message_omitted_from_a_successful_fetch() {
     let mut fixture = Fixture::with_omitted_body(Some(OLD), OLD, true).await;
     let id = fixture.id.unwrap();
     let messages = [(id, UID)];
     let first = mail::prefetch_bodies(&mut fixture.conn, &fixture.store, FOLDER, &messages).await;
-    assert!(matches!(first, Err(Error::Protocol(_))), "{first:?}");
+    assert!(matches!(first, Ok(0)), "{first:?}");
     assert!(fixture.store.body(id).unwrap().is_none());
     assert_eq!(
         mail::prefetch_bodies(&mut fixture.conn, &fixture.store, FOLDER, &messages)

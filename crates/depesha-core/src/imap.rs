@@ -1890,6 +1890,24 @@ pub fn refused(e: &Error) -> bool {
     )
 }
 
+/// A refusal that says "not now". The code decides, not the words: "over the size limit" is
+/// about the letter.
+pub fn refused_for_now(e: &Error) -> bool {
+    const NOT_NOW: &[&str] = &[
+        "[UNAVAILABLE]",
+        "[INUSE]",
+        "[OVERQUOTA]",
+        "[TRYAGAIN]",
+        "[LIMIT]",
+        "[THROTTLED]",
+    ];
+    let Error::Imap(async_imap::error::Error::No(m) | async_imap::error::Error::Bad(m)) = e else {
+        return false;
+    };
+    let answer = m.to_ascii_uppercase();
+    NOT_NOW.iter().any(|code| answer.contains(code))
+}
+
 /// The refusal a command ended with, for a caller that goes on without it; any other failure
 /// stays an error.
 fn refusal_of(result: Result<()>) -> Result<Option<Error>> {

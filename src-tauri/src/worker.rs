@@ -14,7 +14,7 @@ use std::time::{Duration, Instant, SystemTime};
 use depesha_core::account::Account;
 use depesha_core::domain::{FlagChange, FolderRole};
 use depesha_core::idle_pace::{Dropped, IdlePace};
-use depesha_core::imap::IdleOutcome;
+use depesha_core::imap::{self, IdleOutcome};
 use depesha_core::mail::{self, Conn};
 use depesha_core::open_timing::OpenTiming;
 use depesha_core::port::Move;
@@ -2278,6 +2278,15 @@ async fn read_snippets(state: &AppState, conn: &mut Conn, account_id: &str) -> R
     Ok(Output::Count(read))
 }
 
+/// Whether the letters of a batch that did not come are left out until a restart: one the server
+/// cannot give would lead every batch.
+fn given_up(got: &Result<usize>, asked: usize) -> bool {
+    match got {
+        Ok(n) => *n < asked,
+        Err(e) => imap::refused(e) && !imap::refused_for_now(e),
+    }
+}
+
 /// One batch of the offline download. `Count` is what the next batch may still
 /// find: 0 when everything is downloaded, paused or switched off.
 async fn prefetch(state: &AppState, conn: &mut Conn, account_id: &str, failed: &mut HashSet<i64>) -> Result<Output> {
@@ -2319,18 +2328,13 @@ async fn prefetch(state: &AppState, conn: &mut Conn, account_id: &str, failed: &
     for (folder, messages) in &by_folder {
         // Dropping a stalled fetch leaves its IDs excluded from later batches.
         failed.extend(messages.iter().map(|(id, _)| *id));
-        match mail::prefetch_bodies(conn, store, folder, messages).await {
-            // A letter that did not come stays excluded, or it would lead every batch.
-            Ok(n) if n < messages.len() => saved += n,
-            // So do letters refused one and all: a full batch of them would end every round here.
-            Err(e) if depesha_core::imap::refused(&e) => return Err(e),
-            got => {
-                for (id, _) in messages {
-                    failed.remove(id);
-                }
-                saved += got?;
+        let got = mail::prefetch_bodies(conn, store, folder, messages).await;
+        if !given_up(&got, messages.len()) {
+            for (id, _) in messages {
+                failed.remove(id);
             }
         }
+        saved += got?;
     }
     if !batch.has_more {
         state.task_done(&key);
@@ -2906,6 +2910,18 @@ mod tests {
                 _ => assert!(matches!(item, Next::Step)),
             }
         }
+    }
+
+    #[test]
+    fn the_offline_download_gives_up_on_letters_the_server_cannot_give() {
+        assert!(given_up(&Ok(2), 3));
+        assert!(given_up(&Err(no("code: None, info: Some(\"cannot read it\")")), 3));
+        assert!(!given_up(&Ok(3), 3));
+        for words in ["[UNAVAILABLE] later", "[INUSE] busy", "[THROTTLED] slow down"] {
+            let e = no(&format!("code: None, info: Some(\"{words}\")"));
+            assert!(!given_up(&Err(e), 3), "{words}");
+        }
+        assert!(!given_up(&Err(Error::Closed), 3));
     }
 
     #[test]
