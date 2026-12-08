@@ -474,9 +474,10 @@ async fn cache_headers(
         Err(e) if is_letters_fault(&e) => e,
         Err(e) if e.is_unreadable_answer() => {
             insert_headers(store, account_id, folder, headers)?;
-            match left[..] {
-                [uid] => store.miss_letter(account_id, folder, uid, now())?,
-                _ => store.suspect_letters(account_id, folder, &left)?,
+            // Letters come in order: the answer broke at the first that did not, most likely.
+            if let [broke_at, rest @ ..] = &left[..] {
+                store.miss_letter(account_id, folder, *broke_at, now())?;
+                store.suspect_letters(account_id, folder, rest)?;
             }
             missed.note(&left, &e);
             return Err(e);

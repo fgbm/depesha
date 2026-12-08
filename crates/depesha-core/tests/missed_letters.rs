@@ -434,14 +434,13 @@ async fn an_answer_the_parser_refuses_is_traced_to_its_letter() {
     assert_eq!(fx.cached(), [1, 2], "what came before it is kept");
     assert_eq!(fx.missed(), [3, 4, 5, 6]);
 
+    // The letter the answer broke at is asked for after its neighbours.
     let (report, broken) = fx.pass().await;
-    assert_eq!((report.unwrap().added, broken), (2, true));
-    assert_eq!(fx.last_uid(), 6);
-
-    let (report, _) = fx.pass().await;
-    assert_eq!(report.unwrap().added, 3);
+    assert_eq!((report.unwrap().added, broken), (5, true));
+    assert_eq!(fx.header_fetches(), ["4", "5", "6", "3"]);
     assert_eq!(fx.cached(), [1, 2, 4, 5, 6]);
     assert_eq!(fx.missed(), [3]);
+    assert_eq!(fx.last_uid(), 6);
 
     fx.with(|m| m.add());
     let (report, _) = fx.pass().await;

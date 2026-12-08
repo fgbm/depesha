@@ -18,7 +18,7 @@ use depesha_core::imap::IdleOutcome;
 use depesha_core::mail::{self, Conn};
 use depesha_core::open_timing::OpenTiming;
 use depesha_core::port::Move;
-use depesha_core::store::{ListQuery, Store};
+use depesha_core::store::{ListQuery, MessageRow, Store};
 use depesha_core::sync::SyncOptions;
 use depesha_core::{Error, Result};
 use serde_json::json;
@@ -2398,24 +2398,21 @@ pub(crate) async fn sync_one(
 ) -> Result<usize> {
     let id = account.id.as_str();
     let (_, before) = state.store.folder_state(id, folder)?;
+    let missed = state.store.missed_letters(id, folder)?;
     let report = mail::sync_folder(conn, &state.store, id, folder, SyncOptions::default()).await?;
     state.tray.checked();
     if report.changed() {
         emit_folder_change(state, id, folder);
     }
     if notify && report.added > 0 && folder.eq_ignore_ascii_case("INBOX") && before > 0 {
-        let fresh: Vec<_> = state
-            .store
-            .list(&ListQuery {
-                account_id: Some(id.to_owned()),
-                folder: Some(folder.to_owned()),
-                unread_only: true,
-                limit: 20,
-                ..Default::default()
-            })?
-            .into_iter()
-            .filter(|m| m.uid > before)
-            .collect();
+        let fresh = fresh_letters(
+            &state.store,
+            id,
+            folder,
+            before,
+            &missed,
+            chrono::Utc::now().timestamp(),
+        )?;
         // Extensions with mail rules see new mail before the notification.
         state.emit(
             "mail-arrived",
@@ -2426,6 +2423,31 @@ pub(crate) async fn sync_one(
     Ok(report.added)
 }
 
+/// How old a letter that came late may be to be told of as new.
+const LATE_LETTER_SECS: i64 = 24 * 60 * 60;
+
+/// The newest unread letters a pass has brought: those above `before`, the last UID of the pass
+/// before it, and those of `missed`, which did not come then. A missed letter may be old mail
+/// that was being loaded, so only a recent one is news.
+fn fresh_letters(
+    store: &Store,
+    account_id: &str,
+    folder: &str,
+    before: u32,
+    missed: &[u32],
+    now: i64,
+) -> Result<Vec<MessageRow>> {
+    let mut fresh = store.list(&ListQuery {
+        account_id: Some(account_id.to_owned()),
+        folder: Some(folder.to_owned()),
+        unread_only: true,
+        limit: 20,
+        ..Default::default()
+    })?;
+    fresh.retain(|m| m.uid > before || (missed.contains(&m.uid) && m.date > now - LATE_LETTER_SECS));
+    Ok(fresh)
+}
+
 fn emit_folder_change(state: &AppState, account_id: &str, folder: &str) {
     state.emit("mail-changed", json!({ "account_id": account_id, "folder": folder }));
     // A letter in Sent can resolve a follow-up and change a plugin's counter.
@@ -2434,7 +2456,7 @@ fn emit_folder_change(state: &AppState, account_id: &str, folder: &str) {
 
 /// New letters from people (and, with «notify about all», newsletters) are told; letters
 /// of all mailboxes arriving together make one notification.
-fn notify_new_mail(state: &AppState, fresh: &[depesha_core::store::MessageRow]) {
+fn notify_new_mail(state: &AppState, fresh: &[MessageRow]) {
     let letters = fresh.iter().map(crate::desktop_notify::Letter::new).collect();
     state.notifier.arrived(&state.app, letters);
 }
@@ -2884,6 +2906,48 @@ mod tests {
                 _ => assert!(matches!(item, Next::Step)),
             }
         }
+    }
+
+    #[test]
+    fn a_letter_that_came_late_is_new_mail() {
+        const DAY: i64 = 24 * 60 * 60;
+        let now = 100 * DAY;
+        let store = Store::open_in_memory().unwrap();
+        let inbox = Folder {
+            name: "INBOX".into(),
+            display_name: "INBOX".into(),
+            delimiter: None,
+            role: Some(FolderRole::Inbox),
+            selectable: true,
+            hidden: false,
+        };
+        store.replace_folders("a", &[inbox]).unwrap();
+        let cache = |uid: u32, date: i64, seen: bool| {
+            let summary = Summary {
+                date: Some(date),
+                ..Default::default()
+            };
+            let letter = NewMessage {
+                uid,
+                summary: &summary,
+                fallback_date: 0,
+                size: 1,
+                flags: Flags {
+                    seen,
+                    ..Default::default()
+                },
+                keywords: Vec::new(),
+            };
+            store.insert_message("a", "INBOX", &letter).unwrap();
+        };
+        cache(3, now - DAY / 2, false);
+        cache(4, now - DAY / 2, true);
+        cache(5, now - 2 * DAY, false);
+        cache(6, now - DAY / 2, false);
+        cache(11, now - 9 * DAY, false);
+        // 7 has still not come, 6 was there before the pass.
+        let fresh = fresh_letters(&store, "a", "INBOX", 10, &[3, 4, 5, 7], now).unwrap();
+        assert_eq!(fresh.iter().map(|m| m.uid).collect::<Vec<_>>(), [3, 11]);
     }
 
     fn load(id: i64) -> (Work, Reply) {
