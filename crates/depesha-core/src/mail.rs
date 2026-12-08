@@ -335,7 +335,7 @@ pub async fn set_labels(
                 .and_then(|p| p.label_check)
                 .is_some_and(crate::acl::LabelCheck::saves);
             // And one it refused to take off would come back.
-            let held = removed.is_some() && held_by_server(store, account_id, folder, uids, &remove_kw)?;
+            let held = removed.is_some() && held_by_server(c, uids, &remove_kw).await?;
             for (refusal, failed) in [(added, keeps), (removed, keeps || held)] {
                 match refusal {
                     Some(e) if failed => return Err(e),
@@ -370,20 +370,15 @@ pub async fn set_labels(
     Ok(())
 }
 
-/// Whether some letter of `uids` has a label of `keywords` that was not put on it here.
-fn held_by_server(store: &Store, account_id: &str, folder: &str, uids: &[u32], keywords: &[String]) -> Result<bool> {
-    let local: HashSet<(u32, String)> = store.local_labels(account_id, folder)?.into_iter().collect();
-    for &uid in uids {
-        let row = store.find_by_uid(account_id, folder, uid)?;
-        let labels = row.map(|r| r.keywords).unwrap_or_default();
-        if labels
-            .into_iter()
-            .any(|k| keywords.contains(&k) && !local.contains(&(uid, k)))
-        {
-            return Ok(true);
-        }
-    }
-    Ok(false)
+/// Whether the selected folder has a label of `keywords` on some letter of `uids`.
+async fn held_by_server(conn: &mut imap::Conn, uids: &[u32], keywords: &[String]) -> Result<bool> {
+    let answer = imap::fetch_flags(conn, &imap::uid_set(uids)).await?;
+    Ok(answer
+        .keywords
+        .iter()
+        .filter(|(uid, _)| uids.contains(uid))
+        .flat_map(|(_, held)| held)
+        .any(|held| keywords.iter().any(|k| k.eq_ignore_ascii_case(held))))
 }
 
 /// Takes a label's keyword off the messages of one folder (#42, frame 4Б): IMAP searches

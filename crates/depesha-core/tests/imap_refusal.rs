@@ -693,34 +693,62 @@ async fn a_label_the_server_refuses_is_kept_here() {
 /// The label would come back with the next sync.
 #[tokio::test]
 async fn a_refused_removal_of_a_label_the_server_holds_is_an_error() {
-    let refusing = |sign: char| {
-        keywordless(move |command| match command.contains(&format!("{sign}FLAGS")) {
-            true => no(),
-            false => ok(),
-        })
-    };
-    let keywords = |store: &Store, id: i64| store.get(id).unwrap().unwrap().keywords;
-    let held = |store: &Store| {
-        let keyword = vec![KEYWORD.to_owned()];
-        store.update_keywords(ACCOUNT, INBOX, &[(1, keyword)]).unwrap();
-    };
+    for put_here in [true, false] {
+        // The server may spell a keyword in its own case.
+        let mut conn = mail::Conn::Imap(
+            Server::start("", |command| match command {
+                _ if command.contains(" -FLAGS") => no(),
+                _ if command.starts_with("UID FETCH 1 ") => {
+                    Reply::Ok("* 1 FETCH (UID 1 FLAGS (\\Seen invoices))\r\n".into())
+                }
+                _ => ok(),
+            })
+            .await
+            .conn,
+        );
+        let (store, rows) = cache(&[1]);
+        if put_here {
+            label(&mut conn, &store, true).await.unwrap();
+        } else {
+            let keyword = vec![KEYWORD.to_owned()];
+            store.update_keywords(ACCOUNT, INBOX, &[(1, keyword)]).unwrap();
+        }
+        let result = label(&mut conn, &store, false).await;
+        assert!(result.as_ref().is_err_and(is_refusal), "{put_here}: {result:?}");
+        assert_eq!(store.get(rows[0].0).unwrap().unwrap().keywords, [KEYWORD], "{put_here}");
+    }
+}
 
-    let mut conn = mail::Conn::Imap(refusing('-').await.conn);
+#[tokio::test]
+async fn a_refused_removal_of_a_label_the_server_does_not_hold_is_done_here() {
+    let server = Server::start("", |command| match command {
+        _ if command.contains(" -FLAGS") => no(),
+        // The label of a letter not asked about comes unasked.
+        _ if command.starts_with("UID FETCH 1 ") => {
+            Reply::Ok("* 1 FETCH (UID 1 FLAGS (Other))\r\n* 2 FETCH (UID 2 FLAGS (Invoices))\r\n".into())
+        }
+        _ => ok(),
+    })
+    .await;
+    let mut conn = mail::Conn::Imap(server.conn);
     let (store, rows) = cache(&[1]);
-    held(&store);
-    let result = label(&mut conn, &store, false).await;
-    assert!(result.as_ref().is_err_and(is_refusal), "{result:?}");
-    assert_eq!(keywords(&store, rows[0].0), [KEYWORD]);
-
-    // A letter without the label has nothing to come back.
-    let (store, rows) = cache(&[1]);
+    let keyword = vec![KEYWORD.to_owned()];
+    store.update_keywords(ACCOUNT, INBOX, &[(1, keyword)]).unwrap();
     label(&mut conn, &store, false).await.unwrap();
-    assert_eq!(keywords(&store, rows[0].0), [""; 0]);
+    assert_eq!(store.get(rows[0].0).unwrap().unwrap().keywords, [""; 0]);
+}
 
-    // The addition refused in the same change is no reason to fail the removal.
-    let mut conn = mail::Conn::Imap(refusing('+').await.conn);
+#[tokio::test]
+async fn a_refused_label_does_not_fail_the_removal_of_another() {
+    let server = keywordless(|command| match command.contains(" +FLAGS") {
+        true => no(),
+        false => ok(),
+    })
+    .await;
+    let mut conn = mail::Conn::Imap(server.conn);
     let (store, rows) = cache(&[1]);
-    held(&store);
+    let keyword = vec![KEYWORD.to_owned()];
+    store.update_keywords(ACCOUNT, INBOX, &[(1, keyword)]).unwrap();
     let named = |keyword: &str| Label {
         name: keyword.into(),
         keyword: keyword.into(),
@@ -734,7 +762,7 @@ async fn a_refused_removal_of_a_label_the_server_holds_is_an_error() {
     mail::set_labels(&mut conn, &store, ACCOUNT, INBOX, VALIDITY, &[1], change)
         .await
         .unwrap();
-    assert_eq!(keywords(&store, rows[0].0), ["Urgent"]);
+    assert_eq!(store.get(rows[0].0).unwrap().unwrap().keywords, ["Urgent"]);
 }
 
 /// The next sync believes such a folder and would take the label off without a word.
