@@ -72,6 +72,9 @@ export async function run() {
     await d.click(await d.until("the plugin's entry", () => d.find(".prefs .tab[data-page='plugin:mcp']")));
     await d.until("the plugin's page", async () => (await d.findAll(page)).length === 1);
   };
+  // Within the plugin's page: the letter open behind the settings has buttons of the same names.
+  const pressOnPage = async (text) =>
+    d.click(await d.until(`button «${text}»`, () => d.xpath(`//section[@data-plugin='mcp']//button[normalize-space(.)=${JSON.stringify(text)}]`)));
   const find = async () => JSON.parse(await tool(token, "search_letters", { query: `subject:"${subj}"` })).letters;
 
   await step("10.10", "«ИИ-агенты» выключены по умолчанию: порт закрыт, раздела нет", async () => {
@@ -88,14 +91,14 @@ export async function run() {
     await d.click(await d.find(sw));
     await openPage();
     await d.until("server runs", async () => (await textOf(page)).includes("Работает"));
-    await d.button("Подключить агента");
+    await pressOnPage("Подключить агента");
     await d.click(await d.until("form", () => d.find(`${page} input[name='mcp-level'][value='write']`)));
     await d.click(await d.find(`${page} input[type=checkbox]`));
     await screenshot("mcp-connect");
     await d.click(await d.find(`${page} button[type=submit]`));
     token = await d.until("token", () => d.exec("return document.querySelector(\".prefs input[aria-label='Токен']\")?.value ?? ''"));
     await screenshot("mcp-token");
-    await d.button("Готово");
+    await pressOnPage("Готово");
     await d.until("agent listed", async () => (await textOf(`${page} .ag`)).includes("Claude Code"));
     if ((await d.exec("return document.documentElement.outerHTML")).includes(token)) throw new Error("токен остался на странице");
     await closeSettings();
@@ -164,7 +167,7 @@ export async function run() {
 
   await step("10.10.6", "отозванный агент получает отказ, выключенный плагин закрывает порт", async () => {
     await openPage();
-    await d.button("Отозвать");
+    await pressOnPage("Отозвать");
     await d.until("no agents", async () => (await textOf(page)).includes("Агентов пока нет."));
     const refused = await post(token, "list_mailboxes", {});
     if (refused.status !== 401) throw new Error(`отозванный токен: HTTP ${refused.status}`);
