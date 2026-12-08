@@ -1,0 +1,114 @@
+// @vitest-environment jsdom
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { flushSync, mount, tick, unmount } from "svelte";
+import type { PluginContext } from "@depesha/plugin-api";
+import McpSettings from "./McpSettings.svelte";
+import { mcp, type McpView } from "./state.svelte";
+import { say } from "./fixtures";
+
+const ACCOUNTS = [
+  { id: "a", email: "ivan@example.com", display_name: "Работа" },
+  { id: "b", email: "home@example.org", display_name: "Личная" },
+];
+const CLIENT = { id: "c1", name: "Claude Code", level: "write" as const, accounts: ["a", "b"], created_at: 1, seen_at: null };
+const base: McpView = { status: "running", error: null, port: 25143, url: "http://127.0.0.1:25143/mcp", clients: [CLIENT], journal: [] };
+
+let view: ReturnType<typeof mount> | null = null;
+let current: McpView = base;
+const backend = vi.fn(async (command: string, _args?: unknown): Promise<unknown> => {
+  if (command === "mcp_state") return current;
+  if (command === "mcp_connect") return { id: "c2", token: "dpsh_secret" };
+  return undefined;
+});
+const toast = vi.fn();
+
+function open(state: McpView) {
+  current = state;
+  mcp.view = state;
+  const ctx = { ...say, lang: () => "ru", backend, toast, fail: vi.fn(), onBackend: () => {}, mail: { accounts: () => ACCOUNTS } } as unknown as PluginContext;
+  view = mount(McpSettings, { target: document.body, props: { ctx } });
+  flushSync();
+}
+
+const settle = async () => {
+  for (let i = 0; i < 4; i++) await tick();
+};
+const button = (text: string) => [...document.querySelectorAll("button")].find((b) => b.textContent?.trim() === text) as HTMLButtonElement;
+const type = (el: HTMLInputElement, value: string) => {
+  el.value = value;
+  el.dispatchEvent(new Event("input", { bubbles: true }));
+  flushSync();
+};
+
+beforeEach(() => backend.mockClear());
+afterEach(() => {
+  if (view) unmount(view);
+  view = null;
+  mcp.view = null;
+  document.body.innerHTML = "";
+});
+
+describe("the page of the agents", () => {
+  it("lists the connections with rights and mailboxes", async () => {
+    open(base);
+    expect(document.querySelector(".ag")?.textContent).toContain("Claude Code");
+    expect(document.querySelector(".ag small")?.textContent).toBe("Чтение, порядок и черновики · Работа, Личная");
+    expect(document.body.textContent).toContain("с запуска не обращался");
+    expect(document.body.textContent).toContain("Журнал · записей нет");
+    await settle();
+  });
+
+  it("shows the empty state with a main button", async () => {
+    open({ ...base, clients: [] });
+    expect(document.body.textContent).toContain("Агентов пока нет.");
+    expect(button("Подключить агента").classList.contains("primary")).toBe(true);
+    await settle();
+  });
+
+  it("asks for another port when this one is busy", async () => {
+    open({ ...base, status: "busy" });
+    expect(document.body.textContent).toContain("Порт 25143 занят другой программой");
+    const input = document.querySelector<HTMLInputElement>("#mcp-port")!;
+    expect(input.value).toBe("25144");
+    type(input, "80");
+    expect(button("Применить").disabled).toBe(true);
+    type(input, "25200");
+    button("Применить").click();
+    await settle();
+    expect(backend).toHaveBeenCalledWith("mcp_port", { port: 25200 });
+    expect(toast).toHaveBeenCalledWith("Порт изменён. Поправьте адрес у подключённых агентов.");
+  });
+
+  it("revokes at once and says so", async () => {
+    open(base);
+    button("Отозвать").click();
+    await settle();
+    expect(backend).toHaveBeenCalledWith("mcp_revoke", { id: "c1" });
+    expect(toast).toHaveBeenCalledWith("Доступ «Claude Code» отозван");
+  });
+});
+
+describe("connecting an agent", () => {
+  it("is not possible without a mailbox, and then shows the token once", async () => {
+    open({ ...base, clients: [] });
+    button("Подключить агента").click();
+    flushSync();
+    const submit = button("Подключить");
+    expect(submit.disabled).toBe(true);
+    expect(document.body.textContent).toContain("Выберите хотя бы один ящик");
+    expect((document.querySelector("#mcp-name") as HTMLInputElement).value).toBe("Claude Code");
+    const box = document.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
+    box.click();
+    flushSync();
+    expect(submit.disabled).toBe(false);
+    submit.click();
+    await settle();
+    expect(backend).toHaveBeenCalledWith("mcp_connect", { name: "Claude Code", level: "read", accounts: ["a"] });
+    expect(document.querySelector<HTMLInputElement>('input[aria-label="Токен"]')?.value).toBe("dpsh_secret");
+    expect(document.body.textContent).toContain("Агент «Claude Code» подключён");
+    expect(document.querySelectorAll('[role="tab"]')).toHaveLength(5);
+    button("Готово").click();
+    await settle();
+    expect(document.body.textContent).not.toContain("dpsh_secret");
+  });
+});

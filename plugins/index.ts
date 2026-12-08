@@ -4,6 +4,7 @@ import type { Plugin } from "@depesha/plugin-api";
 import accountColor from "./account-color";
 import commandPalette from "./command-palette";
 import followups from "./followups";
+import mcp from "./mcp";
 import newsletters from "./newsletters";
 import preflight from "./preflight";
 import sendLater from "./send-later";
@@ -11,4 +12,4 @@ import snooze from "./snooze";
 import templates from "./templates";
 import typography from "./typography";
 
-export const BUILTIN: Plugin[] = [commandPalette, accountColor, snooze, followups, newsletters, sendLater, templates, typography, preflight];
+export const BUILTIN: Plugin[] = [commandPalette, accountColor, snooze, followups, newsletters, sendLater, templates, typography, preflight, mcp];

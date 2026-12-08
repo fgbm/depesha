@@ -1,0 +1,288 @@
+<script lang="ts">
+  import { onMount, tick } from "svelte";
+  import type { PluginContext } from "@depesha/plugin-api";
+  import ConnectForm from "./ConnectForm.svelte";
+  import CopyButton from "./CopyButton.svelte";
+  import { ago, mailboxName, result, what } from "./journal";
+  import { mcp, refresh, type Client } from "./state.svelte";
+  import { S } from "./strings";
+
+  let { ctx }: { ctx: PluginContext } = $props();
+
+  let adding = $state(false);
+  let typed = $state<string | null>(null);
+  let list: HTMLElement | undefined = $state();
+  let connect: HTMLButtonElement | undefined = $state();
+
+  const view = $derived(mcp.view);
+  const port = $derived(typed ?? String((view?.port ?? 25142) + 1));
+  const portOk = $derived(/^\d+$/.test(port) && Number(port) >= 1024 && Number(port) <= 65535);
+  const time = $derived(new Intl.DateTimeFormat(ctx.lang(), { hour: "2-digit", minute: "2-digit" }));
+
+  onMount(() => {
+    refresh(ctx).catch((e) => ctx.fail(e));
+  });
+
+  function boxes(c: Client): string {
+    const known = ctx.mail.accounts();
+    const names = c.accounts.map((id) => known.find((a) => a.id === id)).filter((a) => a !== undefined).map(mailboxName);
+    return [ctx.t(c.level === "read" ? S.readOnly : S.readWrite), names.join(", ")].filter(Boolean).join(" · ");
+  }
+
+  const seen = (c: Client) => (c.seen_at === null ? ctx.t(S.neverSeen) : ctx.t(S.seen, { ago: ago(c.seen_at, Date.now() / 1000, ctx) }));
+  const boxOf = (id: string | null) => {
+    const a = id === null ? undefined : ctx.mail.accounts().find((x) => x.id === id);
+    return a ? mailboxName(a) : ctx.t(S.noMailbox);
+  };
+
+  async function apply() {
+    if (!portOk) return;
+    try {
+      await ctx.backend("mcp_port", { port: Number(port) });
+      typed = null;
+      if (view && view.clients.length > 0) ctx.toast(ctx.t(S.portChanged));
+      await refresh(ctx);
+    } catch (e) {
+      ctx.fail(e);
+    }
+  }
+
+  async function revoke(c: Client, at: number) {
+    try {
+      await ctx.backend("mcp_revoke", { id: c.id });
+      ctx.toast(ctx.t(S.revoked, { name: c.name }));
+      await refresh(ctx);
+    } catch (e) {
+      ctx.fail(e);
+      return;
+    }
+    await tick();
+    const left = list?.querySelectorAll<HTMLButtonElement>("[data-revoke]") ?? [];
+    (left.length ? left[Math.min(at, left.length - 1)] : connect)?.focus();
+  }
+
+  async function closeForm() {
+    adding = false;
+    await tick();
+    connect?.focus();
+  }
+</script>
+
+{#if view}
+  {#if view.status === "busy" || view.status === "failed"}
+    <div class="srv bad" role="alert">
+      <span class="grow">
+        <i class="dot"></i>
+        {#if view.status === "busy"}
+          <b>{ctx.t(S.busy, { port: view.port })}</b><br />
+          <span class="muted small">{ctx.t(S.busyHint)}</span>
+        {:else}
+          <b>{ctx.t(S.failed, { error: view.error ?? "" })}</b>
+        {/if}
+      </span>
+      {#if view.status === "busy"}
+        <label class="muted" for="mcp-port">{ctx.t(S.port)}</label>
+        <input
+          id="mcp-port"
+          class="input port"
+          inputmode="numeric"
+          value={port}
+          oninput={(e) => (typed = e.currentTarget.value)}
+          onkeydown={(e) => e.key === "Enter" && (e.preventDefault(), apply())}
+        />
+        <button class="btn primary" type="button" disabled={!portOk} onclick={apply}>{ctx.t(S.apply)}</button>
+      {/if}
+    </div>
+  {:else}
+    <div class="srv">
+      <span class="grow">
+        <i class="dot" class:idle={view.status === "off"}></i>
+        {#if view.status === "running"}{ctx.t(S.running)} · <code>{view.url}</code>{:else}{ctx.t(S.starting)}{/if}
+      </span>
+      {#if view.status === "running"}<CopyButton {ctx} text={view.url} what={S.copyAddress} />{/if}
+    </div>
+  {/if}
+
+  {#if view.clients.length === 0}
+    <div class="empty"><b>{ctx.t(S.emptyTitle)}</b><br />{ctx.t(S.emptyText)}</div>
+  {:else}
+    <div class="list" bind:this={list}>
+      {#each view.clients as c, i (c.id)}
+        <div class="ag">
+          <div class="t"><b>{c.name}</b><small>{boxes(c)}</small></div>
+          <span class="muted small">{seen(c)}</span>
+          <button class="btn ghost" type="button" data-revoke onclick={() => revoke(c, i)}>{ctx.t(S.revoke)}</button>
+        </div>
+      {/each}
+    </div>
+  {/if}
+
+  {#if adding}
+    <ConnectForm {ctx} url={view.url} onclose={closeForm} />
+  {:else}
+    <div class="acts" class:center={view.clients.length === 0}>
+      <button class="btn" class:primary={view.clients.length === 0} type="button" bind:this={connect} onclick={() => (adding = true)}>
+        {ctx.t(S.connect)}
+      </button>
+    </div>
+  {/if}
+
+  {#if view.journal.length === 0}
+    <div class="jr empty-journal">{ctx.t(S.journal)} <span class="muted">· {ctx.t(S.journalEmpty)}</span></div>
+  {:else}
+    <details class="jr">
+      <summary>{ctx.t(S.journal)} <small class="muted">· {ctx.t(S.journalNote, { count: ctx.plural(view.journal.length, S.entries) })}</small></summary>
+      <table>
+        <thead>
+          <tr>
+            <th scope="col">{ctx.t(S.colTime)}</th><th scope="col">{ctx.t(S.colAgent)}</th><th scope="col">{ctx.t(S.colDid)}</th>
+            <th scope="col">{ctx.t(S.colMailbox)}</th><th scope="col">{ctx.t(S.colResult)}</th>
+          </tr>
+        </thead>
+        <tbody>
+          {#each view.journal as e, i (i)}
+            <tr>
+              <td>{time.format(new Date(e.at * 1000))}</td><td>{e.client}</td><td>{what(e, ctx)}</td><td>{boxOf(e.mailbox)}</td><td>{result(e.outcome, ctx)}</td>
+            </tr>
+          {/each}
+        </tbody>
+      </table>
+    </details>
+  {/if}
+{:else}
+  <p class="muted">{ctx.t(S.starting)}</p>
+{/if}
+
+<style>
+  .small {
+    font-size: 12px;
+  }
+
+  .grow {
+    flex: 1;
+    min-width: 150px;
+  }
+
+  .srv {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+    padding: 8px 12px;
+    margin: 8px 0;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+  }
+
+  .srv.bad {
+    background: color-mix(in srgb, var(--bad) 8%, var(--paper));
+    border-color: color-mix(in srgb, var(--bad) 35%, var(--paper));
+  }
+
+  .dot {
+    display: inline-block;
+    width: 9px;
+    height: 9px;
+    margin-right: 6px;
+    border-radius: 50%;
+    background: var(--ok);
+  }
+
+  .dot.idle {
+    background: var(--muted);
+  }
+
+  .bad .dot {
+    background: var(--bad);
+  }
+
+  .port {
+    width: 84px;
+  }
+
+  .list {
+    border-top: 1px solid var(--line);
+    margin-top: 6px;
+  }
+
+  .ag {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 8px 2px;
+    border-bottom: 1px solid var(--line);
+  }
+
+  .t {
+    flex: 1;
+    min-width: 0;
+    line-height: 1.35;
+  }
+
+  .t small {
+    display: block;
+    color: var(--muted);
+    font-size: 12px;
+  }
+
+  .ag > .muted {
+    white-space: nowrap;
+  }
+
+  .empty {
+    text-align: center;
+    color: var(--muted);
+    padding: 22px 10px;
+    margin: 10px 0;
+    border: 1px dashed var(--line);
+    border-radius: 8px;
+    line-height: 1.5;
+  }
+
+  .empty b {
+    color: var(--ink);
+  }
+
+  .acts {
+    display: flex;
+    margin-top: 12px;
+  }
+
+  .acts.center {
+    justify-content: center;
+  }
+
+  .jr {
+    margin-top: 12px;
+    border-top: 1px solid var(--line);
+  }
+
+  summary {
+    padding: 8px 2px;
+    cursor: pointer;
+  }
+
+  .empty-journal {
+    padding: 8px 2px;
+  }
+
+  table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 12.5px;
+  }
+
+  th,
+  td {
+    text-align: left;
+    padding: 5px 6px;
+    border-bottom: 1px solid var(--line);
+    vertical-align: top;
+  }
+
+  th {
+    color: var(--muted);
+    font-weight: 400;
+    font-size: 12px;
+  }
+</style>

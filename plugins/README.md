@@ -42,7 +42,7 @@ Rules:
 - **Carry your own strings** as `{ en, ru }` objects and translate them with `ctx.t` and `ctx.plural`. The core's dictionaries are not part of the contract.
 - **Everything goes through `ctx`.** What a plugin registers with `ctx.ui.*`, the backend events it subscribes to with `ctx.onBackend`, and the function `activate` returns are undone when the plugin is switched off. After that, `ctx.ui.*` and `ctx.onBackend` do nothing. Timers it starts itself and its settings stay (see the [known gaps](CONTRACT.md#known-gaps)).
 - **Settings are per plugin**: `ctx.settings.get(key, fallback)` and `ctx.settings.set(key, value)` keep a JSON object under the plugin's id in the app settings.
-- **Backend services stay in the core.** A plugin calls them with `ctx.backend(command, args)` (the Tauri commands in `src-tauri/src/commands.rs`). Switching a plugin off hides its interface but does not stop the backend: snoozed mail still comes back when the snooze plugin is off.
+- **Backend services stay in the core.** A plugin calls them with `ctx.backend(command, args)` (the Tauri commands in `src-tauri/src/commands.rs`). Switching a plugin off hides its interface but does not stop the backend: snoozed mail still comes back when the snooze plugin is off. The exception is `mcp`: switching it off closes the port of the agent server.
 
 Plugin points (`ctx.ui`), all in [`src/plugin-api/index.ts`](../src/plugin-api/index.ts):
 
