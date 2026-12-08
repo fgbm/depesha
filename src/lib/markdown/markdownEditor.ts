@@ -4,13 +4,14 @@
 
 import { Compartment, EditorSelection, EditorState, Prec, StateEffect, StateField, type Extension } from "@codemirror/state";
 import { Decoration, EditorView, WidgetType, keymap, placeholder, type DecorationSet } from "@codemirror/view";
-import { defaultKeymap, history, historyKeymap } from "@codemirror/commands";
+import { defaultKeymap, history, historyKeymap, redo, undo } from "@codemirror/commands";
 import { HighlightStyle, syntaxHighlighting, syntaxTree } from "@codemirror/language";
 import { markdownKeymap } from "@codemirror/lang-markdown";
 import { tags } from "@lezer/highlight";
 import type { Replacement } from "@depesha/plugin-api";
 import { composeAction } from "../composeKeys";
 import { t } from "../i18n.svelte";
+import { historyKey } from "../keymap";
 import { markdownSupport } from "./dialect";
 import { editSpec, formatsAt, inTableAt } from "./field";
 import { isOwnPicture, previewPieces, type PreviewOptions } from "./preview";
@@ -534,6 +535,14 @@ function typing(o: EditorOptions): Extension {
   });
 }
 
+/** Undo and redo on a layout whose letters the keymap does not name: on WebKitGTK a Cyrillic press has no key code to go by. */
+function historyByPlace(view: EditorView, e: KeyboardEvent): boolean {
+  const command = historyKey(e);
+  if (!command) return false;
+  (command === "undo" ? undo : redo)(view);
+  return true;
+}
+
 /** The editor as the text field the window and the formatting row know. */
 function fieldOf(view: EditorView): MarkdownField {
   return {
@@ -607,7 +616,7 @@ export function createEditor(o: EditorOptions): MarkdownEditorHandle {
         history(),
         markdownSupport(),
         Prec.high(keymap.of([...markdownKeymap, { key: "ArrowDown", run: intoTable(true) }, { key: "ArrowUp", run: intoTable(false) }, { key: "Enter", run: typedTable }])),
-        keymap.of([...defaultKeymap, ...historyKeymap]),
+        keymap.of([...defaultKeymap, ...historyKeymap, { any: historyByPlace }]),
         syntaxHighlighting(highlight),
         theme,
         EditorView.lineWrapping,

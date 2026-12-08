@@ -7,6 +7,9 @@
 // the text of the letter (textZone), and Ctrl+A in the list chooses the letters. Covered by
 // engine.test.ts.
 
+import { historyKey } from "./keymap";
+import { isLinux } from "./platform";
+
 /** Fields and editors: the engine's own menu there is the useful one. */
 export const EDITORS = "input, textarea, [contenteditable], .cm-editor";
 
@@ -15,6 +18,9 @@ export const SELECTABLE = ".selectable";
 
 /** Everywhere the user may select text, for the keys that belong to the document. */
 const TEXT = `${EDITORS}, ${SELECTABLE}`;
+
+/** What is typed into: a box has no typing to take back. */
+const TYPED = "input:not([type=checkbox], [type=radio], [readonly], :disabled), textarea:not([readonly], :disabled), [contenteditable]:not([contenteditable=false])";
 
 /** The `selector` element a press or a click landed in; null when it landed elsewhere. A text node has no `closest`. */
 const zoneOf = (target: EventTarget | null, selector: string): Element | null => (target as Element | null)?.closest?.(selector) ?? null;
@@ -105,4 +111,23 @@ export function keepEngineHandsOff(doc: Document = document, release = true): ()
     doc.removeEventListener("keydown", onKey, true);
     doc.removeEventListener("pointerdown", onPress, true);
   };
+}
+
+/**
+ * Undo and redo by the keys in the fields and the visual editor (#207): WebKitGTK leaves these keys
+ * to the app, the other engines do not. Call it once the app is mounted: a command the user put on
+ * the same key is heard first and keeps it. Returns the way to undo it.
+ */
+export function undoByKeys(win: Window = window, linux = isLinux()): () => void {
+  if (!linux) return () => {};
+  const onKey = (e: KeyboardEvent) => {
+    const command = historyKey(e, false);
+    const el = e.target as Element | null;
+    // The Markdown editor (CodeMirror) keeps a history of its own.
+    if (!command || e.defaultPrevented || !el?.matches?.(TYPED) || within(el, ".cm-editor")) return;
+    e.preventDefault();
+    win.document.execCommand(command);
+  };
+  win.addEventListener("keydown", onKey);
+  return () => win.removeEventListener("keydown", onKey);
 }

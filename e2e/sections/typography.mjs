@@ -1,8 +1,8 @@
 // Section "typography" of the run (see e2e/shard.mjs for the split into parts).
 //
 // One letter throughout: the plugin is off for the first text, switched on from the settings over
-// the same letter, typed into all three editors, undone once in the plain field, and switched off
-// again over the same letter.
+// the same letter, typed into all three editors, undone by Ctrl+Z, and switched off again over the
+// same letter.
 import { d, helper, screenshot, step, invoke, setInput, textOf, composeClosed, closeSettings, section, stamp } from "../kit.mjs";
 
 export async function run() {
@@ -57,6 +57,14 @@ export async function run() {
     await d.click(await d.find(css));
     await d.chord(["\uE009"], "\uE010");
   };
+  /** Ctrl+Z, or `mods` and z, until `read` gives `want`: how much one press takes is the engine's choice. */
+  const undoTo = async (read, want, mods = ["\uE009"]) => {
+    for (let seen = await read(); seen !== want; seen = await read()) {
+      const last = seen;
+      await d.chord(mods, "z");
+      await d.until(`Ctrl+Z меняет ${JSON.stringify(last)}`, async () => (await read()) !== last);
+    }
+  };
   /** The plain field emptied by its own keys. */
   const clearPlain = async () => {
     await d.click(await d.find(".compose textarea"));
@@ -104,9 +112,6 @@ export async function run() {
     const at = await plainCaret();
     if (at.start !== 1 || at.end !== 1) throw new Error(`каретка после тире: ${JSON.stringify(at)}`);
     await d.chord(["\uE009"], "z");
-    // WebKitWebDriver's Ctrl+Z never reaches GTK's undo binding (plain typing stays as well);
-    // the field's own undo command works the same undo stack the key runs.
-    if ((await plain()).includes("\u2014")) await d.exec("const t = document.querySelector('.compose textarea'); t.focus(); document.execCommand('undo')");
     // `d.until` waits on a truthy value, and an empty field is the common result of the undo here.
     const undone = await d.until("undo", async () => {
       const v = await plain();
@@ -137,6 +142,28 @@ export async function run() {
     if (!sel.collapsed || sel.node !== 3 || sel.text !== "плоский\u2014текст\u2026визуальный\u2014текст\u2026") throw new Error(`каретка не в текстовом узле письма: ${JSON.stringify(sel)}`);
     if (sel.offset !== sel.text.length) throw new Error(`каретка не в конце узла: ${sel.offset} из ${sel.text.length}`);
     await screenshot("typography-html");
+  });
+
+  await step("5.17", "Ctrl+Z отменяет набранное в визуальном письме и в теме, а Ctrl+Shift+Z возвращает (#207)", async () => {
+    const rich = () => textOf(".compose .rich");
+    const subject = () => d.exec("return document.querySelector('.compose .subject').value");
+    const before = await rich();
+    // The caret moved by the keys starts a typing of its own: the undo does not reach past it.
+    await d.click(await d.find(".compose .rich"));
+    await d.chord(["\uE009"], "\uE011");
+    await d.pressKey("\uE010");
+    await d.type(await d.find(".compose .rich"), "лишнее");
+    await d.until("typed in the letter", async () => (await rich()).includes("текст\u2026лишнее"));
+    await undoTo(rich, before);
+
+    await d.click(await d.find(".compose .subject"));
+    await d.pressKey("\uE010");
+    await d.type(await d.find(".compose .subject"), "лишнее");
+    await d.until("typed in the subject", async () => (await subject()) === `${subj}лишнее`);
+    await undoTo(subject, subj);
+    await undoTo(subject, `${subj}лишнее`, ["\uE009", "\uE008"]);
+    await undoTo(subject, subj);
+    if ((await rich()) !== before) throw new Error(`отмена в теме изменила письмо: ${JSON.stringify(await rich())}`);
   });
 
   await step("10.9.5", "Markdown-письмо: замена в редакторе CodeMirror, а не в поле-подмене", async () => {
