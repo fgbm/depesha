@@ -119,7 +119,7 @@ function context(plugin: Plugin, disposers: (() => void)[]): PluginContext {
     anchor: () => keyAnchor(),
     workTime: () => workTimeFrom(app.settingsCtl.settings),
     settings: {
-      get: <T>(key: string, fallback: T) => (key in own() ? (own()[key] as T) : fallback),
+      get: <T>(key: string, fallback: T) => (key in own() ? ($state.snapshot(own()[key]) as T) : fallback),
       set: (key, value) => app.settingsCtl.savePluginSettings(id, { ...own(), [key]: value }),
     },
     ui: {

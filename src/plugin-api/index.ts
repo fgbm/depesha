@@ -296,7 +296,7 @@ export interface PluginContext {
   /** The user's day from Settings → Snooze and waiting: when the day and the evening begin, the working days. Reactive. */
   workTime(): WorkTime;
 
-  /** Per-plugin settings, kept with the app settings. Reactive. */
+  /** Per-plugin settings, kept with the app settings. Reactive; `get` hands out a copy, only `set` changes them. */
   settings: {
     get<T>(key: string, fallback: T): T;
     set(key: string, value: unknown): void;

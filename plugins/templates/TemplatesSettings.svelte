@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onDestroy, onMount } from "svelte";
+  import { onDestroy, untrack } from "svelte";
   import Trash from "@lucide/svelte/icons/trash-2";
   import Plus from "@lucide/svelte/icons/plus";
   import type { PluginContext } from "@depesha/plugin-api";
@@ -10,8 +10,8 @@
 
   // Edited locally; saved when a field is left, when a template is added or removed,
   // and when Settings close.
-  let list = $state<Template[]>([]);
-  onMount(() => (list = structuredClone(ctx.settings.get<Template[]>("list", []))));
+  // Read before the page is drawn: a page that failed to read them shows no field, so it saves nothing over them.
+  let list = $state(untrack(() => ctx.settings.get<Template[]>("list", [])));
   let dirty = false;
 
   function save() {
