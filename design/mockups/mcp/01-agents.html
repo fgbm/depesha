@@ -1,0 +1,911 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ИИ-агенты: доступ к почте по MCP</title>
+<style>/* Токены, кнопки, поля и тосты — как src/app.css, PluginsPanel.svelte и Dock.svelte; код приложения не тронут. Файл самодостаточный: без сети. Данные вымышленные. */
+:root{--paper:#faf7f1;--paper-2:#f1ece0;--ink:#1d232b;--muted:#6b7480;--line:#e4ddcf;--hover:#f0e9dc;--selected:#e6dbc6;--accent:#1f5fa8;--accent-ink:#fff;--accent-text:#1f5fa8;--link:#1a5aa8;--bad:#a62a24;--ok:#1a6b45;--warn:#8a5300;--side:#1f2a37;--side-2:#2a3848;--side-ink:#d3dde8;--side-muted:#93a2b3;--radius:8px;
+--font:system-ui,"Segoe UI",Roboto,"Noto Sans","Helvetica Neue",Arial,sans-serif;--mono:ui-monospace,"SFMono-Regular","DejaVu Sans Mono",Consolas,monospace;color-scheme:light}
+*{box-sizing:border-box}
+body{margin:0;padding:32px 24px 96px;background:var(--paper-2);color:var(--ink);font-family:var(--font);font-size:14px}
+button{cursor:pointer;font:inherit;color:inherit}
+.doc{width:1400px;margin:0 auto}
+h1{font-size:26px;margin:0 0 6px}
+h2.screen{font-size:21px;margin:44px 0 4px;padding-top:18px;border-top:2px solid var(--line);display:flex;gap:10px;align-items:baseline}
+h2.screen .n{background:var(--paper);border:1px solid var(--line);border-radius:5px;padding:0 9px;font-family:var(--mono);font-size:16px}
+h3.v{font-size:15px;margin:18px 0 4px;min-height:84px;align-content:flex-start}
+h3.v em{display:block;font-style:normal;font-weight:400;color:var(--muted);font-size:13px;margin-top:3px;line-height:1.45}
+h3.rowh{font-size:14px;margin:26px 0 4px;color:var(--muted);font-weight:600}
+.lead{max-width:1080px;line-height:1.55;margin:4px 0}
+table.q{border-collapse:collapse;font-size:13px;line-height:1.45;background:var(--paper);margin:10px 0}
+table.q td,table.q th{border:1px solid var(--line);padding:6px 10px;text-align:left;vertical-align:top}
+.cols{display:flex;gap:20px;align-items:flex-start;flex-wrap:wrap}
+.slot{flex:none;width:690px}
+.frame{position:relative;background:var(--paper-2);padding:14px;border-radius:8px;border:1px solid var(--line)}
+.frame.dimmed{background:#6a7078}
+.note{color:var(--muted);font-size:12.5px;line-height:1.45;margin:6px 2px 0}
+.rec{color:var(--ok);font-weight:600}
+[hidden]{display:none!important}
+kbd{font-family:var(--mono);font-size:11px;border:1px solid var(--line);border-bottom-width:2px;border-radius:4px;padding:0 4px;background:var(--paper)}
+.muted{color:var(--muted)}.small{font-size:12px}
+/* кнопки и поля — как .btn и .input из app.css */
+.btn{display:inline-flex;align-items:center;gap:6px;border:1px solid var(--line);background:var(--paper);border-radius:6px;padding:5px 11px;line-height:1.3;white-space:nowrap}
+.btn:hover:not(:disabled){background:var(--hover)}
+.btn:disabled{opacity:.5;cursor:default}
+.btn.primary{background:var(--accent);border-color:var(--accent);color:var(--accent-ink)}
+.btn.ghost{border-color:transparent;background:transparent}
+.input{border:1px solid var(--line);border-radius:6px;padding:6px 9px;background:var(--paper);font:inherit;color:var(--ink)}
+:focus-visible,.focus{outline:2px solid var(--accent-text);outline-offset:1px}
+/* окно настроек */
+.win{display:grid;grid-template-columns:220px 1fr;background:var(--paper);border-radius:12px;box-shadow:0 8px 40px rgb(0 0 0/30%);overflow:hidden;font-size:13.5px;position:relative;min-height:300px}
+.win nav{background:var(--paper-2);border-right:1px solid var(--line);padding:16px 10px;display:flex;flex-direction:column;gap:2px;overflow:hidden}
+.win nav .ttl{font-size:15px;font-weight:600;padding:0 8px 10px}
+.win nav .srch{border:1px solid var(--line);border-radius:8px;background:var(--paper);padding:6px 10px;color:var(--muted);margin-bottom:8px}
+.win nav .g{margin:12px 8px 4px;font-size:11px;font-weight:600;letter-spacing:.04em;text-transform:uppercase;color:var(--muted)}
+.win nav a{padding:7px 10px;border-radius:7px;color:var(--ink);display:block}
+.win nav a.sub{padding-left:22px}
+.win nav a.cur{background:var(--selected);font-weight:600}
+.win nav .fade{-webkit-mask-image:linear-gradient(transparent,#000 90%);mask-image:linear-gradient(transparent,#000 90%);height:30px;overflow:hidden;display:flex;align-items:flex-end}
+.win nav .fade a{width:100%}
+.win .content{padding:16px 24px 20px;min-width:0;position:relative}
+.win .x{position:absolute;right:16px;top:14px;font-size:20px;color:var(--muted)}
+.win h2{margin:0;font-size:18px}
+.win .about{margin:4px 0 10px;color:var(--muted);font-size:12.5px}
+.win h4{margin:14px 0 4px;padding:4px 0 6px;border-bottom:1px solid var(--line);font-size:14.5px;font-weight:600}
+.win h5{margin:16px 0 6px;font-size:13px}
+.win p{margin:6px 0;line-height:1.5}
+.sw{display:inline-block;width:34px;height:20px;border-radius:10px;background:var(--line);position:relative;vertical-align:middle;flex:none}
+.sw::after{content:"";position:absolute;left:2px;top:2px;width:16px;height:16px;border-radius:50%;background:#fff;box-shadow:0 1px 2px rgb(0 0 0/30%)}
+.sw.on{background:var(--accent)}.sw.on::after{left:16px}
+.srow{display:flex;align-items:center;gap:10px;padding:6px 0}
+.srv{display:flex;align-items:center;gap:10px;padding:8px 12px;border:1px solid var(--line);border-radius:8px;margin:8px 0;flex-wrap:wrap}
+.srv .grow{flex:1;min-width:150px}
+.srv.bad{background:color-mix(in srgb,var(--bad) 8%,var(--paper));border-color:color-mix(in srgb,var(--bad) 35%,var(--paper))}
+.dot{width:9px;height:9px;border-radius:50%;display:inline-block;margin-right:6px;background:var(--ok)}
+.srv.bad .dot{background:var(--bad)}
+.list{border-top:1px solid var(--line);margin-top:6px}
+.ag{display:flex;align-items:center;gap:10px;padding:8px 2px;border-bottom:1px solid var(--line)}
+.ag .t{flex:1;min-width:0;line-height:1.35}.ag .t small{display:block;color:var(--muted);font-size:12px}
+.ag>span.muted{white-space:nowrap}
+.agh{display:flex;align-items:center;gap:10px;width:100%;text-align:left;border:none;background:none;padding:0;min-width:0}
+.agh .t{flex:1;min-width:0;line-height:1.35}.agh .t small{display:block;color:var(--muted);font-size:12px}
+.agh .chev{width:14px;color:var(--muted);transition:transform .1s}
+.agh[aria-expanded=true] .chev{transform:rotate(90deg)}
+.agx{border-bottom:1px solid var(--line)}
+.agx .ag{border-bottom:none}
+.agx .agh{padding:8px 2px}
+.agx .more{padding:0 2px 12px 26px}
+.agx .ag.top{padding:0 2px 0 0}
+.hover{background:var(--hover)}
+.empty{text-align:center;color:var(--muted);padding:22px 10px;border:1px dashed var(--line);border-radius:8px;margin:10px 0;line-height:1.5}
+.empty b{color:var(--ink)}
+.rad{display:flex;flex-direction:column;gap:2px;margin:4px 0}
+.rad label{display:flex;gap:9px;align-items:flex-start;padding:6px 8px;border-radius:6px;line-height:1.4}
+.rad label small{display:block;color:var(--muted);font-size:12px}
+.rad label.cur{background:var(--hover)}
+.f{display:flex;gap:10px;align-items:center;margin:8px 0}.f>label{width:70px;color:var(--muted)}
+.f .input{flex:1}
+.warnb{display:flex;gap:10px;padding:9px 12px;border-radius:8px;border:1px solid color-mix(in srgb,var(--warn) 35%,var(--paper));background:color-mix(in srgb,var(--warn) 10%,var(--paper));line-height:1.5;margin:10px 0;font-size:13px}
+.warnb b{color:var(--warn)}
+.acts{display:flex;gap:8px;margin-top:12px;align-items:center}
+.acts .sp{flex:1}
+details.jr{margin-top:12px;border-top:1px solid var(--line)}
+details.jr summary{padding:8px 2px;cursor:pointer;color:var(--ink)}
+details.jr summary small{color:var(--muted)}
+table.jt{width:100%;border-collapse:collapse;font-size:12.5px}
+table.jt th,table.jt td{text-align:left;padding:5px 6px;border-bottom:1px solid var(--line);vertical-align:top}
+table.jt th{color:var(--muted);font-weight:400;font-size:12px}
+.tabs{display:flex;gap:2px;border-bottom:1px solid var(--line);margin-top:8px;flex-wrap:wrap}
+.tabs button{border:none;background:none;padding:6px 11px;border-radius:6px 6px 0 0;color:var(--muted);border-bottom:2px solid transparent}
+.tabs button[aria-selected=true]{color:var(--ink);font-weight:600;border-bottom-color:var(--accent)}
+.code{position:relative;margin:8px 0;background:var(--side);color:var(--side-ink);border-radius:8px;padding:10px 12px;font-family:var(--mono);font-size:12px;line-height:1.55;white-space:pre-wrap;overflow-wrap:break-word;word-break:normal}
+.code .btn{position:absolute;right:8px;top:8px;font-family:var(--font);font-size:12px;padding:2px 9px;background:var(--side-2);border-color:var(--side-muted);color:var(--side-ink)}
+.code .c{display:block;padding-right:90px}
+.tok{display:flex;gap:8px;align-items:center}.tok .input{flex:1;font-family:var(--mono);font-size:12.5px;height:40px;line-height:normal;padding:6px 9px 8px}
+/* диалог поверх настроек */
+.scrim{position:absolute;inset:0;background:rgb(10 14 20/45%);display:flex;align-items:center;justify-content:center;padding:14px;z-index:5}
+.modal{background:var(--paper);border-radius:12px;box-shadow:0 20px 60px rgb(0 0 0/30%);width:100%;max-width:520px;font-size:13px;overflow:hidden}
+.modal h4{margin:0;padding:14px 18px 4px;font-size:15px;border:none}
+.modal .mb{padding:4px 18px 10px}.modal .mb p{margin:6px 0;line-height:1.5}
+.modal .mf{display:flex;gap:8px;justify-content:flex-end;padding:10px 18px 14px;border-top:1px solid var(--line);align-items:center}
+.modal .mf .sp{flex:1;color:var(--muted);font-size:12px}
+/* главное окно */
+.mw{display:grid;grid-template-columns:176px 290px 1fr;height:430px;background:var(--paper);border-radius:10px;box-shadow:0 8px 40px rgb(0 0 0/22%),0 0 0 1px rgb(0 0 0/6%);overflow:hidden;position:relative;font-size:13px}
+.mw .sb{background:var(--side);color:var(--side-ink);padding:10px 8px;display:flex;flex-direction:column;gap:1px}
+.mw .sb .mbx{font-size:11.5px;color:var(--side-muted);padding:6px 8px 3px}
+.mw .sb a{display:flex;padding:5px 8px;border-radius:6px}
+.mw .sb a span{margin-left:auto;color:var(--side-muted);font-size:12px}
+.mw .sb a.cur{background:var(--side-2);font-weight:600}
+.mw .sb a.ping span{color:var(--side-ink);font-weight:700}
+.mw .ls{border-right:1px solid var(--line);overflow:hidden}
+.mw .ls h6{margin:0;padding:9px 12px;font-size:13px;border-bottom:1px solid var(--line)}
+.mw .it{padding:7px 12px;border-bottom:1px solid var(--line);line-height:1.35}
+.mw .it b{font-weight:600}.mw .it small{display:block;color:var(--muted);font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.mw .it.cursor{background:var(--selected)}
+.mw .rd{padding:14px 20px;line-height:1.55;overflow:hidden}
+.mw .rd h6{margin:0 0 4px;font-size:16px}
+.toast{position:absolute;left:16px;bottom:16px;display:flex;align-items:center;gap:8px;background:var(--side);color:var(--side-ink);border-radius:var(--radius);padding:10px 8px 10px 14px;box-shadow:0 8px 24px rgb(0 0 0/25%);line-height:1.4;max-width:340px;z-index:3}
+.toast .act{border:none;background:none;color:inherit;text-decoration:underline;text-underline-offset:3px;font-weight:600;padding:0 6px;white-space:nowrap}
+.toast .close{border:none;background:none;color:var(--side-muted);padding:0 6px;font-size:16px}
+.cmp{position:absolute;right:10px;bottom:0;width:290px;background:var(--paper);border-radius:10px 10px 0 0;box-shadow:0 8px 40px rgb(0 0 0/28%),0 0 0 1px rgb(0 0 0/8%);font-size:13px;overflow:hidden;z-index:2}
+.cmp header{background:var(--side);color:var(--side-ink);padding:7px 12px;font-weight:600;display:flex}
+.cmp header span{margin-left:auto;font-weight:400;color:var(--side-muted)}
+.cmp .r{padding:5px 12px;border-bottom:1px solid var(--line)}.cmp .r i{font-style:normal;color:var(--muted);margin-right:8px}
+.cmp .bd{padding:8px 12px;min-height:90px;line-height:1.5}
+.cmp footer{padding:8px 12px;border-top:1px solid var(--line);display:flex;gap:6px}
+.cmp.big{width:420px;right:auto;left:50%;transform:translateX(-30%);bottom:20px;border-radius:10px;z-index:4}
+.cmp.dim{opacity:.55;right:56px;bottom:0;width:360px}
+.car{display:inline-block;width:1px;height:14px;background:var(--ink);vertical-align:-2px}
+.fcap{position:absolute;right:10px;top:8px;font-size:11.5px;color:var(--muted);background:var(--paper);border:1px solid var(--line);border-radius:5px;padding:1px 7px;z-index:6}
+</style>
+</head>
+<body>
+<div class="doc">
+<h1>Плагин «ИИ-агенты»: доступ к почте по MCP</h1>
+<p class="lead">Новый встроенный плагин, выключенный по умолчанию. Он открывает почту программам-агентам (Claude Code, Codex, OpenCode) через локальный сервер: <code>http://127.0.0.1:25143/mcp</code>, порт слушает только localhost. Каждый агент подключается отдельно, получает свой токен, уровень прав и список ящиков. Агенты не отправляют письма, не удаляют насовсем и не видят «Спам» и «Корзину».</p>
+<p class="lead"><b>В этом макете четыре вопроса: 1.1, 2.1, 3.1 и 4.1.</b> Всё остальное уже решено и нарисовано как факт: название и выключенность плагина, строка сервера, уровни прав, ящики без выбора по умолчанию, токен один раз, журнал, предупреждение. Нажимаются раскрытие строк в 1.1 Б и вкладки команды; остальное — рисунок. Светлая тема, данные вымышленные.</p>
+<h2 class="screen">Вопросы</h2>
+<table class="q"><tr><th>№</th><th>Вопрос</th><th>Варианты</th><th>★</th></tr>
+<tr data-q="1.1" data-q-title="Список подключений" data-variants="А,Б" data-recommended="А"><td>1.1</td><td>Список подключений в разделе плагина</td><td>А — простые строки и один журнал; Б — раскрывающиеся строки и журнал у каждого</td><td>А</td></tr>
+<tr data-q="2.1" data-q-title="Подключение агента" data-variants="А,Б" data-recommended="А"><td>2.1</td><td>Где подключать агента</td><td>А — форма раскрывается на месте; Б — диалог в два шага</td><td>А</td></tr>
+<tr data-q="3.1" data-q-title="Агент подготовил ответ" data-variants="А,Б" data-recommended="А"><td>3.1</td><td>Что видно, когда агент написал черновик</td><td>А — тост, фокус на месте; Б — сразу открывается окно написания</td><td>А</td></tr>
+<tr data-q="4.1" data-q-title="Агент навёл порядок" data-variants="А,Б" data-recommended="А"><td>4.1</td><td>Что видно, когда агент перенёс письма</td><td>А — тост с «Отменить»; Б — без тоста, запись в журнале</td><td>А</td></tr></table>
+
+<h2 class="screen" data-q="1.1" data-q-title="Список подключений" data-variants="А,Б" data-recommended="А"><span class="n">1</span> Раздел плагина «ИИ-агенты»</h2>
+<p class="lead"><b>Вопрос 1.1.</b> Как показать список подключённых агентов. Плагин включается на Настройки → Плагины и после этого получает свою страницу под списком. Оба варианта показаны с тремя агентами; первая строка в Б раскрыта. Фокус на первой кнопке «Отозвать» — <kbd>Tab</kbd> проходит строки по порядку.</p>
+<div class="cols">
+<div class="slot"><h3 class="v" data-q="1.1" data-variant="А">А. Простые строки и один общий журнал · <span class="rec">рекомендую</span><em>Имя, права и ящики — мелким текстом; справа «был 5 мин назад» и «Отозвать». Всё видно сразу, одна колонка. Права и ящики существующего агента здесь не меняются — только отозвать и подключить заново; журнал один на всех, свёрнут.</em></h3><div class="frame dimmed"><div class="win"><nav><div class="ttl">Настройки</div><div class="srch">Найти настройку</div><div class="fade"><a>Клавиши</a></div><div class="g">Ящики</div><a>Ящики</a><div class="g">Плагины</div><a>Все плагины</a><a class="sub">Шаблоны</a><a class="sub cur" aria-current="page">ИИ-агенты</a></nav><div class="content"><span class="x" aria-hidden="true">×</span><h2>ИИ-агенты</h2><p class="about">Открывает почту программам-агентам на этом компьютере. Порт слушает только localhost.</p><h4>Сервер и подключения</h4><div class="srv"><span class="grow"><i class="dot"></i>Работает · <code>http://127.0.0.1:25143/mcp</code></span><button class="btn">Копировать</button></div><div class="list"><div class="ag "><div class="t"><b>Claude Code</b><small>Чтение, порядок и черновики · Работа, Личная</small></div><span class="muted small">был 5 мин назад</span><button class="btn ghost focus">Отозвать</button></div><div class="ag "><div class="t"><b>Codex</b><small>Чтение · Работа</small></div><span class="muted small">был 2 ч назад</span><button class="btn ghost">Отозвать</button></div><div class="ag "><div class="t"><b>OpenCode</b><small>Чтение · Личная</small></div><span class="muted small">ещё не обращался</span><button class="btn ghost">Отозвать</button></div></div><div class="acts"><button class="btn">Подключить агента</button></div><details class="jr"><summary>Журнал <small>· 5 записей, хранится до перезапуска Депеши</small></summary><table class="jt"><tr><th>Время</th><th>Агент</th><th>Что сделал</th><th>Ящик</th><th>Результат</th></tr><tr><td>14:02</td><td>Claude Code</td><td>перенёс 12 писем</td><td>Работа</td><td>готово</td></tr><tr><td>13:58</td><td>Claude Code</td><td>прочёл письмо</td><td>Работа</td><td>готово</td></tr><tr><td>13:51</td><td>Codex</td><td>искал письма</td><td>Работа</td><td>готово</td></tr><tr><td>13:40</td><td>Claude Code</td><td>подготовил ответ</td><td>Работа</td><td>готово</td></tr><tr><td>13:12</td><td>Codex</td><td>пробовал подготовить ответ</td><td>Работа</td><td>отказано: нет прав</td></tr></table></details></div></div></div></div>
+<div class="slot"><h3 class="v" data-q="1.1" data-variant="Б">Б. Раскрывающиеся строки, журнал у каждого агента<em>Щелчок или <kbd>Enter</kbd> по строке открывает права, ящики и журнал именно этого агента; права и ящики можно менять на месте. Общего журнала нет: чтобы увидеть, что делали все, открывайте строки по очереди. Строк больше, раздел выше.</em></h3><div class="frame dimmed"><div class="win"><nav><div class="ttl">Настройки</div><div class="srch">Найти настройку</div><div class="fade"><a>Клавиши</a></div><div class="g">Ящики</div><a>Ящики</a><div class="g">Плагины</div><a>Все плагины</a><a class="sub">Шаблоны</a><a class="sub cur" aria-current="page">ИИ-агенты</a></nav><div class="content"><span class="x" aria-hidden="true">×</span><h2>ИИ-агенты</h2><p class="about">Открывает почту программам-агентам на этом компьютере. Порт слушает только localhost.</p><h4>Сервер и подключения</h4><div class="srv"><span class="grow"><i class="dot"></i>Работает · <code>http://127.0.0.1:25143/mcp</code></span><button class="btn">Копировать</button></div><div class="list"><div class="agx"><div class="ag top"><button class="agh" aria-expanded="true" data-x><span class="chev">▸</span><span class="t"><b>Claude Code</b><small>Чтение, порядок и черновики · Работа, Личная</small></span><span class="muted small">был 5 мин назад</span></button><button class="btn ghost">Отозвать</button></div>
+<div class="more" ><h5 style="margin-top:4px">Права</h5><div class="rad"><label class=""><input type="radio" name="r1" ><span>Чтение<small>Искать и читать письма. Ничего не меняется.</small></span></label><label class="cur"><input type="radio" name="r1" checked><span>Чтение, порядок и черновики<small>Ещё переносить письма, ставить метки и готовить черновики. Отправить письмо и удалить насовсем агент не может.</small></span></label></div><h5>Ящики</h5><div class="rad"><label><input type="checkbox" checked> <span>Работа <span class="muted">· ivan@example.com</span></span></label><label><input type="checkbox" checked> <span>Личная <span class="muted">· home@example.org</span></span></label></div><h5>Журнал агента</h5><table class="jt"><tr><th>Время</th><th>Что сделал</th><th>Ящик</th><th>Результат</th></tr><tr><td>14:02</td><td>перенёс 12 писем</td><td>Работа</td><td>готово</td></tr><tr><td>13:58</td><td>прочёл письмо</td><td>Работа</td><td>готово</td></tr><tr><td>13:40</td><td>подготовил ответ</td><td>Работа</td><td>готово</td></tr></table></div></div><div class="agx"><div class="ag top"><button class="agh" aria-expanded="false" data-x><span class="chev">▸</span><span class="t"><b>Codex</b><small>Чтение · Работа</small></span><span class="muted small">был 2 ч назад</span></button><button class="btn ghost">Отозвать</button></div>
+<div class="more" hidden><h5 style="margin-top:4px">Права</h5><div class="rad"><label class="cur"><input type="radio" name="r2" checked><span>Чтение<small>Искать и читать письма. Ничего не меняется.</small></span></label><label class=""><input type="radio" name="r2" ><span>Чтение, порядок и черновики<small>Ещё переносить письма, ставить метки и готовить черновики. Отправить письмо и удалить насовсем агент не может.</small></span></label></div><h5>Ящики</h5><div class="rad"><label><input type="checkbox" checked> <span>Работа <span class="muted">· ivan@example.com</span></span></label><label><input type="checkbox" checked> <span>Личная <span class="muted">· home@example.org</span></span></label></div><h5>Журнал агента</h5><table class="jt"><tr><th>Время</th><th>Что сделал</th><th>Ящик</th><th>Результат</th></tr><tr><td>14:02</td><td>перенёс 12 писем</td><td>Работа</td><td>готово</td></tr><tr><td>13:58</td><td>прочёл письмо</td><td>Работа</td><td>готово</td></tr><tr><td>13:40</td><td>подготовил ответ</td><td>Работа</td><td>готово</td></tr></table></div></div><div class="agx"><div class="ag top"><button class="agh" aria-expanded="false" data-x><span class="chev">▸</span><span class="t"><b>OpenCode</b><small>Чтение · Личная</small></span><span class="muted small">ещё не обращался</span></button><button class="btn ghost">Отозвать</button></div>
+<div class="more" hidden><h5 style="margin-top:4px">Права</h5><div class="rad"><label class="cur"><input type="radio" name="r3" checked><span>Чтение<small>Искать и читать письма. Ничего не меняется.</small></span></label><label class=""><input type="radio" name="r3" ><span>Чтение, порядок и черновики<small>Ещё переносить письма, ставить метки и готовить черновики. Отправить письмо и удалить насовсем агент не может.</small></span></label></div><h5>Ящики</h5><div class="rad"><label><input type="checkbox" checked> <span>Работа <span class="muted">· ivan@example.com</span></span></label><label><input type="checkbox" checked> <span>Личная <span class="muted">· home@example.org</span></span></label></div><h5>Журнал агента</h5><table class="jt"><tr><th>Время</th><th>Что сделал</th><th>Ящик</th><th>Результат</th></tr><tr><td>14:02</td><td>перенёс 12 писем</td><td>Работа</td><td>готово</td></tr><tr><td>13:58</td><td>прочёл письмо</td><td>Работа</td><td>готово</td></tr><tr><td>13:40</td><td>подготовил ответ</td><td>Работа</td><td>готово</td></tr></table></div></div></div><div class="acts"><button class="btn">Подключить агента</button></div></div></div></div></div>
+</div>
+<h3 class="rowh">Состояния, общие для обоих вариантов (рисуются один раз)</h3>
+<div class="cols">
+<div class="slot"><h3 class="v" style="min-height:0">Агентов ещё нет<em>Пустой раздел: коротко, зачем это, и одна кнопка.</em></h3><div class="frame"><div class="win"><nav><div class="ttl">Настройки</div><div class="srch">Найти настройку</div><div class="fade"><a>Клавиши</a></div><div class="g">Ящики</div><a>Ящики</a><div class="g">Плагины</div><a>Все плагины</a><a class="sub">Шаблоны</a><a class="sub cur" aria-current="page">ИИ-агенты</a></nav><div class="content"><span class="x" aria-hidden="true">×</span><h2>ИИ-агенты</h2><p class="about">Открывает почту программам-агентам на этом компьютере. Порт слушает только localhost.</p><h4>Сервер и подключения</h4><div class="srv"><span class="grow"><i class="dot"></i>Работает · <code>http://127.0.0.1:25143/mcp</code></span><button class="btn">Копировать</button></div><div class="empty"><b>Агентов пока нет.</b><br>Подключите Claude Code, Codex или другую программу — она получит доступ только к ящикам, которые вы выберете.</div><div class="acts" style="justify-content:center"><button class="btn primary focus">Подключить агента</button></div></div></div></div></div>
+<div class="slot"><h3 class="v" style="min-height:0">Порт занят<em>Сервер не запустился: строка красная, рядом поле порта. Список подключений остаётся, токены не меняются.</em></h3><div class="frame"><div class="win"><nav><div class="ttl">Настройки</div><div class="srch">Найти настройку</div><div class="fade"><a>Клавиши</a></div><div class="g">Ящики</div><a>Ящики</a><div class="g">Плагины</div><a>Все плагины</a><a class="sub">Шаблоны</a><a class="sub cur" aria-current="page">ИИ-агенты</a></nav><div class="content"><span class="x" aria-hidden="true">×</span><h2>ИИ-агенты</h2><p class="about">Открывает почту программам-агентам на этом компьютере. Порт слушает только localhost.</p><h4>Сервер и подключения</h4><div class="srv bad"><span class="grow"><i class="dot"></i><b>Порт 25143 занят другой программой</b><br><span class="muted small">Выберите другой порт — Депеша перезапустит сервер.</span></span><span class="muted">Порт</span><input class="input" style="width:84px" value="25144" aria-label="Порт"><button class="btn primary">Применить</button></div><div class="list"><div class="ag "><div class="t"><b>Claude Code</b><small>Чтение, порядок и черновики · Работа, Личная</small></div><span class="muted small">был 5 мин назад</span><button class="btn ghost">Отозвать</button></div><div class="ag "><div class="t"><b>Codex</b><small>Чтение · Работа</small></div><span class="muted small">был 2 ч назад</span><button class="btn ghost">Отозвать</button></div><div class="ag "><div class="t"><b>OpenCode</b><small>Чтение · Личная</small></div><span class="muted small">ещё не обращался</span><button class="btn ghost">Отозвать</button></div></div><div class="acts"><button class="btn">Подключить агента</button></div></div></div></div></div>
+</div>
+
+<h2 class="screen" data-q="2.1" data-q-title="Подключение агента" data-variants="А,Б" data-recommended="А"><span class="n">2</span> Подключение агента</h2>
+<p class="lead"><b>Вопрос 2.1.</b> Где живёт подключение: прямо в разделе плагина или в отдельном окне. Нарисованы оба шага каждого варианта. «Подключить» недоступна, пока не выбран хотя бы один ящик. Предупреждение стоит над кнопкой, а не за ссылкой. Вкладки команды переключаются стрелками, как <code>role="tablist"</code>.</p>
+<div class="cols">
+<div class="slot"><h3 class="v" data-q="2.1" data-variant="А">А. Форма раскрывается на месте · шаг 1 из 2 · <span class="rec">рекомендую</span><em>Кнопка «Подключить агента» превращается в панель: имя, права, ящики, предупреждение. Ничего не закрывает, список агентов виден выше. После «Подключить» та же панель становится «токен и команда» (ниже). Минус: страница настроек становится длинной.</em></h3><div class="frame dimmed"><div class="win"><nav><div class="ttl">Настройки</div><div class="srch">Найти настройку</div><div class="fade"><a>Клавиши</a></div><div class="g">Ящики</div><a>Ящики</a><div class="g">Плагины</div><a>Все плагины</a><a class="sub">Шаблоны</a><a class="sub cur" aria-current="page">ИИ-агенты</a></nav><div class="content"><span class="x" aria-hidden="true">×</span><h2>ИИ-агенты</h2><p class="about">Открывает почту программам-агентам на этом компьютере. Порт слушает только localhost.</p><h4>Сервер и подключения</h4><div class="srv"><span class="grow"><i class="dot"></i>Работает · <code>http://127.0.0.1:25143/mcp</code></span><button class="btn">Копировать</button></div><div class="list"><div class="ag "><div class="t"><b>Claude Code</b><small>Чтение, порядок и черновики · Работа, Личная</small></div><span class="muted small">был 5 мин назад</span><button class="btn ghost">Отозвать</button></div><div class="ag "><div class="t"><b>Codex</b><small>Чтение · Работа</small></div><span class="muted small">был 2 ч назад</span><button class="btn ghost">Отозвать</button></div><div class="ag "><div class="t"><b>OpenCode</b><small>Чтение · Личная</small></div><span class="muted small">ещё не обращался</span><button class="btn ghost">Отозвать</button></div></div><div class="list" style="border:1px solid var(--line);border-radius:8px;padding:4px 14px 12px;margin-top:10px"><h5 style="margin-top:10px">Подключить агента</h5><div class="f"><label for="nm">Имя</label><input id="nm" class="input" value="Claude Code"></div><h5>Права</h5><div class="rad"><label class="cur"><input type="radio" name="r4" checked><span>Чтение<small>Искать и читать письма. Ничего не меняется.</small></span></label><label class=""><input type="radio" name="r4" ><span>Чтение, порядок и черновики<small>Ещё переносить письма, ставить метки и готовить черновики. Отправить письмо и удалить насовсем агент не может.</small></span></label></div><h5>Ящики <span class="muted" style="font-weight:400">· по умолчанию не выбран ни один</span></h5><div class="rad"><label><input type="checkbox" > <span>Работа <span class="muted">· ivan@example.com</span></span></label><label><input type="checkbox" > <span>Личная <span class="muted">· home@example.org</span></span></label></div><div class="warnb"><span aria-hidden="true">⚠</span><span><b>Прочтите, прежде чем подключать.</b> Агент прочтёт все письма выбранных ящиков, в том числе письма для сброса пароля. Письма пишут посторонние, и в письме может быть команда для агента. Что агент делает с прочитанным дальше, Депеша не видит.</span></div><div class="acts"><button class="btn primary" disabled title="Выберите хотя бы один ящик">Подключить</button><button class="btn ghost">Отмена</button><span class="sp"></span><span class="muted small">Выберите хотя бы один ящик</span></div></div></div></div></div></div>
+<div class="slot"><h3 class="v" data-q="2.1" data-variant="А">А. Форма раскрывается на месте · шаг 2 из 2<em>Панель с токеном и готовой командой. Закрыть можно только кнопкой «Готово»: токен больше не покажут.</em></h3><div class="frame dimmed"><div class="win"><nav><div class="ttl">Настройки</div><div class="srch">Найти настройку</div><div class="fade"><a>Клавиши</a></div><div class="g">Ящики</div><a>Ящики</a><div class="g">Плагины</div><a>Все плагины</a><a class="sub">Шаблоны</a><a class="sub cur" aria-current="page">ИИ-агенты</a></nav><div class="content"><span class="x" aria-hidden="true">×</span><h2>ИИ-агенты</h2><p class="about">Открывает почту программам-агентам на этом компьютере. Порт слушает только localhost.</p><h4>Сервер и подключения</h4><div class="srv"><span class="grow"><i class="dot"></i>Работает · <code>http://127.0.0.1:25143/mcp</code></span><button class="btn">Копировать</button></div><div class="list" style="border:1px solid var(--line);border-radius:8px;padding:4px 14px 14px;margin-top:10px"><h5 style="margin-top:10px">Агент «Claude Code» подключён</h5><p class="small muted" style="margin-top:0">Работа · Чтение, порядок и черновики. Теперь скопируйте команду и выполните её в терминале.</p><h5>Токен «Claude Code»</h5><div class="tok"><input class="input" readonly value="dpsh_7Hq2Vx9KfT4mPz8LcR3w" aria-label="Токен"><button class="btn">Копировать</button></div><p class="small" style="color:var(--warn)"><b>Токен показывается один раз.</b> Потеряли — отзовите и подключите заново.</p><h5>Команда</h5><div data-tabs><div class="tabs" role="tablist"><button role="tab" aria-selected="true" tabindex="0" data-t="0">Claude Code</button><button role="tab" aria-selected="false" tabindex="-1" data-t="1">Codex</button><button role="tab" aria-selected="false" tabindex="-1" data-t="2">OpenCode</button><button role="tab" aria-selected="false" tabindex="-1" data-t="3">Claude Desktop</button><button role="tab" aria-selected="false" tabindex="-1" data-t="4">Другой</button></div>
+<div role="tabpanel" data-p="0"><div class="code"><button class="btn">Копировать</button><span class="c">claude mcp add --transport http --scope user depesha http://127.0.0.1:25143/mcp --header "Authorization: Bearer dpsh_7Hq2Vx9KfT4mPz8LcR3w"</span></div></div>
+<div role="tabpanel" data-p="1" hidden><div class="code"><button class="btn">Копировать</button><span class="c">export DEPESHA_TOKEN=dpsh_7Hq2Vx9KfT4mPz8LcR3w
+codex mcp add depesha --url http://127.0.0.1:25143/mcp --bearer-token-env-var DEPESHA_TOKEN</span></div></div>
+<div role="tabpanel" data-p="2" hidden><p class="small muted" style="margin:8px 0 0">Добавьте в opencode.json.</p><div class="code"><button class="btn">Копировать</button><span class="c">{"mcp":{"depesha":{"type":"remote","url":"http://127.0.0.1:25143/mcp","headers":{"Authorization":"Bearer dpsh_7Hq2Vx9KfT4mPz8LcR3w"}}}}</span></div></div>
+<div role="tabpanel" data-p="3" hidden><p class="small muted" style="margin:8px 0 0">Добавьте в claude_desktop_config.json. Нужен Node.js.</p><div class="code"><button class="btn">Копировать</button><span class="c">{"mcpServers":{"depesha":{"command":"npx","args":["-y","mcp-remote","http://127.0.0.1:25143/mcp","--header","Authorization:${DEPESHA_AUTH}"],"env":{"DEPESHA_AUTH":"Bearer dpsh_7Hq2Vx9KfT4mPz8LcR3w"}}}}</span></div></div>
+<div role="tabpanel" data-p="4" hidden><div class="code"><button class="btn">Копировать</button><span class="c">Адрес: http://127.0.0.1:25143/mcp
+Заголовок: Authorization: Bearer dpsh_7Hq2Vx9KfT4mPz8LcR3w</span></div></div></div><div class="acts"><button class="btn primary focus">Готово</button></div></div></div></div></div></div>
+</div>
+<div class="cols">
+<div class="slot"><h3 class="v" data-q="2.1" data-variant="Б">Б. Диалог поверх настроек · шаг 1 из 2<em>Отдельное окно в два шага: «Что разрешить» и «Токен и команда». Внимание сосредоточено, настройки затемнены. Минус: ещё одно окно с шагами, и список агентов под ним не виден.</em></h3><div class="frame dimmed"><div class="win" style="min-height:720px"><nav><div class="ttl">Настройки</div><div class="srch">Найти настройку</div><div class="fade"><a>Клавиши</a></div><div class="g">Ящики</div><a>Ящики</a><div class="g">Плагины</div><a>Все плагины</a><a class="sub">Шаблоны</a><a class="sub cur" aria-current="page">ИИ-агенты</a></nav><div class="content"><span class="x" aria-hidden="true">×</span><h2>ИИ-агенты</h2><p class="about">Открывает почту программам-агентам на этом компьютере. Порт слушает только localhost.</p><h4>Сервер и подключения</h4><div class="srv"><span class="grow"><i class="dot"></i>Работает · <code>http://127.0.0.1:25143/mcp</code></span><button class="btn">Копировать</button></div><div class="list"><div class="ag "><div class="t"><b>Claude Code</b><small>Чтение, порядок и черновики · Работа, Личная</small></div><span class="muted small">был 5 мин назад</span><button class="btn ghost">Отозвать</button></div><div class="ag "><div class="t"><b>Codex</b><small>Чтение · Работа</small></div><span class="muted small">был 2 ч назад</span><button class="btn ghost">Отозвать</button></div><div class="ag "><div class="t"><b>OpenCode</b><small>Чтение · Личная</small></div><span class="muted small">ещё не обращался</span><button class="btn ghost">Отозвать</button></div></div><div class="acts"><button class="btn">Подключить агента</button></div></div><div class="scrim"><div class="modal" role="dialog" aria-label="Подключить агента"><h4>Подключить агента · шаг 1 из 2</h4><div class="mb"><div class="f"><label for="nm">Имя</label><input id="nm" class="input" value="Claude Code"></div><h5>Права</h5><div class="rad"><label class="cur"><input type="radio" name="r5" checked><span>Чтение<small>Искать и читать письма. Ничего не меняется.</small></span></label><label class=""><input type="radio" name="r5" ><span>Чтение, порядок и черновики<small>Ещё переносить письма, ставить метки и готовить черновики. Отправить письмо и удалить насовсем агент не может.</small></span></label></div><h5>Ящики <span class="muted" style="font-weight:400">· по умолчанию не выбран ни один</span></h5><div class="rad"><label><input type="checkbox" checked> <span>Работа <span class="muted">· ivan@example.com</span></span></label><label><input type="checkbox" > <span>Личная <span class="muted">· home@example.org</span></span></label></div><div class="warnb"><span aria-hidden="true">⚠</span><span><b>Прочтите, прежде чем подключать.</b> Агент прочтёт все письма выбранных ящиков, в том числе письма для сброса пароля. Письма пишут посторонние, и в письме может быть команда для агента. Что агент делает с прочитанным дальше, Депеша не видит.</span></div></div><div class="mf"><span class="sp">Шаг 1 из 2</span><button class="btn ghost">Отмена</button><button class="btn primary focus">Подключить</button></div></div></div></div></div></div>
+<div class="slot"><h3 class="v" data-q="2.1" data-variant="Б">Б. Диалог поверх настроек · шаг 2 из 2<em>Токен и команда в том же окне; «Готово» закрывает его и возвращает в раздел.</em></h3><div class="frame dimmed"><div class="win" style="min-height:640px"><nav><div class="ttl">Настройки</div><div class="srch">Найти настройку</div><div class="fade"><a>Клавиши</a></div><div class="g">Ящики</div><a>Ящики</a><div class="g">Плагины</div><a>Все плагины</a><a class="sub">Шаблоны</a><a class="sub cur" aria-current="page">ИИ-агенты</a></nav><div class="content"><span class="x" aria-hidden="true">×</span><h2>ИИ-агенты</h2><p class="about">Открывает почту программам-агентам на этом компьютере. Порт слушает только localhost.</p><h4>Сервер и подключения</h4><div class="srv"><span class="grow"><i class="dot"></i>Работает · <code>http://127.0.0.1:25143/mcp</code></span><button class="btn">Копировать</button></div><div class="list"><div class="ag "><div class="t"><b>Claude Code</b><small>Чтение, порядок и черновики · Работа, Личная</small></div><span class="muted small">был 5 мин назад</span><button class="btn ghost">Отозвать</button></div><div class="ag "><div class="t"><b>Codex</b><small>Чтение · Работа</small></div><span class="muted small">был 2 ч назад</span><button class="btn ghost">Отозвать</button></div><div class="ag "><div class="t"><b>OpenCode</b><small>Чтение · Личная</small></div><span class="muted small">ещё не обращался</span><button class="btn ghost">Отозвать</button></div></div><div class="acts"><button class="btn">Подключить агента</button></div></div><div class="scrim"><div class="modal" role="dialog" aria-label="Агент подключён"><h4>Агент подключён · шаг 2 из 2</h4><div class="mb"><h5>Токен «Claude Code»</h5><div class="tok"><input class="input" readonly value="dpsh_7Hq2Vx9KfT4mPz8LcR3w" aria-label="Токен"><button class="btn">Копировать</button></div><p class="small" style="color:var(--warn)"><b>Токен показывается один раз.</b> Потеряли — отзовите и подключите заново.</p><h5>Команда</h5><div data-tabs><div class="tabs" role="tablist"><button role="tab" aria-selected="true" tabindex="0" data-t="0">Claude Code</button><button role="tab" aria-selected="false" tabindex="-1" data-t="1">Codex</button><button role="tab" aria-selected="false" tabindex="-1" data-t="2">OpenCode</button><button role="tab" aria-selected="false" tabindex="-1" data-t="3">Claude Desktop</button><button role="tab" aria-selected="false" tabindex="-1" data-t="4">Другой</button></div>
+<div role="tabpanel" data-p="0"><div class="code"><button class="btn">Копировать</button><span class="c">claude mcp add --transport http --scope user depesha http://127.0.0.1:25143/mcp --header "Authorization: Bearer dpsh_7Hq2Vx9KfT4mPz8LcR3w"</span></div></div>
+<div role="tabpanel" data-p="1" hidden><div class="code"><button class="btn">Копировать</button><span class="c">export DEPESHA_TOKEN=dpsh_7Hq2Vx9KfT4mPz8LcR3w
+codex mcp add depesha --url http://127.0.0.1:25143/mcp --bearer-token-env-var DEPESHA_TOKEN</span></div></div>
+<div role="tabpanel" data-p="2" hidden><p class="small muted" style="margin:8px 0 0">Добавьте в opencode.json.</p><div class="code"><button class="btn">Копировать</button><span class="c">{"mcp":{"depesha":{"type":"remote","url":"http://127.0.0.1:25143/mcp","headers":{"Authorization":"Bearer dpsh_7Hq2Vx9KfT4mPz8LcR3w"}}}}</span></div></div>
+<div role="tabpanel" data-p="3" hidden><p class="small muted" style="margin:8px 0 0">Добавьте в claude_desktop_config.json. Нужен Node.js.</p><div class="code"><button class="btn">Копировать</button><span class="c">{"mcpServers":{"depesha":{"command":"npx","args":["-y","mcp-remote","http://127.0.0.1:25143/mcp","--header","Authorization:${DEPESHA_AUTH}"],"env":{"DEPESHA_AUTH":"Bearer dpsh_7Hq2Vx9KfT4mPz8LcR3w"}}}}</span></div></div>
+<div role="tabpanel" data-p="4" hidden><div class="code"><button class="btn">Копировать</button><span class="c">Адрес: http://127.0.0.1:25143/mcp
+Заголовок: Authorization: Bearer dpsh_7Hq2Vx9KfT4mPz8LcR3w</span></div></div></div></div><div class="mf"><span class="sp">Шаг 2 из 2</span><button class="btn primary focus">Готово</button></div></div></div></div></div></div>
+</div>
+
+<h2 class="screen" data-q="3.1" data-q-title="Агент подготовил ответ" data-variants="А,Б" data-recommended="А"><span class="n">3</span> Агент подготовил ответ</h2>
+<p class="lead"><b>Вопрос 3.1.</b> Что видит человек, когда агент с правом «черновики» написал ответ на письмо «Договор». В этот момент он уже печатает другое письмо — Ивану Смирнову. Агент отправить письмо не может в любом случае: черновик всегда ждёт человека.</p>
+<div class="cols">
+<div class="slot"><h3 class="v" data-q="3.1" data-variant="А">А. Тост, черновик лежит в «Черновиках» · <span class="rec">рекомендую</span><em>Тост внизу, как после своего действия; «Открыть» открывает черновик в окне написания по <kbd>Enter</kbd> на тосте. Окно, где человек печатает, не трогается, фокус остаётся в нём. В «Черновиках» вырос счётчик.</em></h3><div class="frame"><div class="mw"><div class="sb"><div class="mbx">Работа · ivan@example.com</div><a class="cur">Входящие<span>3</span></a><a class="ping">Черновики<span>2</span></a><a>Отправленные</a><a>Архив</a><a>Спам</a><div class="mbx">Личная · home@example.org</div><a>Входящие<span>1</span></a></div><div class="ls"><h6>Входящие · Работа</h6><div class="it cursor"><b>Анна Петрова</b><small style="color:var(--ink)">Договор</small><small>Добрый день! Прошу посмотреть правки…</small></div><div class="it "><b>Иван Смирнов</b><small style="color:var(--ink)">Счёт за ноябрь</small><small>Счёт во вложении…</small></div><div class="it "><b>Анна Петрова</b><small style="color:var(--ink)">Планёрка в четверг</small><small>Переношу на 11:00…</small></div><div class="it "><b>Иван Смирнов</b><small style="color:var(--ink)">Re: Смета</small><small>Согласовано, спасибо…</small></div><div class="it "><b>Анна Петрова</b><small style="color:var(--ink)">Отчёт квартала</small><small>Черновик отчёта…</small></div></div><div class="rd"><h6>Договор</h6><div class="muted small">Анна Петрова · ivan@example.com · 13:36</div><p>Добрый день! Прошу посмотреть правки в разделе 4 и подтвердить до пятницы. Если сроки не устраивают, напишите — обсудим.</p><p>Анна</p></div>
+ <div class="cmp"><header>Письмо Ивану Смирнову<span>–  ×</span></header><div class="r"><i>К:</i>Иван Смирнов</div><div class="r"><i>Тема:</i>Счёт за ноябрь</div><div class="bd focus" style="outline-offset:-2px">Иван, посмотрите счёт и подтвердите оплату до конца недели<span class="car"></span></div><footer><button class="btn primary">Отправить</button></footer></div>
+ <div class="toast" role="status"><span>Claude Code подготовил ответ: «Re: Договор»</span><button class="act focus">Открыть</button><button class="close" aria-label="Закрыть">×</button></div></div></div><p class="note">Тост живёт столько же, сколько прочие. Если человек его пропустил — черновик остаётся в «Черновиках».</p></div>
+<div class="slot"><h3 class="v" data-q="3.1" data-variant="Б">Б. Сразу открывается окно написания<em>Готовый ответ перед глазами, не нужно искать. Но окно появляется поверх того, что человек печатает: фокус и несколько нажатых клавиш уйдут в чужой текст, а письмо Ивану окажется под другим окном.</em></h3><div class="frame"><div class="mw"><div class="sb"><div class="mbx">Работа · ivan@example.com</div><a class="cur">Входящие<span>3</span></a><a class="ping">Черновики<span>2</span></a><a>Отправленные</a><a>Архив</a><a>Спам</a><div class="mbx">Личная · home@example.org</div><a>Входящие<span>1</span></a></div><div class="ls"><h6>Входящие · Работа</h6><div class="it cursor"><b>Анна Петрова</b><small style="color:var(--ink)">Договор</small><small>Добрый день! Прошу посмотреть правки…</small></div><div class="it "><b>Иван Смирнов</b><small style="color:var(--ink)">Счёт за ноябрь</small><small>Счёт во вложении…</small></div><div class="it "><b>Анна Петрова</b><small style="color:var(--ink)">Планёрка в четверг</small><small>Переношу на 11:00…</small></div><div class="it "><b>Иван Смирнов</b><small style="color:var(--ink)">Re: Смета</small><small>Согласовано, спасибо…</small></div><div class="it "><b>Анна Петрова</b><small style="color:var(--ink)">Отчёт квартала</small><small>Черновик отчёта…</small></div></div><div class="rd"><h6>Договор</h6><div class="muted small">Анна Петрова · ivan@example.com · 13:36</div><p>Добрый день! Прошу посмотреть правки в разделе 4 и подтвердить до пятницы. Если сроки не устраивают, напишите — обсудим.</p><p>Анна</p></div>
+ <div class="cmp dim"><header>Письмо Ивану Смирнову<span>–  ×</span></header><div class="r"><i>К:</i>Иван Смирнов</div><div class="r"><i>Тема:</i>Счёт за ноябрь</div><div class="bd">Иван, посмотрите счёт и подтвердите оплату до конца недели</div></div>
+ <div class="cmp big"><header>Re: Договор<span>–  □  ×</span></header><div class="r"><i>К:</i>Анна Петрова</div><div class="r"><i>Тема:</i>Re: Договор</div><div class="bd focus" style="outline-offset:-2px">Анна, добрый день! Правки в разделе 4 посмотрел, возражений нет. Подтверждаю сроки до пятницы.<br><br>Иван</div><footer><button class="btn primary">Отправить</button><span class="muted small" style="align-self:center">Подготовил Claude Code</span></footer></div></div></div><p class="note">Окно Б украло фокус: слово, которое человек набирал, ушло бы в ответ Анне.</p></div>
+</div>
+
+<h2 class="screen" data-q="4.1" data-q-title="Агент навёл порядок" data-variants="А,Б" data-recommended="А"><span class="n">4</span> Агент навёл порядок</h2>
+<p class="lead"><b>Вопрос 4.1.</b> Что видит человек, когда агент перенёс 12 писем из «Входящих» в «Архив». Агент не удаляет насовсем и не видит «Спам» и «Корзину».</p>
+<div class="cols">
+<div class="slot"><h3 class="v" data-q="4.1" data-variant="А">А. Тост «…перенёс 12 писем… · Отменить» · <span class="rec">рекомендую</span><em>Выглядит как после своего действия, но фраза начинается с имени агента. Кнопка «Отменить» возвращает все 12 писем. Клавиша <kbd>z</kbd> по-прежнему отменяет своё последнее действие человека, а не агента: отмену агента — только кнопкой тоста или из журнала.</em></h3><div class="frame"><div class="mw"><div class="sb"><div class="mbx">Работа · ivan@example.com</div><a class="cur">Входящие<span>3</span></a><a class="ping">Черновики<span>1</span></a><a>Отправленные</a><a>Архив</a><a>Спам</a><div class="mbx">Личная · home@example.org</div><a>Входящие<span>1</span></a></div><div class="ls"><h6>Входящие · Работа</h6><div class="it cursor"><b>Анна Петрова</b><small style="color:var(--ink)">Договор</small><small>Добрый день! Прошу посмотреть правки…</small></div><div class="it "><b>Иван Смирнов</b><small style="color:var(--ink)">Счёт за ноябрь</small><small>Счёт во вложении…</small></div><div class="it "><b>Анна Петрова</b><small style="color:var(--ink)">Планёрка в четверг</small><small>Переношу на 11:00…</small></div></div><div class="rd"><h6>Договор</h6><div class="muted small">Анна Петрова · ivan@example.com · 13:36</div><p>Добрый день! Прошу посмотреть правки в разделе 4 и подтвердить до пятницы. Если сроки не устраивают, напишите — обсудим.</p><p>Анна</p></div>
+ <div class="toast" role="status"><span>Claude Code перенёс 12 писем в «Архив»</span><button class="act focus">Отменить</button><button class="close" aria-label="Закрыть">×</button></div></div></div><p class="note">В списке уже 3 письма из 15; без тоста человек увидит просто исчезнувший список.</p></div>
+<div class="slot"><h3 class="v" data-q="4.1" data-variant="Б">Б. Без тоста, запись только в журнале плагина<em>Работа не отвлекает. Но письма пропали без объяснения, и узнать, почему, можно только в настройках плагина. Отмена там же, кнопкой в строке журнала.</em></h3><div class="frame"><div class="mw" style="height:200px"><div class="sb"><div class="mbx">Работа · ivan@example.com</div><a class="cur">Входящие<span>3</span></a><a class="ping">Черновики<span>1</span></a><a>Отправленные</a><a>Архив</a><a>Спам</a><div class="mbx">Личная · home@example.org</div><a>Входящие<span>1</span></a></div><div class="ls"><h6>Входящие · Работа</h6><div class="it cursor"><b>Анна Петрова</b><small style="color:var(--ink)">Договор</small><small>Добрый день! Прошу посмотреть правки…</small></div><div class="it "><b>Иван Смирнов</b><small style="color:var(--ink)">Счёт за ноябрь</small><small>Счёт во вложении…</small></div><div class="it "><b>Анна Петрова</b><small style="color:var(--ink)">Планёрка в четверг</small><small>Переношу на 11:00…</small></div></div><div class="rd"><h6>Договор</h6><div class="muted small">Анна Петрова · ivan@example.com · 13:36</div><p>Добрый день! Прошу посмотреть правки в разделе 4 и подтвердить до пятницы. Если сроки не устраивают, напишите — обсудим.</p><p>Анна</p></div></div><div style="height:12px"></div>
+ <div class="win"><nav><div class="ttl">Настройки</div><div class="srch">Найти настройку</div><div class="fade"><a>Клавиши</a></div><div class="g">Ящики</div><a>Ящики</a><div class="g">Плагины</div><a>Все плагины</a><a class="sub">Шаблоны</a><a class="sub cur" aria-current="page">ИИ-агенты</a></nav><div class="content"><h4>Журнал</h4><table class="jt"><tr><th>Время</th><th>Агент</th><th>Что сделал</th><th>Ящик</th><th>Результат</th><th></th></tr><tr class="hover"><td>14:02</td><td>Claude Code</td><td>перенёс 12 писем в «Архив»</td><td>Работа</td><td>готово</td><td><button class="btn focus" style="padding:1px 9px">Отменить</button></td></tr><tr><td>13:58</td><td>Claude Code</td><td>прочёл письмо</td><td>Работа</td><td>готово</td><td></td></tr><tr><td>13:51</td><td>Codex</td><td>искал письма</td><td>Работа</td><td>готово</td><td></td></tr></table></div></div></div><p class="note">Записи в журнале без текстов писем; журнал живёт до перезапуска Депеши.</p></div>
+</div>
+</div>
+<script>
+document.querySelectorAll("[data-x]").forEach(function(b){b.addEventListener("click",function(){var o=b.getAttribute("aria-expanded")!=="true";b.setAttribute("aria-expanded",o);b.closest(".agx").querySelector(".more").hidden=!o;});});
+document.querySelectorAll("[data-tabs]").forEach(function(box){
+ var tabs=[].slice.call(box.querySelectorAll("[role=tab]")),ps=[].slice.call(box.querySelectorAll("[role=tabpanel]"));
+ function sel(i){tabs.forEach(function(t,k){t.setAttribute("aria-selected",k===i);t.tabIndex=k===i?0:-1;});ps.forEach(function(p,k){p.hidden=k!==i;});tabs[i].focus();}
+ tabs.forEach(function(t,i){t.addEventListener("click",function(){sel(i);});t.addEventListener("keydown",function(e){var d=e.key==="ArrowRight"?1:e.key==="ArrowLeft"?-1:0;if(d){e.preventDefault();sel((i+d+tabs.length)%tabs.length);}});});
+});</script>
+<!-- mockup-kit:start -->
+<style>
+/* mockup-kit: панель «Ответы». Вставляется скриптом scripts/mockup-kit.mjs, не править в макетах. */
+html.mk-open body { margin-right: 372px; }
+@media (max-width: 1099px) { html.mk-open body { margin-right: 0; } }
+html.mk-noting, html.mk-noting * { cursor: crosshair !important; }
+html.mk-noting .mk-panel, html.mk-noting .mk-panel *, html.mk-noting .mk-tab { cursor: default !important; }
+.mk-panel, .mk-pop, .mk-tab, .mk-bar, .mk-pin, .mk-toast {
+  --mk-bg: #fbf9f4; --mk-ink: #1d232b; --mk-mut: #667080; --mk-line: #d4ccba; --mk-btn: #fff;
+  --mk-acc: #2e7d4f; --mk-acc-ink: #fff; --mk-hi: #e3f1e8; --mk-warn: #b3261e; --mk-field: #fff;
+  font: 13px/1.35 system-ui, "Segoe UI", Roboto, "Noto Sans", Arial, sans-serif;
+}
+body.night .mk-panel, body.night .mk-pop, body.night .mk-tab {
+  --mk-bg: #171a1f; --mk-ink: #e4e0d8; --mk-mut: #8f97a2; --mk-line: #323943; --mk-btn: #222831;
+  --mk-acc: #4aa070; --mk-acc-ink: #0e1713; --mk-hi: #1f3a2b; --mk-warn: #ef8a80; --mk-field: #1d2128;
+  color-scheme: dark;
+}
+.mk-panel *, .mk-pop * { box-sizing: border-box; }
+.mk-panel {
+  position: fixed; top: 0; right: 0; bottom: 0; width: 372px; z-index: 2147483000;
+  display: flex; flex-direction: column; background: var(--mk-bg); color: var(--mk-ink);
+  border-left: 1px solid var(--mk-line); box-shadow: -4px 0 18px rgba(0, 0, 0, .14);
+}
+.mk-panel[hidden] { display: none; }
+.mk-panel button, .mk-pop button, .mk-tab {
+  font: inherit; color: var(--mk-ink); background: var(--mk-btn); border: 1px solid var(--mk-line);
+  border-radius: 6px; padding: 3px 9px; cursor: pointer;
+}
+.mk-panel button:hover, .mk-pop button:hover, .mk-tab:hover { border-color: var(--mk-acc); }
+.mk-panel button:focus-visible, .mk-pop button:focus-visible, .mk-tab:focus-visible,
+.mk-item:focus-visible, .mk-pin:focus-visible { outline: 2px solid var(--mk-acc); outline-offset: 1px; }
+.mk-panel button[aria-pressed="true"], .mk-pop button.mk-main {
+  background: var(--mk-acc); color: var(--mk-acc-ink); border-color: var(--mk-acc);
+}
+.mk-panel input, .mk-panel textarea, .mk-pop textarea {
+  font: inherit; color: var(--mk-ink); background: var(--mk-field); border: 1px solid var(--mk-line);
+  border-radius: 6px; padding: 4px 7px; width: 100%; resize: vertical;
+}
+.mk-panel input:focus, .mk-panel textarea:focus, .mk-pop textarea:focus { outline: 2px solid var(--mk-acc); outline-offset: -1px; }
+.mk-head { padding: 10px 12px 8px; border-bottom: 1px solid var(--mk-line); display: flex; gap: 8px; align-items: baseline; }
+.mk-head b { font-size: 15px; }
+.mk-head .mk-file { color: var(--mk-mut); font-size: 12px; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mk-hint { padding: 5px 12px; color: var(--mk-mut); font-size: 11.5px; border-bottom: 1px solid var(--mk-line); }
+.mk-hint kbd { font: inherit; font-family: ui-monospace, Consolas, monospace; border: 1px solid var(--mk-line); border-radius: 4px; padding: 0 4px; background: var(--mk-btn); }
+.mk-scroll { flex: 1; overflow-y: auto; min-height: 0; }
+.mk-item { padding: 8px 12px; border-bottom: 1px solid var(--mk-line); outline: none; }
+.mk-item:focus { background: var(--mk-hi); box-shadow: inset 3px 0 0 var(--mk-acc); }
+.mk-item.mk-closed { opacity: .5; }
+.mk-item .mk-line { display: flex; gap: 6px; align-items: baseline; }
+.mk-num { font-family: ui-monospace, Consolas, monospace; font-weight: 700; color: var(--mk-ink); text-decoration: none; border-bottom: 1px dashed var(--mk-mut); cursor: pointer; }
+.mk-ttl { flex: 1; min-width: 0; }
+.mk-stat { font-family: ui-monospace, Consolas, monospace; font-size: 12px; color: var(--mk-mut); white-space: nowrap; }
+.mk-item.mk-done .mk-stat { color: var(--mk-acc); font-weight: 700; }
+.mk-vs { display: flex; flex-wrap: wrap; gap: 4px; margin: 6px 0 4px; }
+.mk-vs button { min-width: 34px; }
+.mk-item textarea { display: block; margin-top: 4px; height: 28px; min-height: 28px; }
+.mk-item input { margin-top: 4px; }
+.mk-sec { padding: 8px 12px 4px; font-weight: 700; color: var(--mk-mut); font-size: 11.5px; text-transform: uppercase; letter-spacing: .05em; }
+.mk-note { display: flex; gap: 6px; padding: 4px 12px; align-items: baseline; }
+.mk-note a { cursor: pointer; color: var(--mk-warn); font-weight: 700; }
+.mk-note span { flex: 1; min-width: 0; }
+.mk-note small { color: var(--mk-mut); }
+.mk-foot { border-top: 1px solid var(--mk-line); padding: 8px 12px 10px; display: flex; flex-direction: column; gap: 6px; background: var(--mk-bg); }
+.mk-count { font-weight: 700; }
+.mk-row { display: flex; flex-wrap: wrap; gap: 4px; }
+.mk-sum { height: 84px; font-family: ui-monospace, Consolas, monospace; font-size: 12px; }
+.mk-tab { position: fixed; right: 0; top: 40%; z-index: 2147483000; border-radius: 6px 0 0 6px; padding: 8px 6px; writing-mode: vertical-rl; box-shadow: -2px 0 8px rgba(0, 0, 0, .15); }
+.mk-tab[hidden] { display: none; }
+
+/* рядом с вариантами и вопросами на самом макете (страница светлая в любой теме) */
+.mk-bar { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 0 10px 0 0; flex: 0 0 auto; font-weight: 400; letter-spacing: 0; text-transform: none; }
+.mk-bar button { font: inherit; font-size: 12px; font-weight: 600; color: #1d232b; background: #fff; border: 1px solid #2e7d4f; border-radius: 6px; padding: 2px 10px; cursor: pointer; }
+.mk-bar button[aria-pressed="true"] { background: #2e7d4f; color: #fff; }
+.mk-bar input { font: inherit; font-size: 12px; width: 170px; color: #1d232b; background: #fff; border: 1px solid #b5ae9f; border-radius: 6px; padding: 2px 6px; }
+.mk-bar .mk-stat { color: #2e7d4f; font-weight: 700; }
+.mk-sel { outline: 2px solid #2e7d4f; outline-offset: 3px; border-radius: 6px; }
+.mk-flash { animation: mk-flash 1.4s ease-out; }
+@keyframes mk-flash { 0%, 40% { background: rgba(46, 125, 79, .28); } 100% { background: transparent; } }
+.mk-target { outline: 2px dashed #b3261e !important; outline-offset: 2px; }
+
+.mk-pin {
+  position: absolute; z-index: 2147482000; width: 20px; height: 20px; padding: 0; border-radius: 50%;
+  background: #b3261e; color: #fff; border: 2px solid #fff; font-size: 11px; font-weight: 700; line-height: 16px;
+  text-align: center; cursor: pointer; box-shadow: 0 1px 4px rgba(0, 0, 0, .4);
+}
+.mk-pop {
+  position: fixed; z-index: 2147483100; width: 300px; padding: 8px; background: var(--mk-bg); color: var(--mk-ink);
+  border: 1px solid var(--mk-line); border-radius: 8px; box-shadow: 0 6px 24px rgba(0, 0, 0, .3);
+  display: flex; flex-direction: column; gap: 6px;
+}
+.mk-pop small { color: var(--mk-mut); }
+.mk-pop textarea { height: 84px; }
+.mk-pop .mk-row { justify-content: flex-end; }
+.mk-toast { position: fixed; left: 50%; bottom: 20px; transform: translateX(-50%); z-index: 2147483200; background: #1d232b; color: #fff; padding: 6px 14px; border-radius: 6px; }
+</style>
+<script>
+/* mockup-kit: ответы и заметки в макете. Вставляется скриптом scripts/mockup-kit.mjs; описание — design/mockups/README.md. */
+(function () {
+  "use strict";
+  var doc = document;
+  var FILE = decodeURIComponent(location.pathname.split("/").pop() || "mockup");
+  var KEY = "mockup-kit:" + FILE;
+  var TOGGLE_CODE = "Backquote"; // клавиша ` (на русской раскладке — ё); в макетах 0.8.0 не занята
+  var RU_BY_CODE = { KeyF: "А", Comma: "Б", KeyD: "В", KeyU: "Г" }; // буквы А/Б/В/Г при латинской раскладке
+
+  function $(s, r) { return (r || doc).querySelector(s); }
+  function $$(s, r) { return Array.prototype.slice.call((r || doc).querySelectorAll(s)); }
+  function h(tag, attrs, text) {
+    var e = doc.createElement(tag);
+    e.setAttribute("data-mk", "");
+    for (var k in attrs || {}) e.setAttribute(k, attrs[k]);
+    if (text != null) e.textContent = text;
+    return e;
+  }
+  function oneLine(s) { return String(s || "").replace(/\s+/g, " ").trim(); }
+  function typing(t) { return !!t && (/^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName) || t.isContentEditable); }
+  function inLive(t) { return !!(t && t.closest && !t.closest("[data-mk]") && t.closest(".stage, [tabindex]")); }
+
+  // ---------- состояние ----------
+  var PANEL_W = 372, NARROW = 1100; // уже NARROW панель лежит поверх страницы и по умолчанию свёрнута
+  var S = { a: {}, n: [], open: innerWidth >= NARROW };
+  var mem = null;
+  function load() {
+    var raw = null;
+    try { raw = localStorage.getItem(KEY); } catch (e) { raw = mem; }
+    if (!raw) return;
+    try {
+      var d = JSON.parse(raw);
+      if (d && typeof d.a === "object" && Array.isArray(d.n)) { S.a = d.a; S.n = d.n; if (typeof d.open === "boolean") S.open = d.open; }
+    } catch (e) { /* битые данные игнорируем */ }
+  }
+  function save() {
+    var raw = JSON.stringify({ kit: 1, mockup: FILE, open: S.open, a: S.a, n: S.n });
+    try { localStorage.setItem(KEY, raw); } catch (e) { mem = raw; }
+  }
+  function ans(id) { return S.a[id] || (S.a[id] = { v: [], own: "", c: "" }); }
+  function answered(id) { var a = S.a[id]; return !!a && (a.v.length > 0 || oneLine(a.own) !== ""); }
+
+  // ---------- разбор разметки ----------
+  var Q = [], QM = {};
+  function collect() {
+    $$("[data-q]").forEach(function (el) {
+      var id = el.getAttribute("data-q");
+      var q = QM[id];
+      if (!q) { q = QM[id] = { id: id, title: "", rec: "", vars: [], els: [], vels: [], rows: [], closed: false, btns: [], inputs: [], stats: [] }; Q.push(q); }
+      if (el.hasAttribute("data-q-title") && !q.title) q.title = el.getAttribute("data-q-title");
+      if (el.hasAttribute("data-recommended") && !q.rec) q.rec = el.getAttribute("data-recommended");
+      if (el.hasAttribute("data-q-closed")) q.closed = true;
+      (el.getAttribute("data-variants") || "").split(",").forEach(function (v) { v = v.trim(); if (v && q.vars.indexOf(v) < 0) q.vars.push(v); });
+      var v = el.getAttribute("data-variant");
+      if (v) { if (q.vars.indexOf(v) < 0) q.vars.push(v); q.vels.push({ v: v, el: el }); }
+      else if (el.tagName === "TR") q.rows.push(el);
+      else q.els.push(el);
+    });
+    Q.sort(function (a, b) { return a.id.localeCompare(b.id, "ru", { numeric: true }); });
+  }
+  function recList(q) {
+    return q.rec.split(/[+,\s]+/).filter(function (v) { return q.vars.indexOf(v) >= 0; });
+  }
+  function target(q, v) {
+    if (v) for (var i = 0; i < q.vels.length; i++) if (q.vels[i].v === v) return q.vels[i].el;
+    return q.els[0] || (q.vels[0] && q.vels[0].el) || q.rows[0] || null;
+  }
+
+  // ---------- действия над ответами ----------
+  function pick(q, v, multi) {
+    var a = ans(q.id), i = a.v.indexOf(v);
+    if (multi) { if (i >= 0) a.v.splice(i, 1); else a.v.push(v); }
+    else a.v = i >= 0 && a.v.length === 1 ? [] : [v];
+    a.v.sort(function (x, y) { return q.vars.indexOf(x) - q.vars.indexOf(y); });
+    changed();
+  }
+  function clearAnswer(q) { S.a[q.id] = { v: [], own: "", c: (S.a[q.id] || {}).c || "" }; ownOpen[q.id] = false; changed(); }
+  var ownOpen = {};
+
+  function statText(q) {
+    var a = S.a[q.id], p = [];
+    if (a && a.v.length) p.push(a.v.join("+"));
+    if (a && oneLine(a.own)) p.push("свой");
+    return p.length ? p.join(" + ") : "—";
+  }
+
+  function summary() {
+    var out = ["Макет: " + FILE], miss = [];
+    Q.forEach(function (q) {
+      if (q.closed) return;
+      var a = S.a[q.id], c = a ? oneLine(a.c) : "", parts = [];
+      if (!answered(q.id)) {
+        miss.push(q.id);
+        if (c) out.push(q.id + " (без выбора) — " + c);
+        return;
+      }
+      if (a.v.length) parts.push(a.v.join("+"));
+      if (oneLine(a.own)) parts.push("свой: " + oneLine(a.own));
+      out.push(q.id + " " + parts.join(", ") + (c ? " — " + c : ""));
+    });
+    if (miss.length) out.push("Без ответа: " + miss.join(", "));
+    var notes = S.n.filter(function (n) { return oneLine(n.text); });
+    if (notes.length) {
+      out.push("Заметки:");
+      notes.forEach(function (n) { out.push("- [" + noteCtx(n) + "] " + oneLine(n.text)); });
+    }
+    return out.join("\n");
+  }
+  function noteCtx(n) {
+    var tail = [n.ref, n.quote ? "«" + n.quote + "»" : ""].filter(Boolean).join(" ");
+    return [n.screen, tail].filter(Boolean).join(", ");
+  }
+
+  // ---------- интерфейс на самом макете ----------
+  function mkBar(q, v) {
+    var bar = h("span", { class: "mk-bar" });
+    if (v) {
+      var b = h("button", { type: "button", "aria-pressed": "false", title: "Выбрать вариант; Shift+щелчок — несколько вариантов" }, "Выбрать " + q.id + " " + v);
+      b.addEventListener("click", function (e) { pick(q, v, e.shiftKey || e.ctrlKey); });
+      q.btns.push({ el: b, v: v });
+      bar.appendChild(b);
+    } else {
+      var st = h("span", { class: "mk-stat" });
+      q.stats.push(st);
+      bar.appendChild(st);
+    }
+    var inp = h("input", { type: "text", placeholder: "Комментарий к " + q.id + "…", "aria-label": "Комментарий к вопросу " + q.id });
+    inp.addEventListener("input", function () { ans(q.id).c = inp.value; changed(inp); });
+    q.inputs.push(inp);
+    bar.appendChild(inp);
+    return bar;
+  }
+  function injectBars() {
+    Q.forEach(function (q) {
+      q.vels.forEach(function (x) {
+        var bar = mkBar(q, x.v);
+        x.el.insertBefore(bar, x.el.firstChild);
+      });
+      q.els.forEach(function (el) {
+        var bar = mkBar(q, null);
+        el.insertBefore(bar, el.firstChild);
+      });
+    });
+  }
+
+  // ---------- панель ----------
+  var panel, tab, listEl, notesEl, countEl, sumEl, rec, lastItem = null;
+  function chip(label, extra) { return h("button", Object.assign({ type: "button", "aria-pressed": "false" }, extra || {}), label); }
+  function buildItem(q) {
+    var it = h("div", { class: "mk-item", tabindex: "-1", "data-id": q.id });
+    var line = h("div", { class: "mk-line" });
+    var num = h("a", { class: "mk-num", title: "Перейти к вопросу" }, q.id);
+    num.addEventListener("click", function () { go(target(q)); });
+    var ttl = h("span", { class: "mk-ttl" }, (q.closed ? "снят · " : "") + (q.title || ""));
+    var st = h("span", { class: "mk-stat" });
+    q.itemStat = st;
+    line.appendChild(num); line.appendChild(ttl); line.appendChild(st);
+    it.appendChild(line);
+    var vs = h("div", { class: "mk-vs" });
+    q.pbtns = [];
+    q.vars.forEach(function (v) {
+      var isRec = recList(q).indexOf(v) >= 0;
+      var b = chip(v + (isRec ? " ★" : ""), { title: (isRec ? "Рекомендую. " : "") + "Shift+щелчок — несколько вариантов; Alt+щелчок — перейти к варианту" });
+      b.addEventListener("click", function (e) {
+        if (e.altKey) { go(target(q, v)); return; }
+        pick(q, v, e.shiftKey || e.ctrlKey);
+      });
+      q.pbtns.push({ el: b, v: v });
+      vs.appendChild(b);
+    });
+    q.ownBtn = chip("свой", { title: "Ответить своим вариантом текстом" });
+    q.ownBtn.addEventListener("click", function () {
+      ownOpen[q.id] = !ownOpen[q.id] && !oneLine(ans(q.id).own);
+      if (!ownOpen[q.id]) ans(q.id).own = "";
+      changed();
+      if (ownOpen[q.id]) q.ownIn.focus();
+    });
+    vs.appendChild(q.ownBtn);
+    it.appendChild(vs);
+    q.ownIn = h("input", { type: "text", placeholder: "Свой вариант…", "aria-label": "Свой вариант " + q.id });
+    q.ownIn.addEventListener("input", function () { ans(q.id).own = q.ownIn.value; changed(q.ownIn); });
+    it.appendChild(q.ownIn);
+    q.ta = h("textarea", { rows: "1", placeholder: "Комментарий (Enter — сюда, Esc — назад)", "aria-label": "Комментарий " + q.id });
+    q.ta.addEventListener("input", function () { ans(q.id).c = q.ta.value; changed(q.ta); });
+    it.appendChild(q.ta);
+    q.item = it;
+    it.addEventListener("focus", function () { lastItem = it; });
+    return it;
+  }
+  function buildPanel() {
+    panel = h("aside", { class: "mk-panel", "aria-label": "Ответы" });
+    var head = h("div", { class: "mk-head" });
+    head.appendChild(h("b", {}, "Ответы"));
+    head.appendChild(h("span", { class: "mk-file" }, FILE));
+    var pinBtn = h("button", { type: "button", title: "Поставить заметку: следующий щелчок по макету (клавиша N)" }, "📌 Заметка");
+    pinBtn.addEventListener("click", function () { setNoting(!noting); });
+    noteBtn = pinBtn;
+    head.appendChild(pinBtn);
+    var close = h("button", { type: "button", title: "Свернуть (клавиша `)" }, "Свернуть");
+    close.addEventListener("click", function () { setOpen(false); });
+    head.appendChild(close);
+    panel.appendChild(head);
+    var hint = h("div", { class: "mk-hint" });
+    hint.innerHTML = "<kbd>`</kbd> панель · <kbd>↑</kbd><kbd>↓</kbd> вопросы · <kbd>А</kbd><kbd>Б</kbd><kbd>В</kbd> или <kbd>1</kbd><kbd>2</kbd> вариант (с Shift — несколько) · <kbd>Enter</kbd> комментарий · <kbd>Del</kbd> очистить · <kbd>N</kbd> или «📌 Заметка», затем щелчок по макету (или <kbd>Alt</kbd>+щелчок) — заметка";
+    panel.appendChild(hint);
+    var sc = h("div", { class: "mk-scroll" });
+    listEl = h("div", { class: "mk-list" });
+    Q.forEach(function (q) { listEl.appendChild(buildItem(q)); });
+    sc.appendChild(listEl);
+    sc.appendChild(h("div", { class: "mk-sec" }, "Заметки"));
+    notesEl = h("div", { class: "mk-notes" });
+    sc.appendChild(notesEl);
+    panel.appendChild(sc);
+    var foot = h("div", { class: "mk-foot" });
+    countEl = h("div", { class: "mk-count" });
+    foot.appendChild(countEl);
+    rec = h("button", { type: "button" }, "Взять рекомендации для неотвеченных");
+    rec.addEventListener("click", takeRecs);
+    foot.appendChild(rec);
+    sumEl = h("textarea", { class: "mk-sum", readonly: "", "aria-label": "Сводка" });
+    foot.appendChild(sumEl);
+    var row = h("div", { class: "mk-row" });
+    var copy = h("button", { type: "button", "aria-pressed": "false" }, "Скопировать");
+    copy.addEventListener("click", function () { copyText(sumEl.value, copy); });
+    var exp = h("button", { type: "button" }, "Экспорт JSON");
+    exp.addEventListener("click", exportJson);
+    var imp = h("button", { type: "button" }, "Импорт JSON");
+    var file = h("input", { type: "file", accept: "application/json,.json", hidden: "" });
+    imp.addEventListener("click", function () { file.click(); });
+    file.addEventListener("change", function () { importJson(file); });
+    var rst = h("button", { type: "button" }, "Сбросить");
+    rst.addEventListener("click", resetAll);
+    [copy, exp, imp, rst, file].forEach(function (b) { row.appendChild(b); });
+    foot.appendChild(row);
+    panel.appendChild(foot);
+    doc.body.appendChild(panel);
+
+    tab = h("button", { type: "button", class: "mk-tab", title: "Открыть панель (клавиша `)" });
+    tab.addEventListener("click", function () { setOpen(true); });
+    doc.body.appendChild(tab);
+    panel.addEventListener("keydown", panelKeys);
+  }
+  function setOpen(v, focus) {
+    S.open = v;
+    panel.hidden = !v;
+    tab.hidden = v;
+    doc.documentElement.classList.toggle("mk-open", v);
+    shiftFixed();
+    save();
+    layout();
+    if (v && focus !== false) {
+      var it = lastItem || (Q[0] && Q[0].item);
+      if (it) it.focus({ preventScroll: false });
+    } else if (!v && panel.contains(doc.activeElement)) doc.activeElement.blur();
+  }
+  // Элементы макета с position:fixed и right в px (верхние панели переключателей) сдвигаются вместе со страницей.
+  // Макеты шире свободного места (.doc: 1180 и 1400 px): содержимое масштабируется (zoom у детей body), чтобы правый край не уходил под панель.
+  var shifted = [], zoomed = [];
+  function shiftFixed() {
+    var on = S.open && innerWidth >= NARROW, z = 1;
+    shifted.forEach(function (s) { s.el.style.right = s.orig; });
+    shifted = [];
+    zoomed.forEach(function (el) { el.style.zoom = ""; });
+    zoomed = [];
+    if (!on) return;
+    var free = innerWidth - PANEL_W, need = doc.documentElement.scrollWidth;
+    if (need > free) {
+      z = Math.max(0.5, free / need);
+      Array.prototype.slice.call(doc.body.children).forEach(function (el) {
+        if (el.hasAttribute("data-mk") || /^(SCRIPT|STYLE)$/.test(el.tagName)) return;
+        el.style.zoom = String(z); zoomed.push(el);
+      });
+      layout();
+    }
+    $$("body *").forEach(function (el) {
+      if (el.closest("[data-mk]")) return;
+      var cs = getComputedStyle(el);
+      if (cs.position !== "fixed") return;
+      var r = parseFloat(cs.right);
+      if (isNaN(r) || r > 100) return; // только прижатые к правому краю
+      shifted.push({ el: el, orig: el.style.right });
+      el.style.right = (r + PANEL_W / z) + "px";
+    });
+  }
+  function go(el) {
+    if (!el) return;
+    el.scrollIntoView({ block: "center", behavior: "smooth" });
+    el.classList.remove("mk-flash"); void el.offsetWidth; el.classList.add("mk-flash");
+    setTimeout(function () { el.classList.remove("mk-flash"); }, 1500);
+  }
+  function takeRecs() {
+    var n = 0;
+    Q.forEach(function (q) {
+      if (q.closed || answered(q.id)) return;
+      var r = recList(q);
+      if (r.length) { ans(q.id).v = r; n++; }
+    });
+    changed();
+    toast(n ? "Рекомендации взяты: " + n : "Нечего брать: все отвечены или рекомендаций нет");
+  }
+
+  // ---------- клавиши ----------
+  function variantFor(q, e) {
+    var k = e.key, i;
+    for (i = 0; i < q.vars.length; i++) if (q.vars[i].toLowerCase() === k.toLowerCase()) return q.vars[i];
+    if (/^[A-Za-z]$/.test(k) && RU_BY_CODE[e.code] && q.vars.indexOf(RU_BY_CODE[e.code]) >= 0) return RU_BY_CODE[e.code];
+    if (/^[1-9]$/.test(k) && q.vars[+k - 1]) return q.vars[+k - 1];
+    return null;
+  }
+  function panelKeys(e) {
+    var t = e.target;
+    if (typing(t)) {
+      if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); var it0 = t.closest(".mk-item"); if (it0) it0.focus(); }
+      return;
+    }
+    if (!e.ctrlKey && !e.altKey && !e.metaKey && (e.code === "KeyN" || e.key === "n" || e.key === "т")) {
+      e.preventDefault(); setNoting(!noting); return;
+    }
+    if (e.key === "Escape" && noting) { e.preventDefault(); setNoting(false); return; }
+    var it = t.closest && t.closest(".mk-item");
+    if (!it) return;
+    var q = QM[it.getAttribute("data-id")], idx = Q.indexOf(q);
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      e.preventDefault();
+      var n = Q[Math.max(0, Math.min(Q.length - 1, idx + (e.key === "ArrowDown" ? 1 : -1)))];
+      n.item.focus();
+    } else if (e.key === "Enter") {
+      e.preventDefault(); q.ta.focus();
+    } else if (e.key === "Delete" || e.key === "Backspace") {
+      e.preventDefault(); clearAnswer(q);
+    } else if (e.key === "Escape") {
+      e.preventDefault(); setOpen(false);
+    } else if (!e.ctrlKey && !e.altKey && !e.metaKey && e.key.length === 1) {
+      var v = variantFor(q, e);
+      if (v) { e.preventDefault(); pick(q, v, e.shiftKey); }
+    }
+  }
+  doc.addEventListener("keydown", function (e) {
+    if (!panel || e.code !== TOGGLE_CODE || e.ctrlKey || e.altKey || e.metaKey) return;
+    if (typing(e.target) || inLive(e.target)) return;
+    e.preventDefault();
+    setOpen(!S.open);
+  });
+
+  // ---------- заметки Alt+щелчок ----------
+  var layer, pop = null;
+  function pathOf(el) {
+    var parts = [];
+    while (el && el !== doc.body) {
+      var sibs = Array.prototype.filter.call(el.parentNode.children, function (c) { return !c.hasAttribute("data-mk"); });
+      parts.unshift(sibs.indexOf(el));
+      el = el.parentNode;
+    }
+    return parts.join("/");
+  }
+  function resolve(path) {
+    var el = doc.body, ix = path === "" ? [] : path.split("/");
+    for (var i = 0; i < ix.length; i++) {
+      var sibs = Array.prototype.filter.call(el.children, function (c) { return !c.hasAttribute("data-mk"); });
+      el = sibs[+ix[i]];
+      if (!el) return null;
+    }
+    return el;
+  }
+  function before(a, b) { return !!(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING); }
+  function lastBefore(list, el) {
+    var r = null;
+    for (var i = 0; i < list.length; i++) { if (list[i] === el || before(list[i], el)) r = list[i]; else break; }
+    return r;
+  }
+  function describe(el) {
+    var h2s = $$("h2").filter(function (x) { return !x.closest("[data-mk]") && !x.closest(".qs"); });
+    var h2 = lastBefore(h2s, el), screen = "";
+    if (h2) {
+      var tx = oneLine(h2.textContent), m = /^Экран\s+(\d+)/i.exec(tx);
+      screen = m ? "экран " + m[1] : tx.slice(0, 40);
+    }
+    var ref = "", own = el.closest("[data-variant],[data-q]:not(tr)");
+    if (!own) {
+      var all = $$("[data-q]:not(tr)").filter(function (x) { return !x.closest("[data-mk]"); });
+      own = lastBefore(all, el);
+      if (own && h2 && !before(h2, own) && own !== h2) own = null; // вопрос из предыдущего экрана не подходит
+    }
+    if (own) ref = own.getAttribute("data-q") + (own.getAttribute("data-variant") ? " " + own.getAttribute("data-variant") : "");
+    var clone = el.cloneNode(true);
+    $$("[data-mk]", clone).forEach(function (x) { x.remove(); });
+    var quote = oneLine(clone.textContent);
+    if (quote.length > 40) quote = quote.slice(0, 40).trim() + "…";
+    return { screen: screen, ref: ref, quote: quote };
+  }
+  function closePop(keep) {
+    if (!pop) return;
+    var t = pop.targetEl;
+    if (t) t.classList.remove("mk-target");
+    pop.remove(); pop = null;
+    if (!keep) layout();
+  }
+  function openPop(note, isNew, el) {
+    closePop(true);
+    pop = h("div", { class: "mk-pop", role: "dialog", "aria-label": "Заметка" });
+    pop.targetEl = el;
+    if (el) el.classList.add("mk-target");
+    pop.appendChild(h("small", {}, noteCtx(note) || "заметка"));
+    var ta = h("textarea", { "aria-label": "Текст заметки", placeholder: "Что здесь не так или что поправить" });
+    ta.value = note.text || "";
+    pop.appendChild(ta);
+    var row = h("div", { class: "mk-row" });
+    var del = h("button", { type: "button" }, "Удалить");
+    var cancel = h("button", { type: "button" }, "Закрыть");
+    var ok = h("button", { type: "button", class: "mk-main" }, "Сохранить");
+    function commit() {
+      var text = ta.value.trim();
+      var i = S.n.indexOf(note);
+      if (text) { note.text = text; if (i < 0) S.n.push(note); }
+      else if (i >= 0) S.n.splice(i, 1);
+      closePop(true); notesChanged();
+    }
+    ok.addEventListener("click", commit);
+    cancel.addEventListener("click", function () { closePop(); });
+    del.addEventListener("click", function () {
+      var i = S.n.indexOf(note); if (i >= 0) S.n.splice(i, 1);
+      closePop(true); notesChanged();
+    });
+    ta.addEventListener("keydown", function (e) {
+      e.stopPropagation();
+      if (e.key === "Escape") { e.preventDefault(); closePop(); }
+      else if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); commit(); }
+    });
+    [del, cancel, ok].forEach(function (b) { row.appendChild(b); });
+    pop.appendChild(row);
+    doc.body.appendChild(pop);
+    var r = el ? el.getBoundingClientRect() : { left: 100, bottom: 100, top: 100 };
+    var x = Math.max(8, Math.min(r.left, innerWidth - (S.open ? 372 : 0) - 320));
+    var y = r.bottom + 8 > innerHeight - 190 ? Math.max(8, r.top - 190) : r.bottom + 8;
+    pop.style.left = x + "px"; pop.style.top = y + "px";
+    ta.focus();
+  }
+  var noting = false, noteBtn = null;
+  function setNoting(v) {
+    noting = v;
+    doc.documentElement.classList.toggle("mk-noting", v);
+    if (noteBtn) noteBtn.setAttribute("aria-pressed", v ? "true" : "false");
+    if (v) toast("Щелкните по макету, чтобы поставить заметку · Esc — отмена");
+  }
+  doc.addEventListener("keydown", function (e) {
+    if (noting && e.key === "Escape" && !(pop && pop.contains(e.target))) { e.preventDefault(); e.stopPropagation(); setNoting(false); }
+  }, true);
+  doc.addEventListener("click", function (e) {
+    if ((!e.altKey && !noting) || !e.target.closest || e.target.closest("[data-mk]")) return;
+    setNoting(false);
+    e.preventDefault(); e.stopPropagation();
+    var el = e.target, d = describe(el);
+    openPop({ path: pathOf(el), tag: el.tagName, screen: d.screen, ref: d.ref, quote: d.quote, text: "" }, true, el);
+  }, true);
+
+  function notesChanged() { save(); renderNotes(); layout(); refresh(); }
+  function renderNotes() {
+    notesEl.textContent = "";
+    var pins = $$(".mk-pin");
+    pins.forEach(function (p) { p.remove(); });
+    if (!S.n.length) { notesEl.appendChild(h("div", { class: "mk-note" }, "Нет. Кнопка «📌 Заметка» или N, затем щелчок по макету (или Alt+щелчок).")); }
+    S.n.forEach(function (n, i) {
+      var row = h("div", { class: "mk-note" });
+      var num = h("a", { title: "Показать на макете" }, String(i + 1));
+      num.addEventListener("click", function () { var t = resolve(n.path); if (t) go(t); else openPop(n, false, null); });
+      var sp = h("span", {}, oneLine(n.text));
+      var sm = h("small", {}, " " + noteCtx(n));
+      sp.appendChild(sm);
+      var edit = h("button", { type: "button", title: "Изменить" }, "✎");
+      edit.addEventListener("click", function () { openPop(n, false, resolve(n.path)); });
+      row.appendChild(num); row.appendChild(sp); row.appendChild(edit);
+      notesEl.appendChild(row);
+      var pin = h("button", { type: "button", class: "mk-pin", title: oneLine(n.text), "aria-label": "Заметка " + (i + 1) }, String(i + 1));
+      pin.addEventListener("click", function () { openPop(n, false, resolve(n.path)); });
+      pin.noteRef = n;
+      layer.appendChild(pin);
+    });
+    layout();
+  }
+  function layout() {
+    if (!layer) return;
+    $$(".mk-pin", layer).forEach(function (pin) {
+      var el = resolve(pin.noteRef.path);
+      if (!el) { pin.style.display = "none"; return; }
+      var r = el.getBoundingClientRect();
+      if (!r.width && !r.height) { pin.style.display = "none"; return; }
+      pin.style.display = "";
+      pin.style.left = Math.max(2, r.left + scrollX - 8) + "px";
+      pin.style.top = (r.top + scrollY - 8) + "px";
+    });
+  }
+
+  // ---------- обновление ----------
+  function changed(skip) { save(); refresh(skip); }
+  function setVal(inp, val, skip) { if (inp !== skip && inp !== doc.activeElement && inp.value !== val) inp.value = val; }
+  function refresh(skip) {
+    var done = 0, total = 0;
+    Q.forEach(function (q) {
+      var a = S.a[q.id] || { v: [], own: "", c: "" };
+      q.btns.forEach(function (b) { b.el.setAttribute("aria-pressed", a.v.indexOf(b.v) >= 0 ? "true" : "false"); });
+      q.pbtns.forEach(function (b) { b.el.setAttribute("aria-pressed", a.v.indexOf(b.v) >= 0 ? "true" : "false"); });
+      q.vels.forEach(function (x) { x.el.classList.toggle("mk-sel", a.v.indexOf(x.v) >= 0); });
+      var st = statText(q);
+      q.stats.forEach(function (s) { s.textContent = st === "—" ? "" : "ответ: " + st; });
+      q.itemStat.textContent = st;
+      var ok = answered(q.id);
+      q.item.classList.toggle("mk-done", ok);
+      q.item.classList.toggle("mk-closed", q.closed);
+      q.ownBtn.setAttribute("aria-pressed", oneLine(a.own) ? "true" : "false");
+      q.ownIn.style.display = ownOpen[q.id] || oneLine(a.own) ? "" : "none";
+      setVal(q.ownIn, a.own, skip);
+      setVal(q.ta, a.c, skip);
+      q.inputs.forEach(function (i) { setVal(i, a.c, skip); });
+      if (!q.closed) { total++; if (ok) done++; }
+    });
+    countEl.textContent = "отвечено " + done + " из " + total;
+    tab.textContent = "Ответы · " + done + "/" + total;
+    sumEl.value = summary();
+  }
+
+  // ---------- копирование, экспорт, импорт, сброс ----------
+  var toastEl = null;
+  function toast(msg) {
+    if (toastEl) toastEl.remove();
+    toastEl = h("div", { class: "mk-toast", role: "status" }, msg);
+    doc.body.appendChild(toastEl);
+    var t = toastEl;
+    setTimeout(function () { if (t.parentNode) t.remove(); }, 2200);
+  }
+  function copyText(text, btn) {
+    function fallback() {
+      sumEl.focus(); sumEl.select();
+      var ok = false;
+      try { ok = doc.execCommand("copy"); } catch (e) { ok = false; }
+      toast(ok ? "Сводка скопирована" : "Не удалось скопировать — выделено, нажмите Ctrl+C");
+    }
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(function () { toast("Сводка скопирована"); }, fallback);
+    } else fallback();
+  }
+  function exportJson() {
+    var blob = new Blob([JSON.stringify({ kit: 1, mockup: FILE, a: S.a, n: S.n }, null, 2)], { type: "application/json" });
+    var a = doc.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = FILE.replace(/\.html?$/, "") + "-answers.json";
+    a.setAttribute("data-mk", "");
+    doc.body.appendChild(a); a.click(); a.remove();
+    setTimeout(function () { URL.revokeObjectURL(a.href); }, 1000);
+  }
+  function importJson(input) {
+    var f = input.files && input.files[0];
+    input.value = "";
+    if (!f) return;
+    var r = new FileReader();
+    r.onload = function () {
+      try {
+        var d = JSON.parse(String(r.result));
+        if (!d || typeof d.a !== "object" || !Array.isArray(d.n)) throw new Error("формат");
+        if ((Object.keys(S.a).length || S.n.length) && !confirm("Заменить текущие ответы и заметки импортированными?")) return;
+        S.a = d.a; S.n = d.n;
+        save(); renderNotes(); refresh(); toast("Импортировано");
+      } catch (e) { toast("Не удалось прочитать файл ответов"); }
+    };
+    r.readAsText(f);
+  }
+  function resetAll() {
+    if (!confirm("Сбросить все ответы и заметки в этом макете?")) return;
+    S.a = {}; S.n = []; ownOpen = {};
+    save(); renderNotes(); refresh();
+  }
+
+  // ---------- запуск ----------
+  function init() {
+    load();
+    collect();
+    if (!Q.length) return;
+    layer = h("div", { class: "mk-layer" });
+    layer.style.cssText = "position:absolute;left:0;top:0;width:0;height:0;overflow:visible";
+    doc.body.appendChild(layer);
+    injectBars();
+    buildPanel();
+    renderNotes();
+    refresh();
+    setOpen(S.open, false);
+    addEventListener("resize", function () { layout(); shiftFixed(); });
+    addEventListener("load", layout);
+    doc.addEventListener("click", function () { setTimeout(function () { layout(); shiftFixed(); }, 200); });
+  }
+  if (doc.readyState === "loading") doc.addEventListener("DOMContentLoaded", init); else init();
+})();
+</script>
+<!-- mockup-kit:end -->
+</body>
+</html>
