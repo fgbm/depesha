@@ -178,7 +178,7 @@ pub async fn load_body(conn: &mut Conn, store: &Store, id: i64) -> Result<Vec<u8
 /// What a download for offline reading brought.
 #[derive(Debug, Default)]
 pub struct Prefetched {
-    pub saved: usize,
+    pub saved: Vec<i64>,
     /// The letters not asked for, after several refusals in a row.
     pub unasked: Vec<i64>,
     /// Set when the server refused every letter, or several in a row.
@@ -208,7 +208,7 @@ pub async fn prefetch_bodies(
     while let Some((id, uid)) = alone.next() {
         match prefetch_alone(conn, store, id, uid).await {
             Ok(()) => {
-                got.saved += 1;
+                got.saved.push(id);
                 in_a_row = 0;
             }
             Err(Error::NotFound) => {}
@@ -223,7 +223,7 @@ pub async fn prefetch_bodies(
             Err(e) => return Err(e),
         }
     }
-    if got.saved > 0 {
+    if !got.saved.is_empty() {
         got.refusal = None;
     }
     Ok(got)
@@ -236,7 +236,7 @@ async fn prefetch_together(
     store: &Store,
     folder: &str,
     messages: &[(i64, u32)],
-    saved: &mut usize,
+    saved: &mut Vec<i64>,
 ) -> Result<Vec<(i64, u32)>> {
     let ids: Vec<i64> = messages.iter().map(|&(id, _)| id).collect();
     let rows = store.get_many_at(&ids)?;
@@ -257,7 +257,7 @@ async fn prefetch_together(
     for (uid, raw) in &bodies {
         if let Some((row, _)) = rows.iter().find(|(row, _)| row.uid == *uid) {
             store.save_body(row.id, raw, &message::index_text(raw))?;
-            *saved += 1;
+            saved.push(row.id);
         }
     }
     if refusal.is_none() {

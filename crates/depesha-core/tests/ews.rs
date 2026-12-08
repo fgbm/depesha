@@ -1006,7 +1006,7 @@ async fn an_item_exchange_cannot_give_does_not_stop_the_offline_download() {
         .iter()
         .map(|(id, _)| store.body(*id).unwrap().is_some())
         .collect();
-    assert_eq!((got.saved, &came[..]), (2, &[false, true, true][..]));
+    assert_eq!((got.saved.len(), &came[..]), (2, &[false, true, true][..]));
 }
 
 /// The bound a dialog would have counted for the folder now (#74).

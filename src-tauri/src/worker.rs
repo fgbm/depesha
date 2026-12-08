@@ -2285,16 +2285,36 @@ async fn read_snippets(state: &AppState, conn: &mut Conn, account_id: &str) -> R
 }
 
 /// How long the offline download does without a letter that did not come: a letter the server
-/// cannot give would lead every batch.
+/// cannot give would lead every batch. Doubles each time the letter does not come.
 const LEFT_OUT_FOR: Duration = Duration::from_secs(60 * 60);
+const LEFT_OUT_MAX: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// The letters the offline download does without for now; they load when opened.
 #[derive(Default)]
-struct LeftOut(HashMap<i64, Instant>);
+struct LeftOut(HashMap<i64, LeftOutLetter>);
+
+struct LeftOutLetter {
+    until: Instant,
+    tries: u32,
+}
 
 impl LeftOut {
     fn add(&mut self, ids: &[i64], now: Instant) {
-        self.0.extend(ids.iter().map(|id| (*id, now)));
+        for id in ids {
+            let letter = self.0.entry(*id).or_insert(LeftOutLetter { until: now, tries: 0 });
+            letter.until = now + LEFT_OUT_FOR.saturating_mul(1 << letter.tries.min(5)).min(LEFT_OUT_MAX);
+            letter.tries += 1;
+        }
+    }
+
+    /// The letters were not asked for after all.
+    fn undo(&mut self, ids: &[i64], now: Instant) {
+        for id in ids {
+            if let Some(letter) = self.0.get_mut(id) {
+                letter.until = now;
+                letter.tries -= 1;
+            }
+        }
     }
 
     fn remove(&mut self, ids: &[i64]) {
@@ -2303,9 +2323,9 @@ impl LeftOut {
         }
     }
 
-    fn at(&mut self, now: Instant) -> HashSet<i64> {
-        self.0.retain(|_, since| now.duration_since(*since) < LEFT_OUT_FOR);
-        self.0.keys().copied().collect()
+    fn at(&self, now: Instant) -> HashSet<i64> {
+        let waiting = self.0.iter().filter(|(_, letter)| now < letter.until);
+        waiting.map(|(id, _)| *id).collect()
     }
 }
 
@@ -2313,7 +2333,7 @@ impl LeftOut {
 /// login.
 fn letters_fault(e: &Error) -> bool {
     let of_the_account = e.is_transient() || needs_user(e);
-    mail::letter_refused(e) || e.is_answer_timeout() || e.is_unreadable_answer() || !of_the_account
+    e.is_answer_timeout() || e.is_unreadable_answer() || !of_the_account
 }
 
 /// One batch of the offline download. `Count` is what the next batch may still
@@ -2353,27 +2373,7 @@ async fn prefetch(state: &AppState, conn: &mut Conn, account_id: &str, left_out:
             None => by_folder.push((folder.clone(), vec![(*id, *uid)])),
         }
     }
-    let mut saved = 0;
-    for (folder, messages) in &by_folder {
-        let ids: Vec<i64> = messages.iter().map(|(id, _)| *id).collect();
-        // Before the fetch: one that stalls is dropped in the middle.
-        left_out.add(&ids, Instant::now());
-        match mail::prefetch_bodies(conn, store, folder, messages).await {
-            Ok(got) => {
-                left_out.remove(&got.unasked);
-                saved += got.saved;
-                if let Some(e) = got.refusal {
-                    return Err(e);
-                }
-            }
-            Err(e) => {
-                if !letters_fault(&e) {
-                    left_out.remove(&ids);
-                }
-                return Err(e);
-            }
-        }
-    }
+    let saved = download(conn, store, &by_folder, left_out).await?;
     if !batch.has_more {
         state.task_done(&key);
     } else {
@@ -2391,6 +2391,37 @@ async fn prefetch(state: &AppState, conn: &mut Conn, account_id: &str, left_out:
     // The cache got text to search in.
     state.emit("offline-progress", json!({ "account_id": account_id }));
     Ok(Output::Count(usize::from(batch.has_more)))
+}
+
+async fn download(
+    conn: &mut Conn,
+    store: &Store,
+    by_folder: &[(String, Vec<(i64, u32)>)],
+    left_out: &mut LeftOut,
+) -> Result<usize> {
+    let mut saved = 0;
+    let mut refusal = None;
+    for (folder, messages) in by_folder {
+        let ids: Vec<i64> = messages.iter().map(|(id, _)| *id).collect();
+        // Before the fetch: one that stalls is dropped in the middle.
+        left_out.add(&ids, Instant::now());
+        match mail::prefetch_bodies(conn, store, folder, messages).await {
+            Ok(got) => {
+                left_out.remove(&got.saved);
+                left_out.undo(&got.unasked, Instant::now());
+                saved += got.saved.len();
+                refusal = got.refusal.or(refusal);
+            }
+            Err(e) if mail::letter_refused(&e) => refusal = Some(e),
+            Err(e) => {
+                if !letters_fault(&e) {
+                    left_out.undo(&ids, Instant::now());
+                }
+                return Err(e);
+            }
+        }
+    }
+    refusal.map_or(Ok(saved), Err)
 }
 
 /// Syncs the folders an action has changed on the server. The action is done: a sync that fails
@@ -2951,33 +2982,30 @@ mod tests {
     }
 
     #[test]
-    fn letters_left_out_of_the_offline_download_are_asked_for_again_later() {
-        let start = Instant::now();
+    fn a_letter_left_out_of_the_offline_download_is_asked_for_ever_more_seldom() {
+        const HOUR: Duration = Duration::from_secs(60 * 60);
+        let mut now = Instant::now();
         let mut left_out = LeftOut::default();
-        left_out.add(&[1, 2], start);
-        left_out.add(&[3], start + LEFT_OUT_FOR / 2);
-        left_out.remove(&[2]);
-        let ids = |left_out: &mut LeftOut, at| {
-            let mut ids: Vec<i64> = left_out.at(at).into_iter().collect();
-            ids.sort_unstable();
-            ids
-        };
-        assert_eq!(
-            ids(&mut left_out, start + LEFT_OUT_FOR - Duration::from_secs(1)),
-            [1, 3]
-        );
-        assert_eq!(ids(&mut left_out, start + LEFT_OUT_FOR), [3]);
-        assert_eq!(ids(&mut left_out, start + LEFT_OUT_FOR * 2), [0; 0]);
+        for hours in [1, 2, 4, 8, 16, 24, 24] {
+            left_out.add(&[1], now);
+            now += HOUR * hours;
+            assert!(left_out.at(now - Duration::from_secs(1)).contains(&1), "{hours}");
+            assert!(left_out.at(now).is_empty(), "{hours}");
+        }
+        left_out.remove(&[1]);
+        for hours in [1, 2] {
+            left_out.add(&[1], now);
+            left_out.undo(&[1], now);
+            assert!(left_out.at(now).is_empty(), "{hours}");
+            left_out.add(&[1], now);
+            now += HOUR * hours;
+            assert!(left_out.at(now - Duration::from_secs(1)).contains(&1), "{hours}");
+            assert!(left_out.at(now).is_empty(), "{hours}");
+        }
     }
 
     #[test]
     fn a_trouble_of_the_link_leaves_no_letter_out_of_the_offline_download() {
-        for words in ["cannot read it", "[UNAVAILABLE] later", "[THROTTLED] slow down"] {
-            assert!(
-                letters_fault(&no(&format!("code: None, info: Some(\"{words}\")"))),
-                "{words}"
-            );
-        }
         let silent = std::io::Error::from(std::io::ErrorKind::TimedOut);
         assert!(letters_fault(&Error::Imap(async_imap::error::Error::Io(silent))));
         assert!(letters_fault(&Error::FolderChanged));
@@ -4066,6 +4094,12 @@ mod tests {
 
     const A_RAW: &[u8] = b"Subject: A\r\nMessage-ID: <a@x.test>\r\n\r\nletter a\r\n";
     const B_RAW: &[u8] = b"Subject: B\r\nMessage-ID: <b@x.test>\r\n\r\nletter b\r\n";
+    /// The letter whose FETCH the fake server refuses.
+    const REFUSED: u32 = 98;
+    /// The letter whose FETCH makes the fake server hang up.
+    const HANGS_UP: u32 = 99;
+    /// The folder the fake server does not open.
+    const LOCKED: &str = "Locked";
 
     /// A plain IMAP server for the body reads: it answers the greeting and the login, and the
     /// FETCH of `stall` on the first connection stops after the literal header, as a network
@@ -4117,6 +4151,7 @@ mod tests {
             let command = parts.next().unwrap_or("").to_ascii_uppercase();
             let reply = match command.as_str() {
                 "CAPABILITY" => format!("* CAPABILITY IMAP4rev1\r\n{tag} OK done\r\n"),
+                "EXAMINE" if line.contains(LOCKED) => format!("{tag} NO locked\r\n"),
                 "EXAMINE" => format!(
                     "* 2 EXISTS\r\n* OK [UIDVALIDITY {BODY_TEST_UIDVALIDITY}] current\r\n{tag} OK [READ-ONLY] done\r\n"
                 ),
@@ -4125,6 +4160,18 @@ mod tests {
                     parts.next();
                     let uid: u32 = parts.next().unwrap_or("0").parse().unwrap_or(0);
                     unheard(fetching.send(uid));
+                    if uid == HANGS_UP {
+                        return;
+                    }
+                    if uid == REFUSED {
+                        if w.write_all(format!("{tag} NO cannot read it\r\n").as_bytes())
+                            .await
+                            .is_err()
+                        {
+                            return;
+                        }
+                        continue;
+                    }
                     // A letter the server does not have: an OK with no data, as a real one says.
                     let Some((_, body)) = bodies.iter().find(|(u, _)| *u == uid) else {
                         if w.write_all(format!("{tag} OK done\r\n").as_bytes()).await.is_err() {
@@ -4240,18 +4287,29 @@ mod tests {
 
     /// A cache of the mailbox "a" with its INBOX, and a letter of it that is not downloaded.
     fn two_letters() -> (Store, i64, i64) {
+        let (store, ids) = cache_of(&[("INBOX", 1), ("INBOX", 2)]);
+        (store, ids[0], ids[1])
+    }
+
+    /// A cache of the mailbox "a" with these letters, by folder and UID; none is downloaded.
+    fn cache_of(letters: &[(&str, u32)]) -> (Store, Vec<i64>) {
         let store = Store::open_in_memory().unwrap();
-        let inbox = Folder {
-            name: "INBOX".into(),
-            display_name: "INBOX".into(),
-            delimiter: Some("/".into()),
-            role: Some(FolderRole::Inbox),
-            selectable: true,
-            hidden: false,
-        };
-        store.replace_folders("a", &[inbox]).unwrap();
-        store.set_folder_state("a", "INBOX", BODY_TEST_UIDVALIDITY, 2).unwrap();
-        fn cached(store: &Store, uid: u32) -> i64 {
+        let mut names: Vec<&str> = letters.iter().map(|(folder, _)| *folder).collect();
+        names.dedup();
+        let folders: Vec<Folder> = names
+            .iter()
+            .map(|name| Folder {
+                name: (*name).into(),
+                display_name: (*name).into(),
+                delimiter: Some("/".into()),
+                role: (*name == "INBOX").then_some(FolderRole::Inbox),
+                selectable: true,
+                hidden: false,
+            })
+            .collect();
+        store.replace_folders("a", &folders).unwrap();
+        let cached = |&(folder, uid): &(&str, u32)| {
+            store.set_folder_state("a", folder, BODY_TEST_UIDVALIDITY, 2).unwrap();
             let summary = Summary::default();
             let msg = NewMessage {
                 uid,
@@ -4261,10 +4319,57 @@ mod tests {
                 flags: Flags::default(),
                 keywords: Vec::new(),
             };
-            store.insert_message("a", "INBOX", &msg).unwrap()
+            store.insert_message("a", folder, &msg).unwrap()
+        };
+        let ids = letters.iter().map(cached).collect();
+        (store, ids)
+    }
+
+    /// Downloads the letters, one of each folder, from the fake server. Says what came of it, which
+    /// letters came, and which are left out of the next batch.
+    async fn downloaded(letters: &[(&str, u32)]) -> (Result<usize>, Vec<bool>, Vec<bool>) {
+        let account = account_at(fake_imap(0).await.port);
+        let mut conn = mail::connect(&account, &Credentials::new("u", "p")).await.unwrap();
+        let (store, ids) = cache_of(letters);
+        let by_folder: Vec<(String, Vec<(i64, u32)>)> = letters
+            .iter()
+            .zip(&ids)
+            .map(|(&(folder, uid), id)| (folder.to_owned(), vec![(*id, uid)]))
+            .collect();
+        let mut left_out = LeftOut::default();
+        let result = download(&mut conn, &store, &by_folder, &mut left_out).await;
+        let out = left_out.at(Instant::now());
+        let came = ids.iter().map(|id| store.body(*id).unwrap().is_some()).collect();
+        (result, came, ids.iter().map(|id| out.contains(id)).collect())
+    }
+
+    #[tokio::test]
+    async fn a_letter_that_came_is_not_left_out_of_the_offline_download() {
+        let (result, came, out) = downloaded(&[("INBOX", 1), ("Sent", 2), ("Archive", 50)]).await;
+        assert!(matches!(result, Ok(2)), "{result:?}");
+        assert_eq!(came, [true, true, false]);
+        assert_eq!(out, [false, false, true]);
+    }
+
+    #[tokio::test]
+    async fn a_refusal_in_one_folder_does_not_stop_the_offline_download_of_the_others() {
+        for refused in [("INBOX", REFUSED), (LOCKED, 1)] {
+            let (result, came, out) = downloaded(&[refused, ("Archive", 2)]).await;
+            assert!(
+                result.as_ref().is_err_and(mail::letter_refused),
+                "{refused:?}: {result:?}"
+            );
+            assert_eq!(came, [false, true], "{refused:?}");
+            assert_eq!(out, [true, false], "{refused:?}");
         }
-        let (a, b) = (cached(&store, 1), cached(&store, 2));
-        (store, a, b)
+    }
+
+    #[tokio::test]
+    async fn a_lost_link_stops_the_offline_download() {
+        let (result, came, out) = downloaded(&[("INBOX", HANGS_UP), ("Archive", 2)]).await;
+        assert!(result.as_ref().is_err_and(|e| !mail::letter_refused(e)), "{result:?}");
+        assert_eq!(came, [false, false]);
+        assert_eq!(out, [false, false]);
     }
 
     /// The mailbox the fake server stands for.

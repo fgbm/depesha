@@ -627,12 +627,12 @@ async fn one_letter_the_server_cannot_give_does_not_stop_the_offline_download() 
         for delivers in [true, false] {
             let (got, saved, _) = download(3, &[2], delivers, end).await;
             assert!(got.refusal.is_none(), "{delivers} {end}: {got:?}");
-            assert_eq!((got.saved, &saved[..]), (2, &[1, 3][..]), "{delivers} {end}");
+            assert_eq!((got.saved.len(), &saved[..]), (2, &[1, 3][..]), "{delivers} {end}");
         }
     }
     let (got, saved, _) = download(3, &[2], true, "OK done").await;
     assert!(got.refusal.is_none(), "{got:?}");
-    assert_eq!((got.saved, &saved[..]), (2, &[1, 3][..]));
+    assert_eq!((got.saved.len(), &saved[..]), (2, &[1, 3][..]));
 }
 
 #[tokio::test]
@@ -647,7 +647,7 @@ async fn an_offline_download_refused_every_letter_says_so() {
 async fn an_offline_download_stops_at_several_refusals_in_a_row() {
     let (got, saved, fetches) = download(12, &[2, 3, 5, 6, 7, 8, 9], false, "NO [UNAVAILABLE] later").await;
     assert!(got.refusal.as_ref().is_some_and(is_refusal), "{got:?}");
-    assert_eq!((got.saved, &saved[..]), (2, &[1, 4][..]));
+    assert_eq!((got.saved.len(), &saved[..]), (2, &[1, 4][..]));
     assert_eq!(fetches.len(), 1 + 9, "{fetches:?}");
     assert_eq!(
         got.unasked.len(),
