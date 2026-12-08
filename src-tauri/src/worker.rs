@@ -1924,9 +1924,7 @@ fn cached_invitation(
     account_id: &str,
     message_id: &str,
 ) -> Result<(MessageRow, u32)> {
-    let (row_id, _) = store
-        .find_by_message_id_any(account_id, message_id, None)?
-        .ok_or(Error::NotFound)?;
+    let (row_id, _) = crate::meeting_answers::find_invitation(store, account_id, message_id)?.ok_or(Error::NotFound)?;
     store.get_at(row_id)?.ok_or(Error::NotFound)
 }
 
@@ -2023,7 +2021,11 @@ async fn perform(
         }
         Work::AnswerMeeting { message_id, answer } => {
             let (row, validity) = cached_invitation(store, id, message_id)?;
-            mail::answer_meeting(conn, store, id, &row.folder, validity, row.uid, *answer).await?;
+            let answered = mail::answer_meeting(conn, store, id, &row.folder, validity, row.uid, *answer).await;
+            if matches!(answered, Err(Error::NotFound)) {
+                tell_taken(state, id, conn, &row.folder);
+            }
+            answered?;
             // On record before the rest, which a quit may cut short and which may fail: an answer
             // taken for unsent would be sent again.
             if let Err(e) = store.meeting_answer_sent(id, message_id, *answer, chrono::Utc::now().timestamp()) {
@@ -4758,13 +4760,13 @@ mod tests {
     #[test]
     fn an_answer_finds_the_letter_where_the_cache_holds_it_now() {
         let store = Store::open_in_memory().unwrap();
-        let folders: Vec<_> = ["INBOX", "Archive"]
+        let folders: Vec<_> = [("INBOX", FolderRole::Inbox), ("Archive", FolderRole::Archive)]
             .iter()
-            .map(|name| Folder {
+            .map(|(name, role)| Folder {
                 name: (*name).into(),
                 display_name: (*name).into(),
                 delimiter: Some("/".into()),
-                role: None,
+                role: Some(*role),
                 selectable: true,
                 hidden: false,
             })
@@ -4794,6 +4796,11 @@ mod tests {
         put("Archive", 40);
         let (row, _) = cached_invitation(&store, "a", "m@x").unwrap();
         assert_eq!((row.folder.as_str(), row.uid), ("Archive", 40));
+        // A copy in the inbox comes before the one of another folder.
+        put("INBOX", 4);
+        let (row, _) = cached_invitation(&store, "a", "m@x").unwrap();
+        assert_eq!((row.folder.as_str(), row.uid), ("INBOX", 4));
+        store.remove_uids("a", "INBOX", &[4]).unwrap();
         store.remove_uids("a", "Archive", &[40]).unwrap();
         assert!(matches!(cached_invitation(&store, "a", "m@x"), Err(Error::NotFound)));
     }

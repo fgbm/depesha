@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use depesha_core::account::{Credentials, EwsConfig};
+use depesha_core::calendar::Answer;
 use depesha_core::domain::FlagChange;
 use depesha_core::ews::{self, Session};
 use depesha_core::store::{ListQuery, MessageRow, Store};
@@ -1312,5 +1313,15 @@ async fn a_letter_the_state_does_not_know_leaves_the_folder_when_deleted() {
     ews::delete_permanently(&mut f.session, &f.store, ACCOUNT, INBOX, &[uid])
         .await
         .unwrap();
+    assert_gone(f).await;
+}
+
+#[tokio::test]
+async fn an_answer_to_a_letter_the_server_does_not_have_takes_it_out_of_the_cache() {
+    let mut f = Fixture::warm(2).await;
+    let uid = f.row("m1").uid;
+    f.on_server(|s| s.items.retain(|i| i.id != "m1"));
+    let answer = ews::answer_meeting(&mut f.session, &f.store, ACCOUNT, INBOX, uid, Answer::Accepted).await;
+    assert!(matches!(answer, Err(Error::NotFound)));
     assert_gone(f).await;
 }

@@ -147,12 +147,7 @@ async fn send(state: &AppState, p: &PendingAnswer) -> Result<(), NotSent> {
 async fn sent(state: &AppState, p: &PendingAnswer) {
     state.emit("meeting-answered", answered(state, &p.account_id, &p.message_id));
     // Not part of the answer: a slow or failed move or sync must not look like an answer that did not go.
-    let Some((id, folder)) = state
-        .store
-        .find_by_message_id_any(&p.account_id, &p.message_id, None)
-        .ok()
-        .flatten()
-    else {
+    let Ok(Some((id, folder))) = find_invitation(&state.store, &p.account_id, &p.message_id) else {
         return;
     };
     if put_away(state, p, id, &folder).await {
@@ -161,6 +156,16 @@ async fn sent(state: &AppState, p: &PendingAnswer) {
     if let Ok(worker) = state.worker(&p.account_id) {
         worker.kick(Work::SyncFolder(folder));
     }
+}
+
+/// The cached invitation and its folder: of several copies, the one in the inbox.
+pub fn find_invitation(
+    store: &Store,
+    account_id: &str,
+    message_id: &str,
+) -> depesha_core::Result<Option<(i64, String)>> {
+    let inbox = store.folder_by_role(account_id, FolderRole::Inbox)?;
+    store.find_by_message_id_any(account_id, message_id, inbox.as_deref())
 }
 
 /// Moves the answered invitation out of the inbox as the setting says; false when it stays.

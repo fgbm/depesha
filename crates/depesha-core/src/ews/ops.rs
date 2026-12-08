@@ -2079,10 +2079,13 @@ pub async fn answer_meeting(
     );
     let text_ = s.call(&body).await?;
     let doc = parse(&text_)?;
-    let resp = single(&doc).map_err(|e| match e {
-        Error::Ews { code, .. } if code == "ErrorItemNotFound" => Error::NotFound,
-        e => e,
-    })?;
+    let resp = match single(&doc) {
+        Err(Error::Ews { code, .. }) if code == "ErrorItemNotFound" => {
+            forget_taken(store, account_id, folder, &[uid])?;
+            return Err(Error::NotFound);
+        }
+        resp => resp?,
+    };
     let item = items(resp).into_iter().next().ok_or(Error::NotFound)?;
     if item.tag_name().name() != "MeetingRequest" {
         return Err(Error::MeetingNotAnswerable);
