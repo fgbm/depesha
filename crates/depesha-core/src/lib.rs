@@ -21,6 +21,7 @@ mod lock;
 #[cfg(test)]
 mod log_sink;
 pub mod mail;
+mod markup;
 pub mod message;
 pub(crate) mod net;
 pub mod ntlm;

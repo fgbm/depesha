@@ -1093,6 +1093,7 @@ dependencies = [
  "futures",
  "hickory-resolver",
  "hmac",
+ "html5ever 0.40.1",
  "http",
  "http-body-util",
  "hyper",

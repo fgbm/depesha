@@ -97,7 +97,8 @@ fn without_pictures(text: &str) -> String {
         out.push_str(&rest[..at]);
         let image = &rest[at..];
         // The alt is one line without brackets, the address what stands up to ")".
-        let open = image.find("](").filter(|&mid| !image[2..mid].contains(['\n', '[']));
+        let alt = 2 + image[2..].find(['\n', '[']).unwrap_or(image.len() - 2);
+        let open = image[..alt].find("](");
         match open {
             Some(mid) => {
                 rest = image[mid + 2..]
@@ -152,6 +153,14 @@ mod tests {
     use base64::engine::general_purpose::STANDARD as BASE64;
 
     /// Criterion: the spaces of a wrapped, indented letter fold into one line.
+    #[test]
+    fn a_text_of_unfinished_pictures_is_read_at_once() {
+        let started = std::time::Instant::now();
+        let text = "![".repeat(400_000);
+        assert_eq!(normalize(&text).chars().count(), LENGTH + 1);
+        assert!(started.elapsed().as_secs() < 10);
+    }
+
     #[test]
     fn folds_whitespace_into_one_line() {
         assert_eq!(

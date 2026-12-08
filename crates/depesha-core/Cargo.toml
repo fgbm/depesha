@@ -18,6 +18,8 @@ chrono = { version = "0.4.45", features = ["serde"] }
 futures = "0.3.34"
 hickory-resolver = "0.26.3"
 hmac = "0.13.0"
+# The parser under `ammonia`: its version goes with that one's.
+html5ever = "0.40.1"
 http = "1.5.0"
 http-body-util = "0.1.5"
 hyper = { version = "1.11.1", features = ["client", "http1"] }

@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use crate::avatar::Receiver;
 use crate::calendar::Notice;
 use crate::domain::{Act, ActsOn, Addr, BodyFormat, Importance};
+use crate::markup::buildable;
 
 use crate::{Error, Result};
 
@@ -672,7 +673,7 @@ const HIDDEN_TAGS: [&str; 4] = ["script", "style", "title", "template"];
 pub(crate) fn strip_tags(html: &str) -> String {
     ammonia::Builder::empty()
         .clean_content_tags(HIDDEN_TAGS.into())
-        .clean(html)
+        .clean(&buildable(html))
         .to_string()
         .replace("&nbsp;", " ")
         .replace("&lt;", "<")
@@ -991,7 +992,7 @@ pub fn sanitize_html(html: &str, inline: &HashMap<String, String>, allow_remote:
         Some(Cow::Borrowed(value))
     });
 
-    let clean = builder.clean(html).to_string();
+    let clean = builder.clean(&buildable(html)).to_string();
     (clean, remote.load(Ordering::Relaxed))
 }
 
@@ -1553,6 +1554,38 @@ Content-Transfer-Encoding: base64\r\n\r\n{data}\r\n"
         );
         assert!(clean.matches("face=").count() > 100);
         assert_eq!(clean.matches("<p>").count(), PARAGRAPHS + 1);
+    }
+
+    // Styles opened one by one and never closed, as a careless editor leaves them.
+    fn unclosed(styles: usize, paragraphs: usize) -> String {
+        let styles: String = (0..styles).map(|i| format!("<font size={i}>")).collect();
+        format!("<p>{styles}</p>{}", "<p>строка".repeat(paragraphs))
+    }
+
+    #[test]
+    fn a_letter_too_large_once_built_is_shown_as_its_text() {
+        let html = unclosed(900, 900);
+        let (clean, _) = sanitize_html(&html, &HashMap::new(), false);
+        assert!(clean.len() < 2 * html.len(), "{} bytes", clean.len());
+        assert_eq!(clean.replace("</span><span>", "").matches("строка").count(), 900);
+        assert_eq!(strip_tags(&html).matches("строка").count(), 900);
+
+        let html = format!("{}строка &lt;b&gt;", "<div>".repeat(20_000));
+        let (clean, _) = sanitize_html(&html, &HashMap::new(), false);
+        assert!(clean.len() < 200, "{} bytes", clean.len());
+        assert!(clean.contains("строка &lt;b&gt;"), "{clean}");
+    }
+
+    #[test]
+    fn a_carelessly_written_letter_keeps_its_formatting() {
+        let (clean, _) = sanitize_html(&unclosed(100, 1000), &HashMap::new(), false);
+        assert_eq!(clean.matches("<font").count(), 100 + 100 * 1000);
+
+        // A long thread as Outlook writes it: styles in every cell, not all closed.
+        let cell = "<td style=\"border:none\" width=80 valign=top><p class=MsoNormal><b><span style='color:#1F497D'><font face=Arial size=2>x&nbsp;<o:p></o:p></span></b>";
+        let table = format!("<div><table border=0><tr>{}</table>", cell.repeat(10));
+        let (clean, _) = sanitize_html(&table.repeat(2000), &HashMap::new(), false);
+        assert_eq!(clean.matches("<td").count(), 20_000);
     }
 
     #[test]
