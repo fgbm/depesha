@@ -16,7 +16,7 @@ use serde_json::json;
 
 use crate::error::CmdError;
 use crate::state::AppState;
-use crate::worker::{Output, Work, sync_one};
+use crate::worker::{Output, Work, sync_after};
 
 /// One emptying, as the mailbox's queue gets it.
 #[derive(Debug, Clone)]
@@ -118,17 +118,7 @@ pub async fn perform(state: &AppState, account: &Account, conn: &mut Conn, req: 
     if let Emptying::ToFolder(to) = &req.job.how {
         synced.push(to);
     }
-    for folder in synced {
-        if let Err(e) = sync_one(state, account, conn, folder, false).await {
-            tracing::warn!(
-                account = %mailbox_tag(id),
-                folder,
-                kind = e.kind().as_str(),
-                tag = e.tag(),
-                "a sync after clearing failed"
-            );
-        }
-    }
+    sync_after(state, account, conn, "empty_folder", &synced).await;
     match done.result {
         Ok(run) => {
             state.task_done(key);

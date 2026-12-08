@@ -1418,7 +1418,7 @@ impl Ops {
                     return Ok(out);
                 }
                 Err(e) => {
-                    let dropped = (e.is_transient() && !e.is_busy()) || broken;
+                    let dropped = drops_connection(&e) || broken;
                     if dropped {
                         self.conn = None;
                     }
@@ -1853,6 +1853,11 @@ fn pass_stops_on(e: &Error) -> bool {
     e.is_transient() && !e.is_unavailable_no()
 }
 
+/// Whether the next work takes a fresh connection after `e`: a busy server keeps the one it has.
+fn drops_connection(e: &Error) -> bool {
+    e.is_transient() && !e.is_busy()
+}
+
 /// Whether a failed `\Seen` store before a move ends the move: only a dead link does, and
 /// the move is run again on a fresh one. An answer of `NO` leaves the move to go without the flag.
 fn move_stops_on_seen(e: &Error) -> bool {
@@ -2082,13 +2087,12 @@ async fn perform(
             // The labels the folder keeps here rather than on the server follow the letters now,
             // before a sync sees them gone from `from` and forgets them with the UIDs.
             store.move_local_labels(id, from, to, &pairs)?;
-            sync_one(state, account, conn, from, false).await?;
-            sync_one(state, account, conn, to, false).await?;
+            sync_after(state, account, conn, work.log_name(), &[from, to]).await;
             Ok(Output::None)
         }
         Work::Delete { folder, validity, uids } => {
             mail::delete_permanently(conn, store, id, folder, *validity, uids).await?;
-            sync_one(state, account, conn, folder, false).await?;
+            sync_after(state, account, conn, work.log_name(), &[folder]).await;
             Ok(Output::None)
         }
         Work::Append {
@@ -2098,18 +2102,7 @@ async fn perform(
             message_id,
         } => {
             mail::append_unless_exists(conn, store, id, folder, raw, flags, message_id.as_deref()).await?;
-            // The message is on the server now: a failed sync after it is not a failed append
-            // (the caller would report a copy that was made, or append it twice). It shows in
-            // the cache with the folder's next sync.
-            if let Err(e) = sync_one(state, account, conn, folder, false).await {
-                tracing::warn!(
-                    account = %mailbox_tag(id),
-                    folder,
-                    kind = e.kind().as_str(),
-                    tag = e.tag(),
-                    "a sync after an append failed"
-                );
-            }
+            sync_after(state, account, conn, work.log_name(), &[folder]).await;
             Ok(Output::None)
         }
         // The copy of a sent letter in «Sent», on its own: the send round does not wait for
@@ -2131,15 +2124,7 @@ async fn perform(
             );
             match mail::append_unless_exists(conn, store, id, folder, raw, flags, message_id.as_deref()).await {
                 Ok(()) => {
-                    if let Err(e) = sync_one(state, account, conn, folder, false).await {
-                        tracing::warn!(
-                            account = %mailbox_tag(id),
-                            folder,
-                            kind = e.kind().as_str(),
-                            tag = e.tag(),
-                            "a sync after the Sent copy failed"
-                        );
-                    }
+                    sync_after(state, account, conn, work.log_name(), &[folder]).await;
                     state.task_done(&key);
                     Ok(Output::None)
                 }
@@ -2174,20 +2159,7 @@ async fn perform(
         } => {
             let (n, pairs) = mail::move_by_message_id(conn, store, id, from, message_ids, to, *unseen).await?;
             store.move_local_labels(id, from, to, &pairs)?;
-            // The letters are moved: a failed sync is not a failed move. An error here would
-            // cut short the caller's next run (the undo of an archive does two, read and
-            // unread). The cache catches up with the next sync.
-            for folder in [from, to] {
-                if let Err(e) = sync_one(state, account, conn, folder, false).await {
-                    tracing::warn!(
-                        account = %mailbox_tag(id),
-                        folder,
-                        kind = e.kind().as_str(),
-                        tag = e.tag(),
-                        "a sync after a move by Message-ID failed"
-                    );
-                }
-            }
+            sync_after(state, account, conn, work.log_name(), &[from, to]).await;
             Ok(Output::Count(n))
         }
         Work::LoadOlder { folder } => {
@@ -2377,6 +2349,43 @@ async fn prefetch(state: &AppState, conn: &mut Conn, account_id: &str, failed: &
     // The cache got text to search in.
     state.emit("offline-progress", json!({ "account_id": account_id }));
     Ok(Output::Count(usize::from(batch.has_more)))
+}
+
+/// Syncs the folders an action has changed on the server. The action is done: a sync that fails
+/// is not its failure (the caller would report it, or do it twice), so the folder is only queued
+/// to be synced again.
+pub(crate) async fn sync_after(
+    state: &AppState,
+    account: &Account,
+    conn: &mut Conn,
+    action: &'static str,
+    folders: &[&String],
+) {
+    for &folder in folders {
+        if !conn.is_broken() {
+            match sync_one(state, account, conn, folder, false).await {
+                Ok(_) => continue,
+                Err(e) => note_failed_sync(&account.id, conn, action, folder, &e),
+            }
+        }
+        if let Ok(worker) = state.worker(&account.id) {
+            worker.kick(Work::SyncFolder(folder.clone()));
+        }
+    }
+}
+
+fn note_failed_sync(account_id: &str, conn: &mut Conn, action: &'static str, folder: &str, e: &Error) {
+    tracing::warn!(
+        account = %mailbox_tag(account_id),
+        folder,
+        action,
+        kind = e.kind().as_str(),
+        tag = e.tag(),
+        "a sync after an action failed"
+    );
+    if drops_connection(e) {
+        conn.note_broken();
+    }
 }
 
 /// Returns how many messages came new.
@@ -4359,6 +4368,23 @@ mod tests {
             Ok(Output::Body(raw)) => assert_eq!(raw, long_raw(), "every piece of the body is kept"),
             Ok(_) => panic!("a body read answered with no body"),
             Err(e) => panic!("the body was not read: {e}"),
+        }
+    }
+
+    /// `attempt` drops the connection of work that succeeded only when it is marked broken.
+    #[tokio::test]
+    async fn a_link_lost_in_the_sync_after_an_action_drops_the_connection() {
+        let account = account_at(fake_imap(0).await.port);
+        let unreadable = Error::Imap(async_imap::error::Error::Io(std::io::Error::other("unreadable")));
+        for (e, dropped) in [
+            (Error::Closed, true),
+            (Error::Timeout("answer"), true),
+            (unreadable, true),
+            (no("code: None, info: None"), false),
+        ] {
+            let mut conn = mail::connect(&account, &Credentials::new("u", "p")).await.unwrap();
+            note_failed_sync("a", &mut conn, "move", "INBOX", &e);
+            assert_eq!(conn.is_broken(), dropped, "{e:?}");
         }
     }
 
