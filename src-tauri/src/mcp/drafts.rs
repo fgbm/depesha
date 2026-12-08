@@ -1,6 +1,6 @@
 //! The drafts an agent asks for: the main window writes them, as it writes any letter of the user.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::Mutex;
 use std::time::Duration;
 
@@ -74,13 +74,25 @@ impl Written {
     }
 }
 
-pub type Asks = Mutex<HashMap<u64, oneshot::Sender<Reply>>>;
+/// A request to the window, kept after the call stopped waiting: a late answer still counts.
+pub(super) struct Pending {
+    client_id: String,
+    account_id: String,
+    waiting: oneshot::Sender<Reply>,
+}
 
-/// Hands the window's answer to the call that waits for it; an unknown number is ignored.
-pub(super) fn answered(asks: &Asks, ask: u64, saved: bool, copy: Option<DraftCopy>) {
-    if let Some(waiting) = lock(asks).remove(&ask) {
-        depesha_core::unheard(waiting.send(Reply { saved, copy }));
+/// By number; the last `WRITTEN_MAX` are kept.
+pub type Asks = Mutex<BTreeMap<u64, Pending>>;
+
+/// Records a saved draft as the agent's, then hands the answer to the call that waits for it, if any. An unknown number is ignored.
+pub(super) fn answered(asks: &Asks, written: &Mutex<Written>, ask: u64, saved: bool, copy: Option<DraftCopy>) {
+    let Some(pending) = lock(asks).remove(&ask) else {
+        return;
+    };
+    if saved && let Some(copy) = &copy {
+        lock(written).push(&pending.client_id, &pending.account_id, &copy.message_id);
     }
+    depesha_core::unheard(pending.waiting.send(Reply { saved, copy }));
 }
 
 /// Runs to its end even when the call that asked for it is dropped: the draft and its record are one.
@@ -136,7 +148,6 @@ async fn run(app: &tauri::AppHandle, client: &Grant, letter: NewLetter) -> Resul
     let Some(copy) = reply.copy else {
         return Ok(None);
     };
-    lock(&state.mcp.written).push(&client.client_id, &letter.account_id, &copy.message_id);
     Ok(shown(&state, &letter.account_id, &copy))
 }
 
@@ -152,7 +163,20 @@ fn shown(state: &AppState, account_id: &str, copy: &DraftCopy) -> Option<Message
 async fn ask_window(state: &AppState, client: &Grant, letter: &NewLetter) -> Result<Reply, String> {
     let (sender, receiver) = oneshot::channel();
     let ask = state.mcp.ask_last.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
-    lock(&state.mcp.asks).insert(ask, sender);
+    {
+        let mut asks = lock(&state.mcp.asks);
+        asks.insert(
+            ask,
+            Pending {
+                client_id: client.client_id.clone(),
+                account_id: letter.account_id.clone(),
+                waiting: sender,
+            },
+        );
+        while asks.len() > WRITTEN_MAX {
+            asks.pop_first();
+        }
+    }
     state.emit_main(
         "mcp-draft",
         json!({
@@ -171,7 +195,6 @@ async fn ask_window(state: &AppState, client: &Grant, letter: &NewLetter) -> Res
     if let Ok(Ok(reply)) = tokio::time::timeout(ANSWER_WAIT, receiver).await {
         return Ok(reply);
     }
-    lock(&state.mcp.asks).remove(&ask);
     Err(SILENT.to_owned())
 }
 
@@ -218,19 +241,50 @@ mod tests {
 
     #[test]
     fn an_unknown_answer_is_ignored_and_a_known_one_arrives_once() {
-        let asks = Asks::default();
-        answered(&asks, 7, true, None);
-        let (sender, mut receiver) = oneshot::channel();
-        lock(&asks).insert(7, sender);
+        let (asks, written) = (Asks::default(), Mutex::default());
+        answered(&asks, &written, 7, true, None);
+        let (waiting, mut receiver) = oneshot::channel();
+        lock(&asks).insert(7, pending(waiting));
         let copy = DraftCopy {
             id: 3,
             message_id: "m".into(),
         };
-        answered(&asks, 7, true, Some(copy.clone()));
+        answered(&asks, &written, 7, true, Some(copy.clone()));
         let reply = receiver.try_recv().unwrap();
         assert!(reply.saved);
         assert_eq!(reply.copy, Some(copy));
         assert!(lock(&asks).is_empty());
-        answered(&asks, 7, false, None);
+        answered(&asks, &written, 7, false, None);
+    }
+
+    fn pending(waiting: oneshot::Sender<Reply>) -> Pending {
+        Pending {
+            client_id: "c1".into(),
+            account_id: "a".into(),
+            waiting,
+        }
+    }
+
+    #[test]
+    fn an_answer_after_the_waiting_side_is_gone_still_makes_the_draft_replaceable() {
+        let (asks, written) = (Asks::default(), Mutex::<Written>::default());
+        let (waiting, receiver) = oneshot::channel();
+        lock(&asks).insert(1, pending(waiting));
+        drop(receiver);
+        let copy = DraftCopy {
+            id: 3,
+            message_id: "m".into(),
+        };
+        answered(&asks, &written, 1, true, Some(copy));
+        assert!(lock(&written).take("c1", "a", "m").is_some());
+    }
+
+    #[test]
+    fn a_draft_that_was_not_saved_is_not_recorded() {
+        let (asks, written) = (Asks::default(), Mutex::<Written>::default());
+        let (waiting, _receiver) = oneshot::channel();
+        lock(&asks).insert(1, pending(waiting));
+        answered(&asks, &written, 1, false, None);
+        assert!(lock(&written).take("c1", "a", "m").is_none());
     }
 }

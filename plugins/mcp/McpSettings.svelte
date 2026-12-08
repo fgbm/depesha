@@ -46,7 +46,11 @@
       await refresh(ctx);
     } catch (e) {
       ctx.fail(e);
+      return;
     }
+    // The panel with the field is gone when the new port works: the focus fell to the page.
+    await tick();
+    if (!document.activeElement || document.activeElement === document.body) connect?.focus();
   }
 
   async function revoke(c: Client, at: number) {
@@ -92,7 +96,7 @@
           <b>{ctx.t(S.failed, { error: view.error ?? "" })}</b>
         {/if}
       </span>
-      {#if view.status === "busy"}
+      {#if view.status === "busy" || view.status === "failed"}
         <label class="muted" for="mcp-port">{ctx.t(S.port)}</label>
         <input
           id="mcp-port"

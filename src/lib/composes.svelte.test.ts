@@ -259,7 +259,7 @@ describe("a letter kept without a window", () => {
   it("answers a letter as «Reply» does, the text over the quote and the signature", async () => {
     api.open.mockResolvedValue(letter());
     const out = await mgr(sigAcc).saveDraft({ account_id: "a", reply_to: 7, text: "Thanks" });
-    expect(api.open).toHaveBeenCalledWith(7, false);
+    expect(api.open).toHaveBeenCalledWith(7, false, undefined, true);
     const [accountId, draft, replace, replaceId, local] = api.draftSave.mock.calls[0] as [string, ComposeDraft, unknown, unknown, unknown];
     expect(accountId).toBe("a");
     expect(draft.to).toEqual([{ name: "Ivan", email: "ivan@example.org" }]);

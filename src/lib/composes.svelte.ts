@@ -159,8 +159,8 @@ export class ComposeManager {
     if (!acc) throw refusal(t("compose.noMailbox"));
     let draft: ComposeDraft;
     if (d.reply_to !== undefined) {
-      // No `seq` and no `saw`: the letter is not read by the person, and their open letter stays.
-      const msg = await api.open(d.reply_to, false);
+      // No `seq`: their open letter stays. `peek`: the person has not read this one.
+      const msg = await api.open(d.reply_to, false, undefined, true);
       if (msg.row.account_id !== acc.id) throw refusal(t("compose.noMailbox"));
       draft = this.answer(msg, acc, !!d.all);
     } else {

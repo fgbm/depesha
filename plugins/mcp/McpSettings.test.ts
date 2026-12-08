@@ -79,6 +79,24 @@ describe("the page of the agents", () => {
     expect(toast).toHaveBeenCalledWith("Порт изменён. Поправьте адрес у подключённых агентов.");
   });
 
+  it("offers the port also when the listener failed", () => {
+    open({ ...base, status: "failed", error: "denied" });
+    expect(document.querySelector("#mcp-port")).not.toBeNull();
+    expect(button("Применить")).toBeDefined();
+  });
+
+  it("puts the focus on «Подключить агента» when the port field goes away", async () => {
+    open({ ...base, status: "busy" });
+    const input = document.querySelector<HTMLInputElement>("#mcp-port")!;
+    input.focus();
+    type(input, "25200");
+    current = base;
+    button("Применить").click();
+    await settle();
+    expect(document.querySelector("#mcp-port")).toBeNull();
+    expect(document.activeElement).toBe(button("Подключить агента"));
+  });
+
   it("revokes at once and says so", async () => {
     open(base);
     button("Отозвать").click();

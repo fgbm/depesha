@@ -95,6 +95,11 @@ fn init_logging(dir: &std::path::Path) -> Option<tracing_appender::non_blocking:
     let (writer, guard) = tracing_appender::non_blocking(appender);
     let filter = EnvFilter::try_from_env("DEPESHA_LOG")
         .unwrap_or_else(|_| EnvFilter::new("info,depesha_lib=debug,depesha_core=debug,html5ever=error"));
+    // Whatever DEPESHA_LOG says: rmcp logs whole answers on debug, and they hold the text of letters.
+    let filter = match "rmcp=warn".parse() {
+        Ok(directive) => filter.add_directive(directive),
+        Err(_) => filter,
+    };
     tracing_subscriber::fmt()
         .with_env_filter(filter)
         .with_writer(writer)

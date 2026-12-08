@@ -476,10 +476,10 @@ pub async fn undo_by_user(app: &AppHandle, id: u64) -> CmdResult<()> {
 
 /// The window's answer to an `mcp-draft` event.
 pub fn drafted(state: &AppState, ask: u64, saved: bool, copy: Option<DraftCopy>) {
-    drafts::answered(&state.mcp.asks, ask, saved, copy);
+    drafts::answered(&state.mcp.asks, &state.mcp.written, ask, saved, copy);
 }
 
-pub fn set_port(state: &AppState, port: u16) -> CmdResult<()> {
+pub async fn set_port(state: &AppState, port: u16) -> CmdResult<()> {
     if port < 1024 {
         return Err(refuse(tr!(
             "the port must be between 1024 and 65535",
@@ -490,7 +490,8 @@ pub fn set_port(state: &AppState, port: u16) -> CmdResult<()> {
         config.mcp.port = port;
         Ok(())
     })?;
-    sync(&state.app);
+    // Awaited, so that the page reads the status of the new port.
+    apply(&state.app).await;
     Ok(())
 }
 

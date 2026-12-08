@@ -20,6 +20,7 @@ use crate::tr;
 const UNDOS_MAX: usize = 50;
 pub(super) const CHANGED_MEANWHILE: &str = "The mailbox changed meanwhile. Search again.";
 pub(super) const INTERRUPTED: &str = "The change was interrupted.";
+const REVOKED: &str = "The user revoked your access.";
 const NOTHING_TO_TAKE_BACK: &str = "There is nothing to take back under that number.";
 const MOVED_AGAIN: &str = "The letters are no longer where the move put them. Nothing was taken back.";
 const SNOOZING_OFF: &str = "The user has snoozing switched off.";
@@ -123,6 +124,10 @@ pub(super) fn still_there(state: &AppState, rows: &[MessageRow]) -> bool {
     }
 }
 
+fn still_member(state: &AppState, client: &Grant) -> bool {
+    lock(&state.config).mcp.clients.iter().any(|c| c.id == client.client_id)
+}
+
 /// The mailbox works and is not waiting for the user to fix it.
 pub(super) fn running(state: &AppState, account: &str) -> bool {
     state.worker(account).is_ok_and(|w| !w.is_paused())
@@ -177,7 +182,12 @@ async fn run(app: &AppHandle, client: &Grant, rows: Vec<MessageRow>, change: Cha
     let (mut letters, mut moved, mut left, mut any) = (0, Vec::new(), None, false);
     for (key, group) in groups {
         // Looked at anew for each group: the one before may have taken its time at the server.
-        let done = if still_there(&state, &group) {
+        let done = if !still_member(&state, client) {
+            Err(REVOKED.to_owned())
+        } else if !running(&state, &key.0) {
+            // `worker.run` takes a mailbox off its pause, so a paused one is checked here.
+            Err(PAUSED.to_owned())
+        } else if still_there(&state, &group) {
             do_group(app, &state, &change, &key, &group).await
         } else {
             Err(CHANGED_MEANWHILE.to_owned())
@@ -289,18 +299,30 @@ async fn do_group(
             add_label,
             remove_label,
         } => {
+            // Each step goes by the row numbers; they can name other letters after a step that took its time.
+            let mut steps = 0;
+            let mut again = || {
+                steps += 1;
+                if steps > 1 && !still_there(state, rows) {
+                    return Err(CHANGED_MEANWHILE.to_owned());
+                }
+                Ok(())
+            };
             if let Some(on) = seen {
+                again()?;
                 commands::set_flag(current(), ids.clone(), FlagChange::Seen(*on))
                     .await
                     .map_err(by)?;
             }
             if let Some(on) = flagged {
+                again()?;
                 commands::set_flag(current(), ids.clone(), FlagChange::Flagged(*on))
                     .await
                     .map_err(by)?;
             }
             for (name, on) in [(add_label, true), (remove_label, false)] {
                 if let Some(name) = name {
+                    again()?;
                     commands::set_label(current(), ids.clone(), name.clone(), on)
                         .await
                         .map_err(by)?;

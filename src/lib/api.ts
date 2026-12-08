@@ -102,7 +102,9 @@ export const api = {
     call<SearchTotals>("search_totals", { text, accountId: accountId ?? null }),
   serverSearch: (text: string, accountId?: string) =>
     call<MessageRow[]>("server_search", { text, accountId: accountId ?? null }),
-  open: (id: number, allowRemote: boolean, seq?: number) => call<OpenedMessage>("message_open", { id, allowRemote, seq }),
+  /** `peek`: no person reads the letter, so «a reply came» stays. */
+  open: (id: number, allowRemote: boolean, seq?: number, peek?: boolean) =>
+    call<OpenedMessage>("message_open", { id, allowRemote, seq, peek }),
   checkSender: (id: number) => call<boolean>("message_check_sender", { id }),
   setFlag: (ids: number[], change: FlagChange) => call<void>("set_flag", { ids, change }),
   /** Puts one label on rows or takes it off, by the label's name. */

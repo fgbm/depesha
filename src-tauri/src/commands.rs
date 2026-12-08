@@ -1067,10 +1067,11 @@ pub async fn message_open(
     id: i64,
     allow_remote: bool,
     seq: Option<u64>,
+    peek: Option<bool>,
 ) -> CmdResult<OpenedMessage> {
     let timing = OpenTiming::default();
     let result = timing
-        .scope(open_message(state, window, id, allow_remote, seq, &timing))
+        .scope(open_message(state, window, id, allow_remote, seq, peek, &timing))
         .await;
     timing.finish(result.as_ref().err().map(|error| error.kind));
     result
@@ -1082,6 +1083,7 @@ async fn open_message(
     id: i64,
     allow_remote: bool,
     seq: Option<u64>,
+    peek: Option<bool>,
     timing: &OpenTiming,
 ) -> CmdResult<OpenedMessage> {
     let row = row(&state, id)?;
@@ -1172,8 +1174,10 @@ async fn open_message(
     if let Err(e) = state.store.note_importance(row.id, view.summary.importance) {
         tracing::warn!("the importance of a letter was not kept: {e}");
     }
-    // Back from waiting with the reply: read now, the list no longer says so.
-    if let Some(mid) = &row.message_id
+    // Back from waiting with the reply: read now, the list no longer says so. A peek is
+    // not a person reading the letter.
+    if peek != Some(true)
+        && let Some(mid) = &row.message_id
         && state.store.followup_noticed(&row.account_id, mid)?
     {
         state.emit(
@@ -2120,9 +2124,6 @@ pub async fn unsnooze(state: St<'_>, ids: Vec<i64>) -> CmdResult<Vec<Moved>> {
 pub async fn undo(state: St<'_>, moved: Vec<Moved>) -> CmdResult<()> {
     let mut back = 0;
     for m in moved {
-        for mid in &m.message_ids {
-            state.store.snooze_remove(&m.account_id, mid)?;
-        }
         // The letters the action marked read come back unread, the rest as they are.
         let mut n = 0;
         for (message_ids, unseen) in undo_runs(&m) {
@@ -2146,6 +2147,10 @@ pub async fn undo(state: St<'_>, moved: Vec<Moved>) -> CmdResult<()> {
         // Letters back where a wait parks them: the wait is parked again; snoozed ones wait
         // for their time again.
         if n > 0 {
+            // Only for the letters that left the Snoozed folder: one moved on meanwhile keeps its time.
+            if let Err(e) = snooze::drop_left(&state.store, &m.account_id, &m.to, &m.from, &m.message_ids) {
+                tracing::warn!("undo: the times of the letters were not dropped: {e}");
+            }
             // Back out of the archive: a wait no longer takes the conversation from there.
             // The mark is a hint for a later wait: failing to clear it must not stop the undo.
             if let Err(e) = state.store.archived_unmark(&m.account_id, &m.message_ids) {
@@ -2493,8 +2498,8 @@ pub fn mcp_revoke(state: St<'_>, id: String) -> CmdResult<()> {
 }
 
 #[tauri::command]
-pub fn mcp_port(state: St<'_>, port: u16) -> CmdResult<()> {
-    crate::mcp::set_port(&state, port)
+pub async fn mcp_port(state: St<'_>, port: u16) -> CmdResult<()> {
+    crate::mcp::set_port(&state, port).await
 }
 
 #[tauri::command]
