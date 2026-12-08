@@ -4246,8 +4246,8 @@ pub async fn update_install(state: St<'_>) -> CmdResult<crate::updater::UpdateSt
 }
 
 #[tauri::command]
-pub fn update_restart(state: St<'_>) {
-    crate::updater::restart(&state)
+pub fn update_restart(app: tauri::AppHandle) {
+    crate::background::restart(&app);
 }
 
 #[tauri::command(async)]

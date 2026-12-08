@@ -50,6 +50,12 @@ export function quitApp() {
   api.appQuit(false).catch(() => {});
 }
 
+/** Tells the backend whether a quit must ask this window first; the next change tells again. */
+export function tellUnsaved(host: { readonly compose: Pick<ComposeManager, "unsaved">; readonly ui: Pick<UiController, "settingsTyping"> }) {
+  // A lost call is mended by the next one.
+  api.composeUnsaved(host.compose.unsaved || host.ui.settingsTyping).catch(() => {});
+}
+
 /** The close button: keep working in the background or quit, remembered unless untold. */
 async function askClose(host: BackgroundHost, noTray: boolean) {
   const { answer, checked } = await host.ui.choose(

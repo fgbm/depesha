@@ -10,7 +10,7 @@
   import { pressName } from "./lib/keymap";
   import { printKey } from "./lib/print";
   import { selectZone, textZone } from "./lib/engine";
-  import { quitApp } from "./lib/background.svelte";
+  import { quitApp, tellUnsaved } from "./lib/background.svelte";
   import { layout } from "./lib/layout.svelte";
   import Sidebar from "./components/Sidebar.svelte";
   import MessageList from "./components/MessageList.svelte";
@@ -236,10 +236,7 @@
   });
 
   // A quit asks this window to keep its drafts: it says whether it holds any (#71).
-  $effect(() => {
-    // Only tells the backend whether a quit must ask; the next change tells again.
-    api.composeUnsaved(app.compose.windows.length > 0 || app.ui.settingsTyping).catch(() => {});
-  });
+  $effect(() => tellUnsaved(app));
 
   // The main window has two search boxes: the panel's (wide and medium) and the list's own
   // (narrow). «/» puts the focus into the one that is on screen — a resized window must not

@@ -15,6 +15,8 @@ import type { ComposeDraft } from "../types";
 /** What keeping the draft needs from the window. */
 export interface ComposeAutosaveHost {
   readonly win: ComposeWindow;
+  /** The letter goes to the server only by a forced save, and the host tells of its typing pauses (`save(false)`). */
+  readonly localOnly?: boolean;
   /** A save that failed: the window says so. */
   setError(message: string): void;
   /** A save that worked: the window's error goes. */
@@ -22,7 +24,7 @@ export interface ComposeAutosaveHost {
 }
 
 /** Drafts save themselves this long after typing stops. */
-const AUTOSAVE_MS = 3000;
+export const AUTOSAVE_MS = 3000;
 /** How often a draft may go to the server; in between, the local copy alone changes. */
 export const SERVER_SAVE_MS = 60_000;
 
@@ -42,11 +44,14 @@ export class ComposeAutosave {
   /** When the draft last went to the server, ms; 0 is never. */
   private lastServerAt = 0;
   /** A copy of the draft stands in the local cache, a fallback for a crash (#71). */
-  private localStored = false;
+  private localStored: boolean;
 
   constructor(private host: ComposeAutosaveHost) {
     const { win } = host;
     this.lastSaved = untrack(() => (win.unsaved ? "" : JSON.stringify($state.snapshot(win.draft))));
+    // An unsaved letter may bring its copy along (a quick answer unfolded into a window).
+    this.localStored = untrack(() => !!win.unsaved);
+    if (host.localOnly) return;
     // Any change of the letter restarts the wait; whether it differs from what was saved
     // is told by `save`. Serializing the draft on every key would copy its pictures, megabytes.
     let first = !untrack(() => win.unsaved);
@@ -105,7 +110,7 @@ export class ComposeAutosave {
         // The local copy keeps the letter across a crash, whatever the server's minute is.
         await this.storeLocal(draft);
         // Called off while the copy was being written (sent, discarded): no server copy now.
-        if (!force && epoch !== this.epoch) return true;
+        if (!force && (this.host.localOnly || epoch !== this.epoch)) return true;
         if (!serverDue(this.lastServerAt, Date.now(), force)) {
           // Held back: the server copy follows when the minute is up.
           this.scheduleServer(SERVER_SAVE_MS - (Date.now() - this.lastServerAt));

@@ -120,6 +120,8 @@ pub struct Background {
     unsaved: Mutex<HashSet<String>>,
     /// A quit is waiting for those windows to close.
     quit_pending: AtomicBool,
+    /// The quit under way ends in a restart.
+    restarting: AtomicBool,
 }
 
 impl Background {
@@ -283,17 +285,23 @@ pub fn quit(app: &AppHandle, force: bool) {
             return;
         }
     }
-    quit_windows(app);
+    quit_windows(app, false);
+}
+
+/// Into a downloaded update: the letters being written are kept first, as on a quit.
+pub fn restart(app: &AppHandle) {
+    quit_windows(app, true);
 }
 
 /// Asks the windows with letters being written to save and close before quitting: a letter's
 /// window as its own close button does, the main window by an event (it saves its drafts and
 /// reports back). With none, the quit goes on at once.
-fn quit_windows(app: &AppHandle) {
+fn quit_windows(app: &AppHandle, restart: bool) {
     let Some(state) = app.try_state::<Arc<AppState>>() else {
         exit_now(app);
         return;
     };
+    state.background.restarting.store(restart, Ordering::Release);
     let labels = state.background.unsaved_windows();
     if labels.is_empty() {
         exit_now(app);
@@ -315,12 +323,21 @@ fn quit_windows(app: &AppHandle) {
     }
 }
 
-/// Waits for the round of sending under way, then quits.
+/// Waits for the round of sending under way, then quits or restarts.
 fn exit_now(app: &AppHandle) {
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
         if let Some(state) = app.try_state::<Arc<AppState>>() {
             state.background.wait_sending(QUIT_WAIT).await;
+            if state.background.restarting.load(Ordering::Acquire) {
+                let state = state.inner().clone();
+                // Off the main thread a restart blocks its thread for good.
+                best_effort(
+                    "restart the app",
+                    app.run_on_main_thread(move || crate::updater::restart(&state)),
+                );
+                return;
+            }
         }
         app.exit(0);
     });

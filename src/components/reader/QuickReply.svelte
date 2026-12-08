@@ -76,7 +76,7 @@
         <button class="btn primary" onclick={() => answer.send()} disabled={answer.busy || !answer.text.trim()}>{t("compose.send")}</button>
         <button class="btn ghost" onclick={() => answer.toWindow()}>{t("reader.toWindow")}</button>
         <span class="sep"></span>
-        <button class="btn ghost icon" onclick={() => { answer.quick = null; answer.text = ""; }} title={t("compose.discardDraft")} aria-label={t("compose.discardDraft")}><Trash size={15} /></button>
+        <button class="btn ghost icon" onclick={() => answer.discard()} title={t("compose.discardDraft")} aria-label={t("compose.discardDraft")}><Trash size={15} /></button>
       </div>
     </div>
   {:else}

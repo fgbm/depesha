@@ -9,6 +9,8 @@ import { untrack } from "svelte";
 import { api } from "../../lib/api";
 import { app } from "../../lib/store.svelte";
 import { formatFor, reply } from "../../lib/compose";
+import { AUTOSAVE_MS, ComposeAutosave } from "../../lib/compose/autosave.svelte";
+import { newKey, type ComposeWindow } from "../../lib/composes.svelte";
 import { replySignature, withSignature } from "../../lib/signatures";
 import { htmlLetterText, paragraphsHtml } from "../../lib/richtext";
 import { sendWarnings } from "../../lib/sendChecks";
@@ -19,6 +21,17 @@ import type { ComposeDraft } from "../../lib/types";
 export interface QuickReplyHost {
   /** An answer left behind was kept as a draft; `open` brings it back in a window, null when the saved copy is not known. */
   keptAsDraft(open: (() => void) | null): void;
+}
+
+/** How the open answer is kept: by the autosave of a window that is not shown. */
+interface Keeper {
+  win: ComposeWindow;
+  auto: ComposeAutosave;
+}
+
+function keeper(account_id: string, draft: ComposeDraft): Keeper {
+  const win: ComposeWindow = { id: 0, mode: "min", account_id, draft, draft_id: null, unsaved: true, savedAt: null, local_id: newKey() };
+  return { win, auto: new ComposeAutosave({ win, localOnly: true, setError: () => {}, clearError: () => {} }) };
 }
 
 export class QuickReplyState {
@@ -43,11 +56,29 @@ export class QuickReplyState {
   box = $state<HTMLTextAreaElement | null>(null);
   busy = $state(false);
 
+  // Plain fields: a component being destroyed may read the old value of a state just changed.
+  private kept: Keeper | null = null;
+  private sending: Promise<void> | null = null;
+  private gone = false;
+
   constructor(private host: QuickReplyHost) {
     // Another letter opened with an answer half-written: it is kept in the drafts.
     $effect(() => {
       void this.msg?.row.id;
       untrack(() => this.leaveIfMoved());
+    });
+    // So it is when the pane goes: a view without letters was opened.
+    $effect(() => () => {
+      this.gone = true;
+      this.leaveIfMoved();
+    });
+    const typed = $derived(!!this.quick && !!this.text.trim());
+    $effect(() => (typed ? app.compose.hold(() => this.save()) : undefined));
+    $effect(() => {
+      void this.quick;
+      void this.text;
+      const timer = setTimeout(() => this.saveCopy(), AUTOSAVE_MS);
+      return () => clearTimeout(timer);
     });
   }
 
@@ -57,22 +88,69 @@ export class QuickReplyState {
    * draft too; `send` looks again.
    */
   private leaveIfMoved() {
-    if (!this.quick || this.busy || this.quick.to === this.msg?.row.id) return;
-    if (this.text.trim()) this.keep(this.quick.account_id, this.draft(this.quick));
-    this.quick = null;
-    this.text = "";
+    const { kept, quick } = this;
+    if (!kept || !quick || this.sending || (!this.gone && quick.to === this.msg?.row.id)) return;
+    const answer = this.typed();
+    this.clear();
+    if (answer) void this.keep(answer);
+    else void this.drop(kept, "discard");
+  }
+
+  /** The keeper with what is typed put into its draft; null when nothing is typed. */
+  private typed(): Keeper | null {
+    if (!this.kept || !this.quick || !this.text.trim()) return null;
+    this.kept.win.draft = this.draft(this.quick);
+    return this.kept;
+  }
+
+  /** Writes the copy on this computer, or drops it when the text is emptied. */
+  private saveCopy() {
+    const answer = this.typed();
+    if (answer) void answer.auto.save(false);
+    else if (this.kept) void this.drop(this.kept, "discard");
+  }
+
+  /** A quit or a closing window: the answer goes to the drafts, unless it is being sent and leaves. */
+  private async save(): Promise<boolean> {
+    if (this.sending) {
+      // The quit may not wait for the send to end.
+      this.saveCopy();
+      await this.sending;
+    }
+    return (await this.typed()?.auto.save(true)) ?? true;
   }
 
   /** Saves an answer left behind; when the server refuses, it waits folded in a window that says why. */
-  private async keep(account_id: string, draft: ComposeDraft) {
-    try {
-      const saved = await api.draftSave(account_id, draft, null, null);
+  private async keep({ win, auto }: Keeper) {
+    const { account_id, draft } = win;
+    const saving = auto.save(true);
+    const release = app.compose.hold(() => saving);
+    if (await saving) {
+      // The answer is closed: «Clear» in Drafts may take its draft. A lost call spares it, the safe side.
+      void api.draftOpen(win.local_id, null).catch(() => {});
+      const { draft_id, draft_message_id } = win;
       // Without the saved copy's id a window would save a second draft beside it.
-      this.host.keptAsDraft(saved === null ? null : () => app.compose.open({ account_id, draft, draft_id: saved.id, draft_message_id: saved.message_id }));
-    } catch {
-      // The draft could not be kept: the text goes to a window, unsaved, so nothing is lost.
-      app.compose.open({ account_id, draft, draft_id: null, unsaved: true }, "min");
-    }
+      this.host.keptAsDraft(draft_id === null ? null : () => app.compose.open({ account_id, draft, draft_id, draft_message_id }));
+    } else this.unfold(win, "min");
+    release();
+  }
+
+  /** The answer goes on in a window, unsaved, with its copy on this computer. */
+  private unfold({ account_id, draft, draft_id, draft_message_id, local_id }: ComposeWindow, mode: "open" | "min") {
+    app.compose.open({ account_id, draft, draft_id, draft_message_id, local_id, unsaved: true }, mode);
+  }
+
+  /** The copy goes, after a save of it that is under way. */
+  private async drop({ auto }: Keeper, reason: "sent" | "discard") {
+    auto.cancel();
+    await auto.settled();
+    await auto.forgetLocal(reason);
+  }
+
+  private clear() {
+    this.quick = null;
+    this.text = "";
+    this.kept = null;
   }
 
   openQuick(all: boolean) {
@@ -83,6 +161,7 @@ export class QuickReplyState {
     // No format switch here: the answer goes in the mailbox's format.
     const draft = withSignature(reply(msg, me, all, formatFor(account, app.settingsCtl.settings)), replySignature(account));
     this.quick = { account_id: account.id, email: account.email, draft, all, to: msg.row.id };
+    this.kept = keeper(account.id, draft);
     queueMicrotask(() => this.box?.focus());
   }
 
@@ -106,29 +185,56 @@ export class QuickReplyState {
 
   /** Moves what was typed into a composition window; nothing typed is lost. */
   toWindow(mode: "open" | "min" = "open") {
-    if (this.quick) app.compose.open({ account_id: this.quick.account_id, draft: this.draft(this.quick), draft_id: null, unsaved: true }, mode);
-    this.quick = null;
-    this.text = "";
+    if (!this.sending) this.intoWindow(mode);
+  }
+
+  private intoWindow(mode: "open" | "min") {
+    const { kept, quick } = this;
+    if (!kept || !quick) return;
+    kept.win.draft = this.draft(quick);
+    this.unfold(kept.win, mode);
+    this.clear();
+  }
+
+  async discard() {
+    const { kept } = this;
+    if (!kept || this.sending) return;
+    this.clear();
+    await this.drop(kept, "discard");
+    // A quit called off since left a draft.
+    const { account_id, draft_id, draft_message_id } = kept.win;
+    if (draft_id !== null) api.draftDiscard(account_id, draft_id, draft_message_id ?? null).catch((e) => app.ui.fail(e));
   }
 
   async send() {
-    const q = this.quick;
-    if (!q || !this.text.trim() || this.busy) return;
-    const draft = this.draft(q);
+    const { kept, quick } = this;
+    if (!kept || !quick || !this.text.trim() || this.sending) return;
+    // The pane may go before the letter does.
+    const release = app.compose.hold(() => this.save());
     this.busy = true;
+    this.sending = this.sendOnce(quick, kept).finally(() => {
+      this.sending = null;
+      this.busy = false;
+      // Not sent and another letter opened meanwhile: the answer is kept.
+      this.leaveIfMoved();
+      release();
+    });
+    await this.sending;
+  }
+
+  private async sendOnce(q: NonNullable<typeof this.quick>, kept: Keeper) {
+    const draft = this.draft(q);
     try {
       const found = await sendWarnings(draft, q.email);
       // Warnings are read and answered in the full window.
-      if (found.length) return this.toWindow();
-      await app.compose.send(q.account_id, draft, null, null, null, null);
-      this.quick = null;
-      this.text = "";
+      if (found.length) return this.intoWindow("open");
+      // The draft saved by a quit called off goes once the letter is sent: its number must be known.
+      await kept.auto.settled();
+      await app.compose.send(q.account_id, draft, kept.win.draft_id, kept.win.draft_message_id ?? null, null, null);
+      this.clear();
+      await this.drop(kept, "sent");
     } catch (e) {
       app.ui.fail(e);
-    } finally {
-      this.busy = false;
-      // Not sent and another letter opened meanwhile: the answer is kept in a window.
-      this.leaveIfMoved();
     }
   }
 
@@ -142,7 +248,7 @@ export class QuickReplyState {
       e.preventDefault();
       e.stopPropagation();
       if (this.text.trim()) this.toWindow("min");
-      else this.quick = null;
+      else void this.discard();
     }
   }
 }

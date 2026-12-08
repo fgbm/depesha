@@ -6,6 +6,7 @@
   import { getCurrentWindow } from "@tauri-apps/api/window";
   import { api } from "./lib/api";
   import { app } from "./lib/store.svelte";
+  import { tellUnsaved } from "./lib/background.svelte";
   import { watchDrops } from "./lib/drops";
   import { t } from "./lib/i18n.svelte";
   import { shortcuts } from "./lib/shortcuts.svelte";
@@ -32,7 +33,7 @@
     // An answer being written is not dropped by closing the window unasked. Quitting
     // from the tray or Ctrl+Q closes this window the same way, so the same question is asked.
     const off = win.onCloseRequested(async (e) => {
-      if (!app.compose.windows.length) return;
+      if (!app.compose.unsaved) return;
       e.preventDefault();
       const ok = await app.ui.confirm({ text: t("window.closeWithAnswer"), okLabel: t("close"), cancelLabel: t("compose.goBack"), danger: true });
       if (ok) {
@@ -53,10 +54,7 @@
   });
 
   // A quit asks this window first when a letter is being written here.
-  $effect(() => {
-    // Only tells the backend whether a quit must ask; the next change tells again.
-    api.composeUnsaved(app.compose.windows.length > 0).catch(() => {});
-  });
+  $effect(() => tellUnsaved(app));
 
   // Plugins add their buttons and banners to the reader here as in the main window.
   $effect(() => {

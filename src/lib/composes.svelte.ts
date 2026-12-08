@@ -23,6 +23,8 @@ export interface ComposeState {
   draft_message_id?: string | null;
   /** The content is kept nowhere yet (typed in a quick reply, taken back from the outbox): save it. */
   unsaved?: boolean;
+  /** The key of the letter's copy on this computer, when it has one already. */
+  local_id?: string;
   /** Files taken off the letter because their window closed, and not attached again (#115). */
   lostFiles?: string[];
 }
@@ -54,6 +56,26 @@ export class ComposeManager {
   /** Compositions in progress, oldest first; at most one is unfolded. */
   windows = $state<ComposeWindow[]>([]);
   private seq = 0;
+  /** Texts typed outside a window (the quick answer): how to stop asking each to save itself. */
+  private holds = new Set<() => void>();
+  private held = $state(false);
+
+  /** Something is typed here that a quit or a closing window must ask about. */
+  get unsaved(): boolean {
+    return this.windows.length > 0 || this.held;
+  }
+
+  /** A text typed outside a window: `save` is asked of it as of a window, until the returned function is called. */
+  hold(save: () => Promise<boolean>): () => void {
+    const off = bus.on("compose.save-all", (all) => all.add(save()));
+    this.holds.add(off);
+    this.held = true;
+    return () => {
+      off();
+      this.holds.delete(off);
+      this.held = this.holds.size > 0;
+    };
+  }
 
   constructor(private host: ComposeHost) {
     // A page loaded anew has no compositions: what the backend was told by the page before is stale (#74).
@@ -71,7 +93,7 @@ export class ComposeManager {
     }
     const id = ++this.seq;
     for (const w of this.windows) if (w.mode !== "min") w.mode = "min";
-    const win = { ...c, id, mode, savedAt: null, local_id: newKey() };
+    const win = { ...c, id, mode, savedAt: null, local_id: c.local_id ?? newKey() };
     this.windows.push(win);
     // The backend spares an open server draft when Drafts are cleared from any window (#74).
     // A lost call spares less only for other windows: the clear passes the drafts of its own window itself.
@@ -81,7 +103,7 @@ export class ComposeManager {
 
   /** Keeps every composition, waiting for each at most `ms`; a slow server does not hold a close (#71). */
   async saveAll(ms: number): Promise<void> {
-    // Each open window's component answers "compose.save-all" with its save; a saver answers
+    // Each open window's component and each hold answers "compose.save-all" with its save; a saver answers
     // false on a failed save (the window says so itself), it does not throw.
     const saves = collect<boolean>((all) => bus.emit("compose.save-all", all)).map((p) => within(p, ms));
     await Promise.all(saves);
@@ -267,7 +289,7 @@ function baseName(path: string): string {
 }
 
 /** A fresh key for a draft's local copy: unique across windows and restarts. */
-function newKey(): string {
+export function newKey(): string {
   return crypto.randomUUID?.() ?? `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
 }
 
