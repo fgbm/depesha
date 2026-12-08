@@ -98,6 +98,8 @@ pub struct AppState {
     pub connect_timeout_streak: Mutex<HashMap<i64, u32>>,
     /// The app's own DKIM check of trusted senders, with its DNS answers (#167).
     pub signatures: depesha_core::dkim::Verifier,
+    /// The agent server and its journal.
+    pub mcp: crate::mcp::Service,
 }
 
 /// The newest `message_open` sequence per window (its label), for cancelling a body load

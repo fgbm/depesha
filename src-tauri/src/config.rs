@@ -14,6 +14,54 @@ pub struct Config {
     pub accounts: Vec<Account>,
     #[serde(default)]
     pub settings: Settings,
+    /// Not in `Settings`: plugin settings are written from letter windows too.
+    #[serde(default, deserialize_with = "McpConfig::lenient")]
+    pub mcp: McpConfig,
+}
+
+pub const MCP_PORT: u16 = 25143;
+
+/// The agent server: where it listens and who may connect.
+#[derive(Debug, Clone, Serialize)]
+pub struct McpConfig {
+    pub port: u16,
+    pub clients: Vec<depesha_mcp::Client>,
+}
+
+impl Default for McpConfig {
+    fn default() -> Self {
+        Self {
+            port: MCP_PORT,
+            clients: Vec::new(),
+        }
+    }
+}
+
+impl McpConfig {
+    /// A field this version cannot read is dropped alone: the mailboxes next to it must survive.
+    fn lenient<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = serde_json::Value::deserialize(deserializer)?;
+        Ok(Self::from_value(&value))
+    }
+
+    fn from_value(value: &serde_json::Value) -> Self {
+        let port = value
+            .get("port")
+            .and_then(serde_json::Value::as_u64)
+            .and_then(|p| u16::try_from(p).ok())
+            .filter(|p| *p >= 1024)
+            .unwrap_or(MCP_PORT);
+        let clients = value
+            .get("clients")
+            .and_then(serde_json::Value::as_array)
+            .map(|list| {
+                list.iter()
+                    .filter_map(|c| serde_json::from_value(c.clone()).ok())
+                    .collect()
+            })
+            .unwrap_or_default();
+        Self { port, clients }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -319,6 +367,26 @@ pub fn save(path: &Path, config: &Config) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_broken_mcp_field_costs_neither_the_mailboxes_nor_the_good_clients() {
+        let account = r#"{"id":"a","display_name":"J","email":"j@x.test","username":"j","imap":{"host":"i","port":993,"security":"tls"},"smtp":{"host":"s","port":465,"security":"tls"}}"#;
+        let good = r#"{"id":"c1","name":"Agent","level":"read","accounts":["a"],"token_hash":"h","created_at":5}"#;
+        let text = format!(r#"{{"accounts":[{account}],"mcp":{{"port":"x","clients":[{{"level":"send"}},{good}]}}}}"#);
+        let config: Config = serde_json::from_str(&text).unwrap();
+        assert_eq!(config.accounts.len(), 1);
+        assert_eq!(config.mcp.port, MCP_PORT);
+        assert_eq!(config.mcp.clients.len(), 1);
+        assert_eq!(config.mcp.clients[0].id, "c1");
+        let text = format!(r#"{{"accounts":[{account}],"mcp":5}}"#);
+        let config: Config = serde_json::from_str(&text).unwrap();
+        assert_eq!(config.accounts.len(), 1);
+        assert_eq!((config.mcp.port, config.mcp.clients.len()), (MCP_PORT, 0));
+        let own: Config = serde_json::from_str(&format!(r#"{{"mcp":{{"port":30000,"clients":[{good}]}}}}"#)).unwrap();
+        assert_eq!(own.mcp.port, 30000);
+        let again: Config = serde_json::from_str(&serde_json::to_string(&own).unwrap()).unwrap();
+        assert_eq!(again.mcp.clients[0].token_hash, "h");
+    }
 
     #[test]
     fn new_installs_write_html_and_old_ones_keep_plain_text() {

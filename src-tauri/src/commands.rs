@@ -2472,6 +2472,31 @@ pub fn settings_patch(state: St<'_>, patch: serde_json::Value) -> CmdResult<()> 
     Ok(())
 }
 
+#[tauri::command]
+pub fn mcp_state(state: St<'_>) -> crate::mcp::McpState {
+    crate::mcp::state(&state)
+}
+
+#[tauri::command]
+pub fn mcp_connect(
+    state: St<'_>,
+    name: String,
+    level: depesha_mcp::Level,
+    accounts: Vec<String>,
+) -> CmdResult<crate::mcp::McpConnected> {
+    crate::mcp::connect_client(&state, &name, level, accounts)
+}
+
+#[tauri::command]
+pub fn mcp_revoke(state: St<'_>, id: String) -> CmdResult<()> {
+    crate::mcp::revoke_client(&state, &id)
+}
+
+#[tauri::command]
+pub fn mcp_port(state: St<'_>, port: u16) -> CmdResult<()> {
+    crate::mcp::set_port(&state, port)
+}
+
 /// Does what follows a change of the settings: the language, the autostart, the event and the
 /// offline window. The settings themselves are already saved (under the lock).
 fn apply_side_effects(state: &AppState, before: Settings, settings: Settings) {
@@ -2480,6 +2505,7 @@ fn apply_side_effects(state: &AppState, before: Settings, settings: Settings) {
     state.apply_language();
     crate::background::sync_autostart(&state.app, Some(&before), &settings);
     state.emit("settings-changed", serde_json::json!({}));
+    crate::mcp::sync(&state.app);
     // A wider offline window starts downloading at once.
     if offline_changed {
         for account in state.accounts() {

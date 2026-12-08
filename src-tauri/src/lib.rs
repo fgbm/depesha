@@ -16,6 +16,7 @@ mod lang;
 mod localize;
 #[cfg(test)]
 mod log_sink;
+mod mcp;
 mod meeting_answers;
 mod outbox;
 mod paths;
@@ -229,6 +230,7 @@ pub fn run() {
                 resend_requested: Default::default(),
                 connect_timeout_streak: Default::default(),
                 signatures: Default::default(),
+                mcp: Default::default(),
             });
             app.manage(state.clone());
             state.apply_language();
@@ -270,6 +272,7 @@ pub fn run() {
             background::sync_autostart(app.handle(), None, &settings);
             tray::start(app.handle());
 
+            let handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {
                 for account in state.accounts() {
                     let w = worker::spawn(state.clone(), account.clone());
@@ -281,6 +284,7 @@ pub fn run() {
                 tauri::async_runtime::spawn(meeting_answers::run(state.clone()));
                 tauri::async_runtime::spawn(updater::run(state.clone()));
                 tauri::async_runtime::spawn(read_importance_of_cached(state.clone()));
+                mcp::sync(&handle);
                 outbox::run(state).await;
             });
             Ok(())
@@ -467,6 +471,10 @@ pub fn run() {
             drafts::draft_cache_put,
             drafts::draft_cache_list,
             drafts::draft_cache_drop,
+            commands::mcp_state,
+            commands::mcp_connect,
+            commands::mcp_revoke,
+            commands::mcp_port,
         ])
         .build(context())
         .expect("error while running Depesha")
@@ -606,6 +614,10 @@ mod tests {
             "label_rename",
             "label_strip",
             "draft_cache_list",
+            "mcp_state",
+            "mcp_connect",
+            "mcp_revoke",
+            "mcp_port",
         ] {
             assert!(commands.contains(denied), "{denied} is not a command");
             assert!(!message.contains(denied), "a letter's window may call {denied}");

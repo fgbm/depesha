@@ -150,6 +150,10 @@ const COMMANDS: &[&str] = &[
     "draft_cache_put",
     "draft_cache_list",
     "draft_cache_drop",
+    "mcp_state",
+    "mcp_connect",
+    "mcp_revoke",
+    "mcp_port",
 ];
 
 #[allow(

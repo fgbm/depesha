@@ -162,6 +162,10 @@
     "allow-e2e-publish-dkim-key",
     "allow-draft-cache-put",
     "allow-draft-cache-list",
-    "allow-draft-cache-drop"
+    "allow-draft-cache-drop",
+    "allow-mcp-state",
+    "allow-mcp-connect",
+    "allow-mcp-revoke",
+    "allow-mcp-port"
   ]
 }

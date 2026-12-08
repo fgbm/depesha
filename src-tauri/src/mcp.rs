@@ -1,0 +1,565 @@
+//! The agent server inside the app: it runs while the `mcp` plugin is on, and the app keeps
+//! its connections and its journal.
+
+use std::collections::{HashMap, VecDeque};
+use std::sync::{Arc, Mutex};
+
+use depesha_core::account::Account;
+use depesha_core::avatar::Receiver;
+use depesha_core::domain::FolderRole;
+use depesha_core::store::{MessageRow, Reader};
+use depesha_core::{Error, ErrorKind, message};
+use depesha_mcp::{BoxFuture, Call, Client, Host, Level, Mailbox, Outcome, Sender, Server};
+use serde::Serialize;
+use tauri::{AppHandle, Manager};
+
+use crate::config::{self, Config};
+use crate::error::{CmdError, CmdResult};
+use crate::state::{AppState, lock};
+use crate::tr;
+use crate::worker::{Output, Work};
+
+/// The id of the built-in plugin that turns the server on.
+pub const PLUGIN: &str = "mcp";
+
+const JOURNAL_MAX: usize = 200;
+const CLIENTS_MAX: usize = 20;
+const NAME_MAX: usize = 60;
+
+#[derive(Default)]
+pub struct Service {
+    running: tokio::sync::Mutex<Option<Running>>,
+    status: Mutex<Status>,
+    reader: Mutex<Option<Arc<Reader>>>,
+    journal: Mutex<VecDeque<McpEntry>>,
+    seen: Mutex<HashMap<String, i64>>,
+}
+
+struct Running {
+    server: Server,
+    port: u16,
+}
+
+#[derive(Default, Clone, PartialEq, Eq)]
+enum Status {
+    #[default]
+    Off,
+    Running,
+    Busy,
+    Failed(String),
+}
+
+#[derive(Serialize, Clone, Copy)]
+#[serde(rename_all = "snake_case")]
+pub enum McpStatus {
+    Off,
+    Running,
+    Busy,
+    Failed,
+}
+
+#[derive(Serialize)]
+pub struct McpState {
+    pub status: McpStatus,
+    pub error: Option<String>,
+    pub port: u16,
+    pub url: String,
+    pub clients: Vec<McpClient>,
+    pub journal: Vec<McpEntry>,
+}
+
+/// A connection as the interface sees it: without the token's hash.
+#[derive(Serialize)]
+pub struct McpClient {
+    pub id: String,
+    pub name: String,
+    pub level: Level,
+    pub accounts: Vec<String>,
+    pub created_at: i64,
+    pub seen_at: Option<i64>,
+}
+
+#[derive(Serialize, Clone, Copy, PartialEq, Eq, Debug)]
+#[serde(rename_all = "snake_case")]
+pub enum McpOutcome {
+    Done,
+    Refused,
+    Failed,
+}
+
+#[derive(Serialize, Clone)]
+pub struct McpEntry {
+    pub at: i64,
+    pub client: String,
+    pub tool: String,
+    pub mailbox: Option<String>,
+    pub letters: u32,
+    pub outcome: McpOutcome,
+}
+
+/// The token is shown to the user once; it has no `Debug` so it cannot reach a log.
+#[derive(Serialize)]
+pub struct McpConnected {
+    pub id: String,
+    pub token: String,
+}
+
+pub fn state(app_state: &AppState) -> McpState {
+    let service = &app_state.mcp;
+    let (port, clients) = {
+        let config = lock(&app_state.config);
+        (config.mcp.port, config.mcp.clients.clone())
+    };
+    let (status, error) = match &*lock(&service.status) {
+        Status::Off => (McpStatus::Off, None),
+        Status::Running => (McpStatus::Running, None),
+        Status::Busy => (McpStatus::Busy, None),
+        Status::Failed(text) => (McpStatus::Failed, Some(text.clone())),
+    };
+    let seen = lock(&service.seen);
+    McpState {
+        status,
+        error,
+        port,
+        url: format!("http://127.0.0.1:{port}/mcp"),
+        clients: clients.into_iter().map(|c| view_of(c, &seen)).collect(),
+        journal: lock(&service.journal).iter().cloned().collect(),
+    }
+}
+
+fn view_of(client: Client, seen: &HashMap<String, i64>) -> McpClient {
+    McpClient {
+        seen_at: seen.get(&client.id).copied(),
+        id: client.id,
+        name: client.name,
+        level: client.level,
+        accounts: client.accounts,
+        created_at: client.created_at,
+    }
+}
+
+/// Brings the listener in line with the plugin switch and the port.
+pub fn sync(app: &AppHandle) {
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move { apply(&app).await });
+}
+
+async fn apply(app: &AppHandle) {
+    let Some(state) = app.try_state::<Arc<AppState>>() else {
+        return;
+    };
+    let state = state.inner().clone();
+    let service = &state.mcp;
+    let mut running = service.running.lock().await;
+    // Read inside the lock: two quick switches must not end up apart.
+    let wanted = {
+        let config = lock(&state.config);
+        config
+            .settings
+            .enabled_plugins
+            .iter()
+            .any(|p| p == PLUGIN)
+            .then_some(config.mcp.port)
+    };
+    let current = running.as_ref().map(|r| r.port);
+    if wanted == current && (wanted.is_some() || *lock(&service.status) == Status::Off) {
+        return;
+    }
+    if let Some(old) = running.take() {
+        old.server.stop().await;
+        *lock(&service.reader) = None;
+    }
+    let status = match wanted {
+        None => Status::Off,
+        Some(port) => match start(app, &state, port).await {
+            Ok(server) => {
+                *running = Some(Running { server, port });
+                Status::Running
+            }
+            Err(Failure::Busy) => Status::Busy,
+            Err(Failure::Other(text)) => Status::Failed(text),
+        },
+    };
+    if *lock(&service.status) != status {
+        *lock(&service.status) = status;
+        state.emit_main("mcp-changed", serde_json::json!({}));
+    }
+}
+
+enum Failure {
+    Busy,
+    Other(String),
+}
+
+async fn start(app: &AppHandle, state: &AppState, port: u16) -> Result<Server, Failure> {
+    let dir = app.path().app_data_dir().map_err(|e| Failure::Other(e.to_string()))?;
+    let reader = Reader::open(dir.join("mail.sqlite")).map_err(|e| Failure::Other(e.to_string()))?;
+    *lock(&state.mcp.reader) = Some(Arc::new(reader));
+    let host = Arc::new(AppHost { app: app.clone() });
+    match Server::start(host, port).await {
+        Ok(server) => Ok(server),
+        Err(e) => {
+            *lock(&state.mcp.reader) = None;
+            Err(if e.kind() == std::io::ErrorKind::AddrInUse {
+                Failure::Busy
+            } else {
+                Failure::Other(e.to_string())
+            })
+        }
+    }
+}
+
+struct AppHost {
+    app: AppHandle,
+}
+
+impl AppHost {
+    fn state(&self) -> Option<Arc<AppState>> {
+        self.app.try_state::<Arc<AppState>>().map(|s| s.inner().clone())
+    }
+}
+
+const PAUSED: &str = "The mailbox is paused: the user has to fix its password or connection in Depesha.";
+const GONE: &str = "The letter is no longer on the server.";
+const FAILED: &str = "The mail server did not give the letter. Try again later.";
+
+impl Host for AppHost {
+    fn clients(&self) -> Vec<Client> {
+        self.state()
+            .map(|s| lock(&s.config).mcp.clients.clone())
+            .unwrap_or_default()
+    }
+
+    fn mailboxes(&self) -> Vec<Mailbox> {
+        self.state()
+            .map(|s| {
+                s.accounts()
+                    .iter()
+                    .map(|a| Mailbox {
+                        id: a.id.clone(),
+                        name: mailbox_name(a),
+                        email: a.email.clone(),
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    fn called(&self, call: Call) {
+        let Some(state) = self.state() else { return };
+        let service = &state.mcp;
+        lock(&service.seen).insert(call.client_id.clone(), call.at);
+        record(
+            &mut lock(&service.journal),
+            McpEntry {
+                at: call.at,
+                client: call.client_name,
+                tool: call.tool,
+                mailbox: call.mailbox,
+                letters: call.letters,
+                outcome: match call.outcome {
+                    Outcome::Done => McpOutcome::Done,
+                    Outcome::Refused => McpOutcome::Refused,
+                    Outcome::Failed => McpOutcome::Failed,
+                },
+            },
+        );
+        state.emit_main("mcp-changed", serde_json::json!({}));
+    }
+
+    fn reader(&self) -> Option<Arc<Reader>> {
+        lock(&self.state()?.mcp.reader).clone()
+    }
+
+    fn raw(&self, row: &MessageRow) -> BoxFuture<Result<Vec<u8>, String>> {
+        let state = self.state();
+        let (id, account_id) = (row.id, row.account_id.clone());
+        Box::pin(async move {
+            let state = state.ok_or_else(|| FAILED.to_owned())?;
+            if let Ok(Some(raw)) = state.store.body(id) {
+                return Ok(raw);
+            }
+            let worker = state.worker(&account_id).map_err(|_| FAILED.to_owned())?;
+            // Not `run`: that would take a paused mailbox off its pause.
+            let work = Work::LoadBody {
+                id,
+                gate: None,
+                timing: None,
+            };
+            match worker.run_background(work).await {
+                Ok(Output::Body(raw)) => Ok(raw),
+                Ok(_) => Err(FAILED.to_owned()),
+                Err(Error::Paused) => Err(PAUSED.to_owned()),
+                Err(Error::NotFound) => Err(GONE.to_owned()),
+                Err(e) => {
+                    tracing::debug!(error = %e, "mcp: the letter was not loaded");
+                    Err(FAILED.to_owned())
+                }
+            }
+        })
+    }
+
+    fn sender(&self, row: &MessageRow, raw: &[u8]) -> Sender {
+        let Some(state) = self.state() else {
+            return Sender::Unconfirmed;
+        };
+        let own = [FolderRole::Sent, FolderRole::Drafts].into_iter().any(
+            |role| matches!(state.store.folder_by_role(&row.account_id, role), Ok(Some(name)) if name == row.folder),
+        );
+        if own {
+            return Sender::User;
+        }
+        let Ok(account) = state.account(&row.account_id) else {
+            return Sender::Unconfirmed;
+        };
+        let auth = message::authenticity(raw, &Receiver::of(&account));
+        if auth.verified() && !auth.uneven && message::sole_from(raw).is_some() {
+            Sender::Confirmed
+        } else {
+            Sender::Unconfirmed
+        }
+    }
+}
+
+fn mailbox_name(account: &Account) -> String {
+    [&account.label, &account.display_name, &account.email]
+        .into_iter()
+        .find(|name| !name.is_empty())
+        .cloned()
+        .unwrap_or_default()
+}
+
+fn record(journal: &mut VecDeque<McpEntry>, entry: McpEntry) {
+    journal.push_front(entry);
+    journal.truncate(JOURNAL_MAX);
+}
+
+fn refuse(text: String) -> CmdError {
+    CmdError::new(ErrorKind::BadRequest, text)
+}
+
+/// Adds a connection to `config` and returns it with its token, which is kept nowhere.
+fn connect(
+    config: &mut Config,
+    name: &str,
+    level: Level,
+    accounts: Vec<String>,
+    now: i64,
+) -> CmdResult<(Client, String)> {
+    let name: String = name.chars().filter(|c| !c.is_control()).collect();
+    let name = name.trim();
+    if name.is_empty() || name.chars().count() > NAME_MAX {
+        return Err(refuse(tr!(
+            "the name must be 1 to {NAME_MAX} characters",
+            "имя должно быть от 1 до {NAME_MAX} символов"
+        )));
+    }
+    if accounts.is_empty() {
+        return Err(refuse(tr!("choose at least one mailbox", "выберите хотя бы один ящик")));
+    }
+    for (i, id) in accounts.iter().enumerate() {
+        if !config.accounts.iter().any(|a| &a.id == id) {
+            return Err(CmdError::new(
+                ErrorKind::NotFound,
+                tr!("account not found", "учётная запись не найдена"),
+            ));
+        }
+        if accounts[..i].contains(id) {
+            return Err(refuse(tr!("a mailbox is listed twice", "ящик указан дважды")));
+        }
+    }
+    if config.mcp.clients.len() >= CLIENTS_MAX {
+        return Err(refuse(tr!(
+            "at most {CLIENTS_MAX} connections: revoke one first",
+            "не больше {CLIENTS_MAX} подключений: сначала отзовите одно"
+        )));
+    }
+    let (token, token_hash) = depesha_mcp::issue().map_err(|_| {
+        CmdError::new(
+            ErrorKind::Other,
+            tr!("could not make a token", "не удалось создать токен"),
+        )
+    })?;
+    let client = Client {
+        id: token_hash.chars().take(12).collect(),
+        name: name.to_owned(),
+        level,
+        accounts,
+        token_hash,
+        created_at: now,
+    };
+    config.mcp.clients.push(client.clone());
+    Ok((client, token))
+}
+
+fn revoke(config: &mut Config, id: &str) -> CmdResult<()> {
+    let before = config.mcp.clients.len();
+    config.mcp.clients.retain(|c| c.id != id);
+    if config.mcp.clients.len() == before {
+        return Err(CmdError::new(
+            ErrorKind::NotFound,
+            tr!("connection not found", "подключение не найдено"),
+        ));
+    }
+    Ok(())
+}
+
+/// Changes the config under its lock and writes it; a write that fails leaves the memory as the disk has it.
+fn edit<T>(state: &AppState, change: impl FnOnce(&mut Config) -> CmdResult<T>) -> CmdResult<T> {
+    let mut config = lock(&state.config);
+    let before = config.mcp.clone();
+    let out = change(&mut config)?;
+    if let Err(e) = config::save(&state.config_path, &config) {
+        config.mcp = before;
+        return Err(e.into());
+    }
+    Ok(out)
+}
+
+pub fn connect_client(state: &AppState, name: &str, level: Level, accounts: Vec<String>) -> CmdResult<McpConnected> {
+    let now = chrono::Utc::now().timestamp();
+    let (client, token) = edit(state, |config| connect(config, name, level, accounts, now))?;
+    state.emit_main("mcp-changed", serde_json::json!({}));
+    Ok(McpConnected { id: client.id, token })
+}
+
+pub fn revoke_client(state: &AppState, id: &str) -> CmdResult<()> {
+    edit(state, |config| revoke(config, id))?;
+    lock(&state.mcp.seen).remove(id);
+    state.emit_main("mcp-changed", serde_json::json!({}));
+    Ok(())
+}
+
+pub fn set_port(state: &AppState, port: u16) -> CmdResult<()> {
+    if port < 1024 {
+        return Err(refuse(tr!(
+            "the port must be between 1024 and 65535",
+            "порт должен быть от 1024 до 65535"
+        )));
+    }
+    edit(state, |config| {
+        config.mcp.port = port;
+        Ok(())
+    })?;
+    sync(&state.app);
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn account(id: &str) -> Account {
+        serde_json::from_str(&format!(
+            r#"{{"id":"{id}","display_name":"Jane","email":"j@x.test","username":"j","imap":{{"host":"i","port":993,"security":"tls"}},"smtp":{{"host":"s","port":465,"security":"tls"}}}}"#
+        ))
+        .unwrap()
+    }
+
+    fn config() -> Config {
+        Config {
+            accounts: vec![account("a"), account("b")],
+            ..Config::default()
+        }
+    }
+
+    fn entry(n: i64) -> McpEntry {
+        McpEntry {
+            at: n,
+            client: "c".into(),
+            tool: "t".into(),
+            mailbox: None,
+            letters: 0,
+            outcome: McpOutcome::Done,
+        }
+    }
+
+    #[test]
+    fn a_connection_gets_a_token_that_matches_its_hash() {
+        let mut config = config();
+        let (client, token) = connect(&mut config, "  Agent\n ", Level::Read, vec!["a".into()], 7).unwrap();
+        assert_eq!(client.name, "Agent");
+        assert_eq!(client.token_hash, depesha_mcp::hash(&token));
+        assert_eq!(client.id, client.token_hash[..12]);
+        assert_eq!(client.created_at, 7);
+        assert_eq!(config.mcp.clients.len(), 1);
+        let saved = serde_json::to_string(&config).unwrap();
+        assert!(!saved.contains(&token));
+    }
+
+    #[test]
+    fn a_connection_is_refused_for_a_bad_name_or_mailboxes() {
+        let mut config = config();
+        let mut ask = |name: &str, accounts: &[&str]| {
+            connect(
+                &mut config,
+                name,
+                Level::Read,
+                accounts.iter().map(|a| (*a).to_owned()).collect(),
+                0,
+            )
+            .is_err()
+        };
+        assert!(ask("", &["a"]));
+        assert!(ask(" \t\n", &["a"]));
+        assert!(ask(&"x".repeat(61), &["a"]));
+        assert!(ask("n", &[]));
+        assert!(ask("n", &["nope"]));
+        assert!(ask("n", &["a", "a"]));
+        assert!(!ask(&"x".repeat(60), &["a", "b"]));
+        assert_eq!(config.mcp.clients.len(), 1);
+    }
+
+    #[test]
+    fn there_are_at_most_twenty_connections() {
+        let mut config = config();
+        for _ in 0..CLIENTS_MAX {
+            connect(&mut config, "n", Level::Read, vec!["a".into()], 0).unwrap();
+        }
+        assert!(connect(&mut config, "n", Level::Read, vec!["a".into()], 0).is_err());
+        assert_eq!(config.mcp.clients.len(), CLIENTS_MAX);
+    }
+
+    #[test]
+    fn a_revoked_connection_is_gone_and_a_second_revoke_fails() {
+        let mut config = config();
+        let (client, _) = connect(&mut config, "n", Level::Read, vec!["a".into()], 0).unwrap();
+        revoke(&mut config, &client.id).unwrap();
+        assert!(config.mcp.clients.is_empty());
+        assert!(revoke(&mut config, &client.id).is_err());
+    }
+
+    #[test]
+    fn the_state_for_the_window_has_no_hash() {
+        let mut config = config();
+        let (client, _) = connect(&mut config, "n", Level::Write, vec!["a".into()], 0).unwrap();
+        let hash = client.token_hash.clone();
+        let seen = HashMap::from([(client.id.clone(), 9)]);
+        let text = serde_json::to_string(&view_of(client, &seen)).unwrap();
+        assert!(!text.contains("token_hash") && !text.contains(&hash));
+        assert!(text.contains(r#""seen_at":9"#));
+        assert!(text.contains(r#""level":"write""#));
+    }
+
+    #[test]
+    fn the_journal_keeps_the_newest_two_hundred() {
+        let mut journal = VecDeque::new();
+        for n in 0..250 {
+            record(&mut journal, entry(n));
+        }
+        assert_eq!(journal.len(), JOURNAL_MAX);
+        assert_eq!(journal.front().map(|e| e.at), Some(249));
+        assert_eq!(journal.back().map(|e| e.at), Some(50));
+    }
+
+    #[test]
+    fn a_mailbox_is_named_by_label_then_name_then_address() {
+        let mut a = account("a");
+        assert_eq!(mailbox_name(&a), "Jane");
+        a.label = "Work".into();
+        assert_eq!(mailbox_name(&a), "Work");
+        a.label.clear();
+        a.display_name.clear();
+        assert_eq!(mailbox_name(&a), "j@x.test");
+    }
+}
