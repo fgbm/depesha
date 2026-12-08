@@ -18,6 +18,7 @@ mod localize;
 mod log_sink;
 mod outbox;
 mod paths;
+mod place;
 #[cfg(target_os = "macos")]
 pub mod print_mac;
 mod print_sheet;

@@ -16,6 +16,7 @@ use tokio::sync::Notify;
 
 use crate::config::Settings;
 use crate::desktop_notify::Target;
+use crate::place::{self, Place};
 use crate::state::{AppState, lock};
 
 /// Whether the system shows tray icons. Known only after the icon was tried: a panel
@@ -122,6 +123,7 @@ pub struct Background {
     quit_pending: AtomicBool,
     /// The quit under way ends in a restart.
     restarting: AtomicBool,
+    place: Place,
 }
 
 impl Background {
@@ -186,12 +188,18 @@ impl Background {
 
 /// Brings the main window forward: from the tray, a notification, a second launch.
 pub fn show_main(app: &AppHandle) {
+    let state = app.try_state::<Arc<AppState>>();
     if let Some(w) = app.get_webview_window("main") {
+        let at = state.as_ref().and_then(|s| s.background.place.take(&w));
+        // Before, for the window not to be seen jumping; after, for a window manager that takes
+        // no place from a window not yet on screen.
+        place::put(&w, at);
         best_effort("show the window", w.show());
+        place::put(&w, at);
         best_effort("unminimize the window", w.unminimize());
         best_effort("focus the window", w.set_focus());
     }
-    if let Some(state) = app.try_state::<Arc<AppState>>() {
+    if let Some(state) = state {
         crate::tray::refresh_soon(&state);
         // Letters held back while the window was away are told now that it is back.
         report_missed(&state);
@@ -206,10 +214,14 @@ pub fn main_hidden(app: &AppHandle) -> bool {
 
 /// Hides the main window; the app works on.
 pub fn hide_main(app: &AppHandle) {
+    let state = app.try_state::<Arc<AppState>>();
     if let Some(w) = app.get_webview_window("main") {
+        if let Some(state) = &state {
+            state.background.place.keep(&w);
+        }
         best_effort("hide the window", w.hide());
     }
-    if let Some(state) = app.try_state::<Arc<AppState>>() {
+    if let Some(state) = state {
         crate::tray::refresh_soon(&state);
     }
 }
