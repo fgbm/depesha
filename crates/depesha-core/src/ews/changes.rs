@@ -3,7 +3,7 @@
 //! the whole folder, so a folder is gone through a few pages a pass until then.
 
 use std::collections::HashMap;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use roxmltree::Node;
 
@@ -23,6 +23,8 @@ const BUILD_PAGES: usize = 8;
 /// After an asking that failed for now, the next waits so many times as long as it took: a server
 /// that answers only with silence costs a twentieth of the time, not a wait on every folder.
 const PAUSE_TIMES: u32 = 20;
+/// The clock may run on while the computer sleeps in the middle of a request.
+const LONGEST_PAUSE: Duration = Duration::from_secs(60 * 60);
 /// A folder is listed once in so many seconds whatever its changes say.
 const LIST_EVERY: i64 = 24 * 60 * 60;
 
@@ -143,7 +145,8 @@ impl Target<'_> {
             Ok(page) => Ok(Some(page)),
             Err(e) if dispensable(&e) => {
                 if e.is_transient() {
-                    s.no_changes_until = Some(Instant::now() + asked.elapsed() * PAUSE_TIMES);
+                    let pause = (asked.elapsed() * PAUSE_TIMES).min(LONGEST_PAUSE);
+                    s.no_changes_until = Some(Instant::now() + pause);
                 }
                 if matches!(&e, Error::Ews { code, .. } if code == "ErrorInvalidSyncStateData") {
                     self.store.ews_forget_sync(self.account_id, self.folder)?;

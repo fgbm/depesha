@@ -560,7 +560,7 @@ async fn a_pass_broken_between_its_pages_is_gone_on_with() {
         let no_answer = |s: &mut Server| s.dead = Some(("SyncFolderItems", Duration::from_secs(60)));
         s.after.push_back(("SyncFolderItems", Box::new(no_answer)));
     });
-    // As the worker drops a sync for a letter the user opens.
+    // As the worker drops a sync that runs too long.
     assert!(tokio::time::timeout(Duration::from_secs(2), f.sync()).await.is_err());
     f.reconnect().await;
     f.on_server(|s| s.dead = None);
