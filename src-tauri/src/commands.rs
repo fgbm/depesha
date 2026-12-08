@@ -3274,7 +3274,7 @@ pub async fn attachment_open(app: tauri::AppHandle, state: St<'_>, id: i64, inde
 /// text-direction characters ("gpj.exe" shown as "exe.jpg"), no dots or spaces at
 /// the end (Windows drops them, and "a.exe." would pass for a file without an
 /// extension), no reserved Windows names, not too long.
-fn safe_name(name: &str) -> String {
+pub(crate) fn safe_name(name: &str) -> String {
     let cleaned: String = name
         .chars()
         .filter(|c| {
@@ -3994,69 +3994,49 @@ pub fn outbox_discard(state: St<'_>, id: i64) -> CmdResult<()> {
 #[derive(Serialize)]
 pub struct ReturnedDraft {
     account_id: String,
+    /// Without its attachments: they are the files.
     draft: Draft,
-    /// Attachments as data URLs are not useful here; the GUI gets names and base64.
-    attachments: Vec<(String, String, String)>,
+    files: Vec<FileInfo>,
 }
 
 /// Takes the message out of the outbox back into editing.
 #[tauri::command(async)]
-pub fn outbox_cancel(state: St<'_>, id: i64) -> CmdResult<Option<ReturnedDraft>> {
-    let account_id = state
-        .store
-        .outbox()?
-        .into_iter()
-        .find(|i| i.id == id)
-        .map(|i| i.account_id);
-    // A letter whose send has started may have left: it is not taken back.
-    let draft = match state.store.outbox_withdraw(id)? {
-        depesha_core::store::Withdrawn::Draft(draft) => {
-            crate::outbox::forget_letter(&state, id);
-            Some(*draft)
-        }
-        depesha_core::store::Withdrawn::Gone => None,
-        depesha_core::store::Withdrawn::Sending => {
-            return Err(CmdError::new(
-                depesha_core::ErrorKind::Other,
-                tr!(
-                    "the letter is being sent just now and cannot be taken back: look in “Sent”",
-                    "письмо отправляется прямо сейчас, вернуть его нельзя: проверьте «Отправленные»"
-                ),
-            ));
-        }
-    };
+pub fn outbox_cancel(app: tauri::AppHandle, state: St<'_>, id: i64) -> CmdResult<Option<ReturnedDraft>> {
+    let back = crate::outbox::take_back(&state.store, id, &compose_dir(&app)?)?;
+    if back.is_some() {
+        crate::outbox::forget_letter(&state, id);
+    }
     state.emit("outbox-changed", serde_json::json!({}));
-    Ok(match (account_id, draft) {
-        (Some(account_id), Some(mut draft)) => {
-            let attachments = draft
-                .attachments
-                .drain(..)
-                .map(|a| (a.name, a.mime, BASE64.encode(a.data)))
-                .collect();
-            Some(ReturnedDraft {
-                account_id,
-                draft,
-                attachments,
+    Ok(back.map(|back| ReturnedDraft {
+        account_id: back.account_id,
+        draft: back.draft,
+        files: back
+            .files
+            .into_iter()
+            .map(|(path, size)| {
+                state.paths.allow(Use::Attach, path.clone());
+                file_info_of(&path, size)
             })
-        }
-        _ => None,
-    })
+            .collect(),
+    }))
 }
 
-/// Saves attachments handed back by `outbox_cancel` to temp files so the composer can reuse them.
+/// Where the files of letters being written are kept: the ones no file of the user stands behind.
+fn compose_dir(app: &tauri::AppHandle) -> CmdResult<PathBuf> {
+    let cache = app
+        .path()
+        .app_cache_dir()
+        .map_err(|e| CmdError::new(depesha_core::ErrorKind::Io, e.to_string()))?;
+    Ok(cache.join("compose"))
+}
+
+/// Saves a picture pasted into a letter to a file, to attach it.
 #[tauri::command]
 pub async fn temp_attachment(app: tauri::AppHandle, state: St<'_>, name: String, data: String) -> CmdResult<String> {
     let bytes = BASE64
         .decode(data)
         .map_err(|e| CmdError::new(depesha_core::ErrorKind::Io, e.to_string()))?;
-    let dir = app
-        .path()
-        .app_cache_dir()
-        .map_err(|e| CmdError::new(depesha_core::ErrorKind::Io, e.to_string()))?
-        .join("compose")
-        .join(chrono::Utc::now().timestamp_millis().to_string());
-    tokio::fs::create_dir_all(&dir).await?;
-    let path = dir.join(safe_name(&name));
+    let path = crate::outbox::free_folder(&compose_dir(&app)?)?.join(safe_name(&name));
     tokio::fs::write(&path, bytes).await?;
     state.paths.allow(Use::Attach, path.clone());
     Ok(path.to_string_lossy().into_owned())
@@ -4087,15 +4067,18 @@ async fn ensure_file(path: &Path) -> CmdResult<()> {
 
 async fn info_of(path: PathBuf) -> CmdResult<FileInfo> {
     let meta = tokio::fs::metadata(&path).await?;
-    let name = path
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    Ok(FileInfo {
+    Ok(file_info_of(&path, meta.len()))
+}
+
+fn file_info_of(path: &Path, size: u64) -> FileInfo {
+    FileInfo {
         path: path.to_string_lossy().into_owned(),
-        name,
-        size: meta.len(),
-    })
+        name: path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default(),
+        size,
+    }
 }
 
 /// Pictures that go into the text of a letter: what every mail program shows.

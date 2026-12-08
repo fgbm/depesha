@@ -2,16 +2,18 @@
 //! the Exchange rate limit) are retried later; permanent ones wait for the user.
 
 use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
 use depesha_core::account::Account;
+use depesha_core::domain::{Draft, OutgoingAttachment};
 use depesha_core::outbox::{self, Attempt, Hold, Settled};
-use depesha_core::store::{OutboxItem, Requeued, SentCopy, StuckCopy};
-use depesha_core::{mail, mailbox_tag, smtp};
+use depesha_core::store::{OutboxItem, Requeued, SentCopy, Store, StuckCopy, Withdrawn};
+use depesha_core::{mail, mailbox_tag, removed, smtp};
 use serde_json::json;
 
-use crate::error::CmdError;
+use crate::error::{CmdError, CmdResult};
 use crate::state::AppState;
 use crate::tr;
 use crate::worker::{Queue, Work};
@@ -123,6 +125,93 @@ pub(crate) fn forget_letter(state: &AppState, id: i64) {
         &mut crate::state::lock(&state.connect_timeout_streak),
         id,
     );
+}
+
+/// A letter taken back from the outbox, its files on disk for the composer to attach again.
+#[derive(Debug)]
+pub(crate) struct TakenBack {
+    pub account_id: String,
+    pub draft: Draft,
+    /// Where each file was written, and its size in bytes.
+    pub files: Vec<(PathBuf, u64)>,
+}
+
+/// Takes the letter `id` out of the outbox into editing; `None`: it is no longer there. A letter
+/// whose files could not be written under `dir` stays in the outbox.
+pub(crate) fn take_back(store: &Store, id: i64, dir: &Path) -> CmdResult<Option<TakenBack>> {
+    let Some(item) = store.outbox()?.into_iter().find(|i| i.id == id) else {
+        return Ok(None);
+    };
+    let files = write_files(dir, &item.draft.attachments)?;
+    let withdrawn = withdraw(store, id);
+    if !matches!(withdrawn, Ok(Some(_))) {
+        remove_files(&files);
+    }
+    Ok(withdrawn?.map(|mut draft| {
+        draft.attachments.clear();
+        // Put in anew by the next send, in the language of that day.
+        draft.picture_word.clear();
+        TakenBack {
+            account_id: item.account_id,
+            draft,
+            files,
+        }
+    }))
+}
+
+fn withdraw(store: &Store, id: i64) -> CmdResult<Option<Draft>> {
+    match store.outbox_withdraw(id)? {
+        Withdrawn::Draft(draft) => Ok(Some(*draft)),
+        Withdrawn::Gone => Ok(None),
+        // A letter whose send has started may have left: it is not taken back.
+        Withdrawn::Sending => Err(CmdError::new(
+            depesha_core::ErrorKind::Other,
+            tr!(
+                "the letter is being sent just now and cannot be taken back: look in “Sent”",
+                "письмо отправляется прямо сейчас, вернуть его нельзя: проверьте «Отправленные»"
+            ),
+        )),
+    }
+}
+
+/// Writes every file into a folder of its own, so that two of one name both keep it. All of them or none.
+fn write_files(dir: &Path, attachments: &[OutgoingAttachment]) -> CmdResult<Vec<(PathBuf, u64)>> {
+    let mut files: Vec<(PathBuf, u64)> = Vec::new();
+    for a in attachments {
+        let written = free_folder(dir).and_then(|folder| {
+            let path = folder.join(crate::commands::safe_name(&a.name));
+            files.push((path.clone(), a.data.len() as u64));
+            std::fs::write(path, &a.data)
+        });
+        if let Err(e) = written {
+            remove_files(&files);
+            return Err(e.into());
+        }
+    }
+    Ok(files)
+}
+
+/// A new folder under `dir`, shared with no other file: two made in one millisecond differ in the number.
+pub(crate) fn free_folder(dir: &Path) -> std::io::Result<PathBuf> {
+    std::fs::create_dir_all(dir)?;
+    let stamp = chrono::Utc::now().timestamp_millis();
+    let mut n = 0;
+    loop {
+        let folder = dir.join(format!("{stamp}-{n}"));
+        match std::fs::create_dir(&folder) {
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => n += 1,
+            made => return made.map(|()| folder),
+        }
+    }
+}
+
+fn remove_files(files: &[(PathBuf, u64)]) {
+    for folder in files.iter().filter_map(|(path, _)| path.parent()) {
+        removed(
+            "remove a file of a letter that was not taken back",
+            std::fs::remove_dir_all(folder),
+        );
+    }
 }
 
 /// Puts a «send now» in memory before the store is asked. The insert cannot come after the
@@ -611,6 +700,95 @@ pub(crate) async fn drop_copy(state: &Arc<AppState>, id: i64) -> Result<(), CmdE
 mod tests {
     use super::*;
     use crate::log_sink::logged;
+
+    fn file(name: &str, data: &[u8]) -> OutgoingAttachment {
+        OutgoingAttachment {
+            name: name.into(),
+            mime: "text/plain".into(),
+            data: data.into(),
+        }
+    }
+
+    /// A queued letter with two files of one name, and a folder of this test alone.
+    fn queued(test: &str) -> (Store, i64, PathBuf) {
+        let dir = std::env::temp_dir().join(format!("depesha-take-back-{test}-{}", std::process::id()));
+        removed("remove the test folder", std::fs::remove_dir_all(&dir));
+        let store = Store::open_in_memory().unwrap();
+        let draft = Draft {
+            subject: "Отчёт".into(),
+            importance: depesha_core::domain::Importance::High,
+            picture_word: "картинка".into(),
+            attachments: vec![file("a.txt", b"one"), file("a.txt", b"two!")],
+            ..Default::default()
+        };
+        let id = store.outbox_add("a", &draft, 1, 100, 0, &Default::default()).unwrap();
+        (store, id, dir)
+    }
+
+    /// How many files are left anywhere under `dir`.
+    fn count_files(dir: &Path) -> usize {
+        let Ok(entries) = std::fs::read_dir(dir) else { return 0 };
+        entries
+            .map(|e| e.unwrap().path())
+            .map(|p| if p.is_dir() { count_files(&p) } else { 1 })
+            .sum()
+    }
+
+    #[test]
+    fn a_letter_taken_back_brings_its_files_and_every_field_of_its_draft() {
+        let (store, id, dir) = queued("whole");
+        let back = take_back(&store, id, &dir).unwrap().unwrap();
+        assert!(store.outbox().unwrap().is_empty());
+        let read: Vec<_> = back
+            .files
+            .iter()
+            .map(|(path, _)| std::fs::read(path).unwrap())
+            .collect();
+        assert_eq!(read, vec![b"one".to_vec(), b"two!".to_vec()]);
+        for (path, _) in &back.files {
+            assert_eq!(path.file_name().unwrap(), "a.txt");
+        }
+        assert_eq!((back.files[0].1, back.files[1].1), (3, 4));
+        // The bytes are in the files alone.
+        let page = serde_json::to_value(&back.draft).unwrap();
+        assert_eq!(
+            (&page["importance"], &page["attachments"]),
+            (&json!("high"), &json!([]))
+        );
+        assert_eq!(page.get("picture_word"), None);
+        assert_eq!(back.account_id, "a");
+        removed("remove the test folder", std::fs::remove_dir_all(&dir));
+    }
+
+    #[test]
+    fn a_letter_whose_files_cannot_be_written_stays_in_the_outbox() {
+        let (store, id, dir) = queued("refused");
+        // A file stands where the folder must be.
+        std::fs::write(&dir, b"").unwrap();
+        assert!(take_back(&store, id, &dir).is_err());
+        let left = store.outbox().unwrap();
+        assert_eq!(left.len(), 1);
+        assert_eq!(left[0].draft.attachments.len(), 2);
+        removed("remove the test file", std::fs::remove_file(&dir));
+    }
+
+    #[test]
+    fn a_letter_being_sent_is_not_taken_back_and_leaves_no_files() {
+        let (store, id, dir) = queued("sending");
+        assert!(store.outbox_sending(id, 100).unwrap().is_some());
+        assert!(take_back(&store, id, &dir).is_err());
+        assert_eq!(store.outbox().unwrap().len(), 1);
+        assert_eq!(count_files(&dir), 0);
+        removed("remove the test folder", std::fs::remove_dir_all(&dir));
+    }
+
+    #[test]
+    fn a_letter_that_has_left_gives_nothing_back() {
+        let (store, id, dir) = queued("gone");
+        store.outbox_remove(id).unwrap();
+        assert!(take_back(&store, id, &dir).unwrap().is_none());
+        assert_eq!(count_files(&dir), 0);
+    }
 
     #[test]
     #[cfg(not(feature = "e2e"))]

@@ -169,3 +169,50 @@ describe("a local copy that cannot be dropped (#147)", () => {
     expect(mgr.windows).toHaveLength(1);
   });
 });
+
+describe("a letter taken back from the outbox", () => {
+  const host = (fail = vi.fn()) => ({ windowOf: null, mailboxes: { outbox: [], account: () => undefined }, ui: { fail, toast: vi.fn() } }) as unknown as ComposeHost;
+  const queued = {
+    from: { name: "Me", email: "me@example.com" },
+    to: [{ name: null, email: "you@example.com" }],
+    cc: [],
+    bcc: [],
+    subject: "Отчёт",
+    text: "Текст",
+    html: "<p>Текст</p>",
+    signature: "<div>Я</div>",
+    format: "markdown" as const,
+    in_reply_to: "<1@x>",
+    references: ["<1@x>"],
+    acts_on: { account_id: "a", message_id: "<1@x>", kind: "reply" },
+    importance: "high" as const,
+  };
+
+  it("loses no field of its draft", async () => {
+    const mgr = new ComposeManager(host());
+    api.outboxCancel.mockResolvedValue({ account_id: "a", draft: { ...queued, attachments: [] }, files: [] } as never);
+    await mgr.reopenOutbox(7);
+    expect(mgr.windows.at(-1)).toMatchObject({ account_id: "a", unsaved: true, draft: queued });
+  });
+
+  it("attaches the files the backend wrote, two of one name included", async () => {
+    const mgr = new ComposeManager(host());
+    const files = [
+      { path: "/cache/compose/1-0/a.txt", name: "a.txt", size: 3 },
+      { path: "/cache/compose/1-1/a.txt", name: "a.txt", size: 4 },
+    ];
+    api.outboxCancel.mockResolvedValue({ account_id: "a", draft: { ...queued, attachments: [] }, files } as never);
+    await mgr.reopenOutbox(7);
+    expect(mgr.windows.at(-1)?.draft.attachments).toEqual(files.map((f) => ({ kind: "file", ...f })));
+  });
+
+  it("stays where it was when its files could not be written: the error is told, no window opens", async () => {
+    const fail = vi.fn();
+    const mgr = new ComposeManager(host(fail));
+    const full = { kind: "io", message: "no space left" };
+    api.outboxCancel.mockRejectedValue(full);
+    await mgr.reopenOutbox(7);
+    expect(fail).toHaveBeenCalledWith(full);
+    expect(mgr.windows).toHaveLength(0);
+  });
+});

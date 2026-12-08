@@ -12,7 +12,7 @@ import { when } from "./later";
 import { emptyDraft, formatFor, forward, forwardAttachments, isForward, reply } from "./compose";
 import { defaultSignature, replySignature, withSignature } from "./signatures";
 import { dropPlan, offersZones, type DropZone } from "./images";
-import type { Account, AccountView, AttachmentInfo, AttachmentSource, CachedDraft, ComposeDraft, FollowupPlan } from "./types";
+import type { Account, AccountView, AttachmentInfo, CachedDraft, ComposeDraft, FollowupPlan } from "./types";
 
 export interface ComposeState {
   account_id: string;
@@ -245,28 +245,11 @@ export class ComposeManager {
         this.host.ui.toast(t("toast.alreadySent"), true);
         return;
       }
-      const attachments: AttachmentSource[] = [];
-      for (const [name, , data] of back.attachments) {
-        const path = await api.tempAttachment(name, data);
-        attachments.push({ kind: "file", path, name, size: Math.floor((data.length * 3) / 4) });
-      }
-      const d = back.draft;
       this.open({
         account_id: back.account_id,
         draft: {
-          from: d.from,
-          to: d.to,
-          cc: d.cc,
-          bcc: d.bcc,
-          subject: d.subject,
-          text: d.text,
-          html: d.html ?? null,
-          signature: d.signature ?? null,
-          format: d.format ?? "plain",
-          in_reply_to: d.in_reply_to,
-          references: d.references,
-          acts_on: d.acts_on ?? null,
-          attachments,
+          ...back.draft,
+          attachments: back.files.map((f) => ({ kind: "file", ...f })),
           // A scheduled letter comes back with its time (as the Outbox tells them apart).
           send_at: item && item.attempts === 0 && item.next_attempt - item.created > 60 && item.next_attempt * 1000 > Date.now() ? item.next_attempt : null,
         },

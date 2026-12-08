@@ -5,6 +5,7 @@ import type {
   AccountView,
   CmdError,
   ComposeDraft,
+  Draft,
   CachedDraft,
   Emptied,
   FolderCount,
@@ -261,11 +262,8 @@ export const api = {
   windowHide: () => call<void>("window_hide"),
   /** Quits; letters due soon make the window ask first, unless `force`. */
   appQuit: (force: boolean) => call<void>("app_quit", { force }),
-  outboxCancel: (id: number) =>
-    call<{ account_id: string; draft: ComposeDraft & { attachments: unknown[] }; attachments: [string, string, string][] } | null>(
-      "outbox_cancel",
-      { id },
-    ),
+  /** Takes a queued letter back: its draft, and its files on disk to attach again; null when it has left. */
+  outboxCancel: (id: number) => call<{ account_id: string; draft: Draft; files: PickedFile[] } | null>("outbox_cancel", { id }),
   tempAttachment: (name: string, data: string) => call<string>("temp_attachment", { name, data }),
   /** Name and size of a file dropped on the window. */
   fileInfo: (path: string) => call<PickedFile>("file_info", { path }),
