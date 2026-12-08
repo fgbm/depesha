@@ -505,6 +505,34 @@ describe("an offer to take back something that is not a move (#104)", () => {
   });
 });
 
+describe("the toast of an offer takes back its own offer", () => {
+  it("also after another action, and leaves that action's undo on offer", async () => {
+    const s = await inbox();
+    const run = vi.fn(async () => {});
+    s.actions.offer("Ответ", run);
+    const button = s.ui.toasts.at(-1)!.action!;
+    await s.actions.archive([1]);
+    const archived = s.actions.lastUndo;
+    expect(archived?.moved.length).toBeGreaterThan(0);
+    button.run();
+    await flush();
+    expect(run).toHaveBeenCalledTimes(1);
+    expect(api.undo).not.toHaveBeenCalled();
+    expect(s.actions.lastUndo).toBe(archived);
+  });
+
+  it("runs once when z took it first", async () => {
+    const s = await inbox();
+    const run = vi.fn(async () => {});
+    s.actions.offer("Ответ", run);
+    const button = s.ui.toasts.at(-1)!.action!;
+    await s.actions.undo();
+    button.run();
+    await flush();
+    expect(run).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe("an undo held while something else counts down", () => {
   it("is what z takes back instead of the older move, and goes when released", async () => {
     const s = await inbox();

@@ -58,7 +58,7 @@ export interface ActionHost {
   readonly mailboxes: Pick<MailboxController, "folders">;
   readonly settingsCtl: Pick<SettingsController, "settings">;
   readonly reader: Pick<Reader, "conversation" | "dropFromConversation" | "opened" | "renameInConversation" | "saw">;
-  readonly ui: Pick<UiController, "confirm" | "fail" | "restate" | "toast" | "toasts" | "track">;
+  readonly ui: Pick<UiController, "confirm" | "dismiss" | "fail" | "restate" | "toast" | "toasts" | "track">;
   readonly selection: Pick<SelectionController, "reload" | "selectedIds" | "takeOut">;
   /** The letter of a separate message window; null in the main window. */
   readonly windowOf: number | null;
@@ -66,8 +66,8 @@ export interface ActionHost {
 }
 
 export class ActionRunner {
-  /** The last move that can be taken back with "z". */
-  lastUndo = $state<Undoable | null>(null);
+  /** The last move that can be taken back with "z". Raw: it is told from another undo by identity, which a proxy has none of. */
+  lastUndo = $state.raw<Undoable | null>(null);
   /** The action still talking to the server; "z" pressed meanwhile waits for it. It never rejects. */
   private pending: Promise<void> | null = null;
   /** The toast the last equal actions share, while it is on the screen and still the latest. */
@@ -430,17 +430,31 @@ export class ActionRunner {
 
   /**
    * Offers to take back something that is not a move of letters (a merge of people, #104): the
-   * toast's button and "z" run `run`, for `ms`, then it is no longer on offer.
+   * toast's button and "z" run `run`, for `ms`, then it is no longer on offer. The returned function
+   * withdraws the offer early.
    */
-  offer(text: string, run: () => Promise<void>, ms = 10_000) {
-    const u: Undoable = { moved: [], text, run };
+  offer(text: string, run: () => Promise<void>, ms = 10_000): () => void {
+    const u: Undoable = { moved: [], text };
     this.breaks++;
     this.lastUndo = u;
-    this.host.ui.toast(text, false, { label: t("undo"), run: () => void this.undo() }, ms);
-    setTimeout(() => {
+    // The button takes back its own offer, once, even after other actions; not after "z" has.
+    const take = () => {
+      if (u.undone) return;
+      if (this.lastUndo === u) this.lastUndo = null;
+      void this.takeBack(u);
+    };
+    const toast = this.host.ui.toast(text, false, { label: t("undo"), run: take }, ms);
+    u.run = () => {
+      this.host.ui.dismiss(toast);
+      return run();
+    };
+    const withdraw = () => {
       u.expired = true;
       if (this.lastUndo === u) this.lastUndo = null;
-    }, ms);
+      this.host.ui.dismiss(toast);
+    };
+    setTimeout(withdraw, ms);
+    return withdraw;
   }
 
   /**
@@ -464,6 +478,10 @@ export class ActionRunner {
     const u = this.lastUndo;
     if (!u) return;
     this.lastUndo = null;
+    await this.takeBack(u);
+  }
+
+  private async takeBack(u: Undoable) {
     this.breaks++;
     u.undone = true;
     try {
