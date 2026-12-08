@@ -16,6 +16,7 @@ use crate::lock::lock;
 use crate::message::{Summary, Unsubscribe};
 use crate::query::SearchQuery;
 
+mod ews_sync;
 mod followups;
 mod json;
 pub use followups::{
@@ -92,6 +93,7 @@ const MIGRATIONS: &[Step] = &[
     missed::v31_missed_letters,
     v32_outbox_message_id,
     v33_outbox_possibly_sent,
+    ews_sync::v34_ews_sync_state,
 ];
 
 /// Tables as step 1 creates them; later columns are added by their steps. Caches of the
@@ -1857,26 +1859,7 @@ impl Store {
         // the folder goes in with them: a write that could not be cached leaves neither.
         let mut conn = self.conn();
         let tx = conn.transaction()?;
-        let cached: Vec<(u32, Flags)> = tx
-            .prepare_cached(
-                "SELECT m.uid, m.seen, m.answered, m.flagged, m.draft, m.forwarded, m.answered_all FROM json_each(?3) j
-                 CROSS JOIN messages m ON m.account_id = ?1 AND m.folder = ?2 AND m.uid = j.value",
-            )?
-            .query_map(params![account_id, folder, json_list(uids)], |r| {
-                Ok((
-                    r.get(0)?,
-                    Flags {
-                        seen: r.get(1)?,
-                        answered: r.get(2)?,
-                        flagged: r.get(3)?,
-                        draft: r.get(4)?,
-                        deleted: false,
-                        forwarded: r.get(5)?,
-                        answered_all: r.get(6)?,
-                    },
-                ))
-            })?
-            .collect::<rusqlite::Result<_>>()?;
+        let cached = cached_flags(&tx, account_id, folder, uids)?;
         let flags = self.with_pending(account_id, folder, cached.into_iter());
         let written = write_flags(&tx, account_id, folder, &flags)?;
         if !uids.is_empty() {
@@ -2811,6 +2794,7 @@ impl Store {
             let mut stmt = tx.prepare("DELETE FROM ews_items WHERE account_id = ?1 AND folder = ?2 AND uid = ?3")?;
             for uid in uids {
                 stmt.execute(params![account_id, folder, uid])?;
+                missed::settle(&tx, account_id, folder, *uid)?;
             }
         }
         tx.commit()?;
@@ -3584,6 +3568,28 @@ fn with_local_seen(
         .collect())
 }
 
+fn cached_flags(conn: &Connection, account_id: &str, folder: &str, uids: &[u32]) -> Result<Vec<(u32, Flags)>> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT m.uid, m.seen, m.answered, m.flagged, m.draft, m.forwarded, m.answered_all FROM json_each(?3) j
+         CROSS JOIN messages m ON m.account_id = ?1 AND m.folder = ?2 AND m.uid = j.value",
+    )?;
+    let rows = stmt.query_map(params![account_id, folder, json_list(uids)], |r| {
+        Ok((
+            r.get(0)?,
+            Flags {
+                seen: r.get(1)?,
+                answered: r.get(2)?,
+                flagged: r.get(3)?,
+                draft: r.get(4)?,
+                deleted: false,
+                forwarded: r.get(5)?,
+                answered_all: r.get(6)?,
+            },
+        ))
+    })?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
 fn write_flags(conn: &Connection, account_id: &str, folder: &str, flags: &[(u32, Flags)]) -> Result<usize> {
     if flags.is_empty() {
         return Ok(0);
@@ -3654,7 +3660,7 @@ fn ews_clear_folder(tx: &Connection, account_id: &str, name: &str) -> Result<()>
         params![account_id, name],
     )?;
     tx.execute(
-        "UPDATE ews_folders SET window_date = -1 WHERE account_id = ?1 AND name = ?2",
+        "UPDATE ews_folders SET window_date = -1, sync_state = '', sync_ready = 0 WHERE account_id = ?1 AND name = ?2",
         params![account_id, name],
     )?;
     tx.execute(

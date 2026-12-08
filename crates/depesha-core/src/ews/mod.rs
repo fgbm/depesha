@@ -2,10 +2,12 @@
 //! without IMAP and SMTP. The cache stays the same as for IMAP: EWS item ids get
 //! UIDs (`store::ews_*`), folders get IMAP-like names (`INBOX`, `INBOX/Работа`).
 
+mod changes;
 mod ops;
 #[cfg(test)]
 mod tests;
 
+pub use changes::sync_folder;
 pub use ops::*;
 
 use std::sync::Arc;

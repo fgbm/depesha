@@ -267,6 +267,8 @@ fn handle(mb: &mut Mailbox, body: &str) -> String {
                 ),
             )
         }
+        // These tests are of a server that has no such operation: the folder is listed each time.
+        "SyncFolderItems" => wrap(&op, &err(&op, "ErrorInvalidOperation")),
         "GetItem" => {
             let mime = find(&doc, "IncludeMimeContent").and_then(|n| n.text()) == Some("true");
             let msgs: String = doc

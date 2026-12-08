@@ -38,6 +38,33 @@ pub(super) fn clear_folder(conn: &Connection, account_id: &str, folder: &str) ->
     Ok(())
 }
 
+pub(super) fn miss(tx: &Connection, account_id: &str, folder: &str, uid: u32, now: i64) -> Result<()> {
+    let tries: u32 = tx.query_row(
+        "INSERT INTO missed_letters (account_id, folder, uid, tries) VALUES (?1, ?2, ?3, 1)
+         ON CONFLICT (account_id, folder, uid) DO UPDATE SET tries = tries + 1
+         RETURNING tries",
+        params![account_id, folder, uid],
+        |r| r.get(0),
+    )?;
+    let next_try = match tries.checked_sub(PROMPT_TRIES) {
+        None => 0,
+        Some(doublings) => now + (PAUSE << doublings.min(16)).min(PAUSE_MAX),
+    };
+    tx.execute(
+        "UPDATE missed_letters SET next_try = ?4 WHERE account_id = ?1 AND folder = ?2 AND uid = ?3",
+        params![account_id, folder, uid, next_try],
+    )?;
+    Ok(())
+}
+
+pub(super) fn settle(conn: &Connection, account_id: &str, folder: &str, uid: u32) -> Result<()> {
+    conn.execute(
+        "DELETE FROM missed_letters WHERE account_id = ?1 AND folder = ?2 AND uid = ?3",
+        params![account_id, folder, uid],
+    )?;
+    Ok(())
+}
+
 impl Store {
     /// The UIDs of a folder that did not come, due or not.
     pub fn missed_letters(&self, account_id: &str, folder: &str) -> Result<Vec<u32>> {
@@ -80,32 +107,14 @@ impl Store {
     pub(crate) fn miss_letter(&self, account_id: &str, folder: &str, uid: u32, now: i64) -> Result<()> {
         let mut conn = self.conn();
         let tx = conn.transaction()?;
-        let tries: u32 = tx.query_row(
-            "INSERT INTO missed_letters (account_id, folder, uid, tries) VALUES (?1, ?2, ?3, 1)
-             ON CONFLICT (account_id, folder, uid) DO UPDATE SET tries = tries + 1
-             RETURNING tries",
-            params![account_id, folder, uid],
-            |r| r.get(0),
-        )?;
-        let next_try = match tries.checked_sub(PROMPT_TRIES) {
-            None => 0,
-            Some(doublings) => now + (PAUSE << doublings.min(16)).min(PAUSE_MAX),
-        };
-        tx.execute(
-            "UPDATE missed_letters SET next_try = ?4 WHERE account_id = ?1 AND folder = ?2 AND uid = ?3",
-            params![account_id, folder, uid, next_try],
-        )?;
+        miss(&tx, account_id, folder, uid, now)?;
         tx.commit()?;
         Ok(())
     }
 
     /// The letter came, or is gone from the server.
     pub(crate) fn settle_letter(&self, account_id: &str, folder: &str, uid: u32) -> Result<()> {
-        self.conn().execute(
-            "DELETE FROM missed_letters WHERE account_id = ?1 AND folder = ?2 AND uid = ?3",
-            params![account_id, folder, uid],
-        )?;
-        Ok(())
+        settle(&self.conn(), account_id, folder, uid)
     }
 
     pub(crate) fn settle_letters(&self, account_id: &str, folder: &str) -> Result<()> {

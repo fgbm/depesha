@@ -24,11 +24,11 @@ use crate::{Error, Result};
 pub const INBOX: &str = "INBOX";
 const DELIMITER: &str = "/";
 /// New mail gets UIDs counting up from here, older mail (load older, search) counting down.
-const UID_BASE: u32 = 1 << 31;
+pub(super) const UID_BASE: u32 = 1 << 31;
 /// Items per FindItem page: ids and flags only, so a page is small.
 const PAGE: usize = 500;
 /// Items per GetItem with headers.
-const FETCH_BATCH: usize = 50;
+pub(super) const FETCH_BATCH: usize = 50;
 /// Message-IDs per FindItem when looking items up by Message-ID.
 const FIND_BATCH: usize = 20;
 /// Items written to the cache in one commit, as IMAP's fetches are.
@@ -37,7 +37,7 @@ const WRITE_BATCH: usize = 200;
 /// `IncludesLastItemInRange="false"` while ignoring `Offset` would spin forever, and
 /// there is no read timeout to stop it: this bounds the walk instead. 100 pages of
 /// 1000 folders is far past any real mailbox.
-const FOLDER_PAGES_MAX: usize = 100;
+pub(super) const FOLDER_PAGES_MAX: usize = 100;
 
 const PR_TRANSPORT_HEADERS: &str = "0x007D";
 const PR_MESSAGE_FLAGS: &str = "0x0E07";
@@ -71,7 +71,7 @@ fn item_ids(ids: &[String]) -> String {
         .collect()
 }
 
-fn folder_ref(id: &str) -> String {
+pub(super) fn folder_ref(id: &str) -> String {
     format!(r#"<t:FolderId Id="{}"/>"#, escape(id))
 }
 
@@ -198,7 +198,7 @@ fn items<'a, 'i>(n: Node<'a, 'i>) -> Vec<Node<'a, 'i>> {
     }
 }
 
-fn item_id(item: Node<'_, '_>) -> Option<String> {
+pub(super) fn item_id(item: Node<'_, '_>) -> Option<String> {
     child(item, "ItemId")?.attribute("Id").map(str::to_owned)
 }
 
@@ -496,7 +496,7 @@ pub async fn sync_folder_list(s: &mut Session, store: &Store, account_id: &str) 
     Ok(folders)
 }
 
-fn folder_id(store: &Store, account_id: &str, folder: &str) -> Result<String> {
+pub(super) fn folder_id(store: &Store, account_id: &str, folder: &str) -> Result<String> {
     store.ews_folder_id(account_id, folder)?.ok_or_else(|| Error::Ews {
         code: "ErrorFolderNotFound".into(),
         message: folder.to_owned(),
@@ -507,13 +507,13 @@ fn folder_id(store: &Store, account_id: &str, folder: &str) -> Result<String> {
 // Items
 
 #[derive(Debug, Clone)]
-struct Scanned {
-    id: String,
-    received: i64,
-    flags: Flags,
+pub(super) struct Scanned {
+    pub(super) id: String,
+    pub(super) received: i64,
+    pub(super) flags: Flags,
     /// The item's Exchange categories, as the letter's labels (#42): the sync brings them
     /// into the cache, so a category set in Outlook shows up.
-    categories: Vec<String>,
+    pub(super) categories: Vec<String>,
     /// Exchange's `Importance` of the item (#72): what a search by importance trusts.
     importance: Importance,
 }
@@ -525,7 +525,7 @@ struct Page {
     total: Option<usize>,
 }
 
-fn scan_shape() -> String {
+pub(super) fn scan_shape() -> String {
     format!(
         "<m:ItemShape><t:BaseShape>IdOnly</t:BaseShape><t:AdditionalProperties>{}{}{}{}{}{}</t:AdditionalProperties></m:ItemShape>",
         field("item:DateTimeReceived"),
@@ -582,7 +582,7 @@ async fn find_page_in(
     Ok(Page { items, last, total })
 }
 
-fn scanned(it: Node<'_, '_>) -> Option<Scanned> {
+pub(super) fn scanned(it: Node<'_, '_>) -> Option<Scanned> {
     Some(Scanned {
         id: item_id(it)?,
         received: text(it, "DateTimeReceived").and_then(parse_time).unwrap_or(0),
@@ -621,9 +621,19 @@ struct Fetched {
     headers: Option<String>,
 }
 
-async fn fetch(s: &mut Session, ids: &[String]) -> Result<Vec<Fetched>> {
+/// What a server gave of the items asked for.
+#[derive(Default)]
+struct Given {
+    items: Vec<Fetched>,
+    /// Those no longer on the server.
+    gone: HashSet<String>,
+    /// Set when the server has an item and did not give it.
+    refusal: Option<Error>,
+}
+
+async fn fetch(s: &mut Session, ids: &[String]) -> Result<Given> {
     let receiver = s.receiver.clone();
-    let mut out = Vec::with_capacity(ids.len());
+    let mut out = Given::default();
     for chunk in ids.chunks(FETCH_BATCH) {
         let props = [
             "item:Subject",
@@ -653,17 +663,19 @@ async fn fetch(s: &mut Session, ids: &[String]) -> Result<Vec<Fetched>> {
         );
         let text_ = s.call(&body).await?;
         let doc = parse(&text_)?;
-        for r in responses(&doc) {
-            let resp = match r {
-                Ok(n) => n,
-                // Deleted between listing and fetching: the next sync drops it.
-                Err(Error::Ews { code, .. }) if code == "ErrorItemNotFound" => continue,
-                Err(e) => return Err(e),
-            };
-            for it in items(resp) {
-                if let Some(f) = fetched(it, &receiver) {
-                    out.push(f);
+        let answers = responses(&doc);
+        // One answer for each item, in the order asked.
+        let in_order = answers.len() == chunk.len();
+        for (n, r) in answers.into_iter().enumerate() {
+            match r {
+                Ok(resp) => out
+                    .items
+                    .extend(items(resp).into_iter().filter_map(|it| fetched(it, &receiver))),
+                Err(Error::Ews { code, .. }) if code == "ErrorItemNotFound" => {
+                    out.gone.extend(chunk.get(n).filter(|_| in_order).cloned());
                 }
+                Err(e) if e.is_transient() => return Err(e),
+                Err(e) => out.refusal = Some(e),
             }
         }
     }
@@ -791,23 +803,111 @@ fn signature_headers<'a>(headers: &'a str, receiver: &Receiver) -> Option<&'a st
 /// The preview texts of the given item ids (#177), Exchange's own `Preview`: the empty
 /// string for an item that has none, so the letter leaves the backfill's selection.
 pub(crate) async fn previews(s: &mut Session, ids: &[String]) -> Result<Vec<(String, String)>> {
-    Ok(fetch(s, ids).await?.into_iter().map(|f| (f.id, f.preview)).collect())
+    let given = fetch(s, ids).await?;
+    match given.refusal {
+        Some(e) => Err(e),
+        None => Ok(given.items.into_iter().map(|f| (f.id, f.preview)).collect()),
+    }
 }
 
-/// Caches items under the given UIDs.
-async fn add_items(
+/// An item to cache and the UID it gets.
+pub(super) struct Fresh {
+    pub(super) id: String,
+    pub(super) uid: u32,
+    pub(super) received: i64,
+}
+
+/// Caches items under the given UIDs. One the server has and does not give is left to
+/// `retry_items`.
+pub(super) async fn add_items(
     s: &mut Session,
     store: &Store,
     account_id: &str,
     folder: &str,
-    uids: &HashMap<String, u32>,
-) -> Result<usize> {
-    let ids: Vec<String> = uids.keys().cloned().collect();
-    let fetched = fetch(s, &ids).await?;
+    fresh: &[Fresh],
+) -> Result<()> {
+    let ids: Vec<String> = fresh.iter().map(|f| f.id.clone()).collect();
+    let uids: HashMap<&str, u32> = fresh.iter().map(|f| (f.id.as_str(), f.uid)).collect();
+    let given = fetch(s, &ids).await?;
+    cache_items(store, account_id, folder, &uids, &given.items)?;
+    let came: HashSet<&str> = given.items.iter().map(|f| f.id.as_str()).collect();
+    let missed: Vec<(u32, &str, i64)> = fresh
+        .iter()
+        .filter(|f| !came.contains(f.id.as_str()) && !given.gone.contains(&f.id))
+        .map(|f| (f.uid, f.id.as_str(), f.received))
+        .collect();
+    if !missed.is_empty() {
+        warn_missed(folder, missed.len(), given.refusal.as_ref());
+        store.ews_miss_items(account_id, folder, &missed, Utc::now().timestamp())?;
+    }
+    Ok(())
+}
+
+/// Never the words of the error: they may quote a letter.
+fn warn_missed(folder: &str, count: usize, why: Option<&Error>) {
+    tracing::warn!(
+        folder,
+        count,
+        kind = why.map(|e| e.kind().as_str()),
+        tag = why.map(Error::tag),
+        "letters not given by the server"
+    );
+}
+
+/// Asks again for letters an earlier pass did not get, by their UIDs. Returns those that came.
+/// A failure ends only the asking: the pass has read all the rest by now.
+pub(super) async fn retry_items(
+    s: &mut Session,
+    store: &Store,
+    account_id: &str,
+    folder: &str,
+    due: &[u32],
+) -> Result<Vec<u32>> {
+    let pairs = store.ews_item_ids_by_uid(account_id, folder, due)?;
+    if pairs.is_empty() {
+        return Ok(Vec::new());
+    }
+    let ids: Vec<String> = pairs.iter().map(|(_, id)| id.clone()).collect();
+    let uids: HashMap<&str, u32> = pairs.iter().map(|(uid, id)| (id.as_str(), *uid)).collect();
+    let given = fetch(s, &ids).await.unwrap_or_else(|e| Given {
+        refusal: Some(e),
+        ..Default::default()
+    });
+    cache_items(store, account_id, folder, &uids, &given.items)?;
+    let came: HashSet<u32> = given
+        .items
+        .iter()
+        .filter_map(|f| uids.get(f.id.as_str()).copied())
+        .collect();
+    let mut missed = 0;
+    let now = Utc::now().timestamp();
+    for (uid, id) in &pairs {
+        if came.contains(uid) {
+            store.settle_letter(account_id, folder, *uid)?;
+        } else if given.gone.contains(id) {
+            store.ews_items_remove(account_id, folder, &[*uid])?;
+        } else {
+            store.miss_letter(account_id, folder, *uid, now)?;
+            missed += 1;
+        }
+    }
+    if missed > 0 {
+        warn_missed(folder, missed, given.refusal.as_ref());
+    }
+    Ok(came.into_iter().collect())
+}
+
+fn cache_items(
+    store: &Store,
+    account_id: &str,
+    folder: &str,
+    uids: &HashMap<&str, u32>,
+    fetched: &[Fetched],
+) -> Result<()> {
     let items: Vec<_> = fetched
         .iter()
         .filter_map(|f| {
-            let &uid = uids.get(&f.id)?;
+            let &uid = uids.get(f.id.as_str())?;
             let msg = NewMessage {
                 uid,
                 summary: &f.summary,
@@ -852,7 +952,7 @@ async fn add_items(
             off_runtime_thread(|| store.save_ews_headers_batch(&headers))?;
         }
     }
-    Ok(items.len())
+    Ok(())
 }
 
 /// Writes items in batches of `WRITE_BATCH`, each one off the runtime's worker thread.
@@ -869,18 +969,22 @@ fn insert_batches(
 }
 
 /// UIDs for items found outside the synced window: below every UID in use.
-fn low_uids(store: &Store, account_id: &str, folder: &str, ids: &[String]) -> Result<(HashMap<String, u32>, Vec<u32>)> {
+fn low_uids(store: &Store, account_id: &str, folder: &str, found: &[&Scanned]) -> Result<(Vec<Fresh>, Vec<u32>)> {
     let mut next = store
         .ews_min_uid(account_id, folder)?
         .unwrap_or(UID_BASE)
         .saturating_sub(1);
-    let mut fresh = HashMap::new();
-    let mut all = Vec::with_capacity(ids.len());
-    for id in ids {
-        match store.ews_uid_of(account_id, folder, id)? {
+    let mut fresh = Vec::new();
+    let mut all = Vec::with_capacity(found.len());
+    for i in found {
+        match store.ews_uid_of(account_id, folder, &i.id)? {
             Some(uid) => all.push(uid),
             None => {
-                fresh.insert(id.clone(), next);
+                fresh.push(Fresh {
+                    id: i.id.clone(),
+                    uid: next,
+                    received: i.received,
+                });
                 all.push(next);
                 next = next.saturating_sub(1);
             }
@@ -889,15 +993,51 @@ fn low_uids(store: &Store, account_id: &str, folder: &str, ids: &[String]) -> Re
     Ok((fresh, all))
 }
 
-/// Brings the cached window of a folder in line with the server: new items,
-/// changed flags, deleted items. The first sync takes the newest `initial_limit`.
-pub async fn sync_folder(
+/// The last UID given to new mail. `folder_state` has the one of the last finished pass; a pass
+/// broken off may have cached letters above it.
+pub(super) fn last_uid(store: &Store, account_id: &str, folder: &str) -> Result<u32> {
+    let (_, finished) = store.folder_state(account_id, folder)?;
+    Ok(store.ews_max_uid(account_id, folder)?.max(finished).max(UID_BASE - 1))
+}
+
+/// Caches items new to the folder, the oldest under the lowest UID.
+pub(super) async fn add_new(
+    s: &mut Session,
+    store: &Store,
+    account_id: &str,
+    folder: &str,
+    mut new: Vec<&Scanned>,
+) -> Result<()> {
+    if new.is_empty() {
+        return Ok(());
+    }
+    // A letter that arrives while the folder is listed shows an item on two pages.
+    let mut ids = HashSet::new();
+    new.retain(|i| ids.insert(i.id.as_str()));
+    new.sort_by_key(|i| i.received);
+    let last = last_uid(store, account_id, folder)?;
+    let fresh: Vec<Fresh> = (last + 1..)
+        .zip(new)
+        .map(|(uid, i)| Fresh {
+            id: i.id.clone(),
+            uid,
+            received: i.received,
+        })
+        .collect();
+    add_items(s, store, account_id, folder, &fresh).await
+}
+
+/// Brings the cached window of a folder in line with the server by listing it: new items,
+/// changed flags, deleted items. The first sync takes the newest `initial_limit`. Returns
+/// whether the pages surely made one list, with no item between them.
+pub(super) async fn list_folder(
     s: &mut Session,
     store: &Store,
     account_id: &str,
     folder: &str,
     opts: SyncOptions,
-) -> Result<FolderSync> {
+    report: &mut FolderSync,
+) -> Result<bool> {
     let fid = folder_id(store, account_id, folder)?;
     let window = store.ews_window(account_id, folder)?;
     let mapped = store.ews_items(account_id, folder)?;
@@ -905,11 +1045,23 @@ pub async fn sync_folder(
 
     let mut seen: Vec<Scanned> = Vec::new();
     let mut complete = false;
+    let mut joined = true;
+    let mut offset = 0;
     loop {
-        let page = find_page(s, &fid, seen.len(), PAGE, None, None).await?;
+        let mut page = find_page(s, &fid, offset, PAGE, None, None).await?;
         let n = page.items.len();
-        let oldest = page.items.last().map(|i| i.received);
+        // A page begins with the last item of the one before: an item deleted meanwhile moves
+        // the rest up, and one may slip between two pages.
+        if let (Some(last), Some(first)) = (seen.last(), page.items.first()) {
+            if first.id == last.id {
+                page.items.remove(0);
+            } else if !seen.iter().any(|i| i.id == first.id) {
+                joined = false;
+            }
+        }
         seen.extend(page.items);
+        offset += if n > 1 { n - 1 } else { n };
+        let oldest = seen.last().map(|i| i.received);
         if page.last || n == 0 {
             complete = true;
             break;
@@ -933,17 +1085,11 @@ pub async fn sync_folder(
         window
     };
 
-    let mut report = FolderSync::default();
-    let flags: Vec<(u32, Flags)> = seen
+    let cached: Vec<(u32, &Scanned)> = seen
         .iter()
-        .filter_map(|i| known.get(i.id.as_str()).map(|uid| (*uid, i.flags)))
+        .filter_map(|i| known.get(i.id.as_str()).map(|uid| (*uid, i)))
         .collect();
-    report.updated = off_runtime_thread(|| store.update_flags(account_id, folder, &flags))?;
-    let keywords: Vec<(u32, Vec<String>)> = seen
-        .iter()
-        .filter_map(|i| known.get(i.id.as_str()).map(|uid| (*uid, i.categories.clone())))
-        .collect();
-    store.update_keywords(account_id, folder, &keywords)?;
+    update_items(store, account_id, folder, &cached, report)?;
 
     let seen_ids: HashSet<&str> = seen.iter().map(|i| i.id.as_str()).collect();
     let gone: Vec<u32> = mapped
@@ -951,26 +1097,41 @@ pub async fn sync_folder(
         .filter(|(_, id, received)| *received >= new_window && !seen_ids.contains(id.as_str()))
         .map(|(uid, _, _)| *uid)
         .collect();
-    report.removed = off_runtime_thread(|| store.remove_uids(account_id, folder, &gone))?;
-    store.ews_items_remove(account_id, folder, &gone)?;
+    remove_items(store, account_id, folder, &gone, report)?;
 
-    let mut fresh: Vec<&Scanned> = seen
+    let new = seen
         .iter()
         .filter(|i| i.received >= new_window && !known.contains_key(i.id.as_str()))
         .collect();
-    fresh.sort_by_key(|i| i.received);
-    // UIDVALIDITY changes only when the cache is cleared: UIDs start again then.
-    let (validity, last_uid) = store.folder_state(account_id, folder)?;
-    let mut next = if last_uid == 0 { UID_BASE } else { last_uid + 1 };
-    let mut uids = HashMap::new();
-    for i in fresh {
-        uids.insert(i.id.clone(), next);
-        next += 1;
-    }
-    report.added = add_items(s, store, account_id, folder, &uids).await?;
-    store.set_folder_state(account_id, folder, validity.max(1), next - 1)?;
+    add_new(s, store, account_id, folder, new).await?;
     store.ews_set_window(account_id, folder, new_window)?;
-    Ok(report)
+    Ok(joined)
+}
+
+/// Flags and categories of cached items, by their UIDs.
+pub(super) fn update_items(
+    store: &Store,
+    account_id: &str,
+    folder: &str,
+    cached: &[(u32, &Scanned)],
+    report: &mut FolderSync,
+) -> Result<()> {
+    let flags: Vec<(u32, Flags)> = cached.iter().map(|(uid, i)| (*uid, i.flags)).collect();
+    report.updated += off_runtime_thread(|| store.update_flags(account_id, folder, &flags))?;
+    let keywords: Vec<(u32, Vec<String>)> = cached.iter().map(|(uid, i)| (*uid, i.categories.clone())).collect();
+    store.update_keywords(account_id, folder, &keywords)?;
+    Ok(())
+}
+
+pub(super) fn remove_items(
+    store: &Store,
+    account_id: &str,
+    folder: &str,
+    gone: &[u32],
+    report: &mut FolderSync,
+) -> Result<()> {
+    report.removed += off_runtime_thread(|| store.remove_uids(account_id, folder, gone))?;
+    store.ews_items_remove(account_id, folder, gone)
 }
 
 /// Extends the window `count` items into the past; returns how many it grew by.
@@ -986,8 +1147,7 @@ pub async fn load_older(s: &mut Session, store: &Store, account_id: &str, folder
         iso(window)
     );
     let page = find_page(s, &fid, 0, count, Some(&restriction), None).await?;
-    let ids: Vec<String> = page.items.iter().map(|i| i.id.clone()).collect();
-    let (fresh, _) = low_uids(store, account_id, folder, &ids)?;
+    let (fresh, _) = low_uids(store, account_id, folder, &page.items.iter().collect::<Vec<_>>())?;
     add_items(s, store, account_id, folder, &fresh).await?;
     let new_window = if page.last {
         0
@@ -1978,8 +2138,7 @@ pub async fn search_server(
         None => find_page(s, &fid, 0, 300, None, Some(&query)).await?,
     };
     let found = found_by_importance(&page.items, &q);
-    let ids: Vec<String> = found.iter().map(|i| i.id.clone()).collect();
-    let (fresh, uids) = low_uids(store, account_id, folder, &ids)?;
+    let (fresh, uids) = low_uids(store, account_id, folder, &found)?;
     add_items(s, store, account_id, folder, &fresh).await?;
     // Found by the item's own property: high, whatever the cache knew.
     if q.important {
