@@ -392,10 +392,12 @@ fn named(name: &str) -> Option<Tone> {
 }
 
 fn alpha_of(token: &str) -> Option<f32> {
-    match token.strip_suffix('%') {
-        Some(p) => p.parse::<f32>().ok().map(|n| n / 100.0),
-        None => token.parse().ok(),
-    }
+    let value = match token.strip_suffix('%') {
+        Some(p) => p.parse::<f32>().ok()? / 100.0,
+        None => token.parse().ok()?,
+    };
+    // Rust reads `nan` and `inf` as numbers, CSS does not.
+    value.is_finite().then_some(value)
 }
 
 fn channel(token: &str) -> Option<u8> {
@@ -693,31 +695,38 @@ impl Css {
     /// Drawn, but nowhere a reader would see it: no matter what a descendant sets. Any one
     /// declaration of the element is enough, whatever a later one says: a browser may drop it.
     fn conceals(&self) -> bool {
-        if self.any("display", |v| v == "none")
-            || self.any("content-visibility", |v| v == "hidden")
+        if self.any("display", |v| v == "none" || computed(v))
+            || self.any("content-visibility", |v| v == "hidden" || computed(v))
+            || self.any("visibility", computed)
+            || self.any("opacity", computed)
             || self.0.iter().any(|(k, v)| rare(k) && !NO_OP.contains(&v.as_str()))
             || self.any("text-indent", |v| {
-                length(v, 5.0).is_some_and(|(p, _)| p <= OFF_BEFORE || p >= INDENT_AFTER)
+                computed(v) || length(v, 5.0).is_some_and(|(p, _)| p <= OFF_BEFORE || p >= INDENT_AFTER)
             })
-            || self.any("letter-spacing", |v| px(v, 0.0).is_some_and(|p| p <= -2.0))
+            || self.any("letter-spacing", |v| {
+                computed(v) || px(v, 0.0).is_some_and(|p| p <= -2.0)
+            })
         {
             return true;
         }
-        let clipped = ["overflow", "overflow-x", "overflow-y"]
+        let of = |prefix: &str, test: &dyn Fn(&str) -> bool| {
+            self.0
+                .iter()
+                .any(|(k, v)| k.starts_with(prefix) && (computed(v) || tokens(v).iter().any(|t| test(t))))
+        };
+        let clipped = of("overflow", &|v| matches!(v, "hidden" | "clip"));
+        let flat = FLAT
             .iter()
-            .any(|n| self.any(n, |v| v.contains("hidden") || v.contains("clip")));
-        let flat = ["width", "height", "max-width", "max-height"]
-            .iter()
-            .any(|n| self.any(n, |v| px(v, 100.0).is_some_and(|p| p < 8.0)));
-        let shoved = ["margin", "margin-left", "margin-top", "margin-right"]
-            .iter()
-            .any(|n| self.any(n, |v| tokens(v).iter().any(|t| px(t, 1.0).is_some_and(|p| p <= -500.0))));
-        let placed = self.any("position", |v| {
+            .any(|n| self.any(n, |v| computed(v) || px(v, 100.0).is_some_and(|p| p < 8.0)))
+            || self.any("line-height", |v| px(v, 1.0) == Some(0.0));
+        let shoved = of("margin", &|v| px(v, 1.0).is_some_and(|p| p <= -500.0))
+            || of("padding", &|v| px(v, 1.0).is_some_and(|p| p >= OFF_AFTER));
+        let placed = of("position", &|v| {
             matches!(v, "absolute" | "fixed" | "relative" | "sticky")
         });
-        let outside = ["left", "top", "right", "bottom"]
+        let outside = ["left", "top", "right", "bottom", "inset"]
             .iter()
-            .any(|n| self.any(n, |v| off_page(v, 1.0)));
+            .any(|n| of(n, &|v| off_page(v, 1.0)));
         (clipped && flat) || shoved || (placed && outside)
     }
 
@@ -749,16 +758,29 @@ impl Css {
     }
 }
 
+/// A value worked out by the browser (`calc(...)`, `var(...)`): what it comes to is not known here.
+fn computed(value: &str) -> bool {
+    value.contains('(')
+}
+
+const FLAT: [&str; 8] = [
+    "width",
+    "height",
+    "max-width",
+    "max-height",
+    "inline-size",
+    "block-size",
+    "max-inline-size",
+    "max-block-size",
+];
+
 /// Properties whose rare values a browser may use to take the text out of sight.
 fn rare(name: &str) -> bool {
     let name = name
         .strip_prefix("-webkit-")
         .or_else(|| name.strip_prefix("-moz-"))
         .unwrap_or(name);
-    RARE.contains(&name)
-        || ["mask", "offset", "animation", "transition"]
-            .iter()
-            .any(|p| name.starts_with(p))
+    RARE.contains(&name) || ["mask", "offset", "animation"].iter().any(|p| name.starts_with(p))
 }
 
 const RARE: [&str; 15] = [
@@ -797,7 +819,7 @@ const ABSOLUTE_SIZES: [(&str, f32); 7] = [
 ];
 
 /// The size in px a font-size value gives under a parent of `parent` px. A size the code cannot
-/// read (a function) is taken as zero. A bare number is a size only in `font-size`, and zero.
+/// read (a function) is taken as zero.
 fn size_of(value: &str, bare: bool, parent: f32) -> Option<f32> {
     let v = value.trim();
     if v.contains('(') {
@@ -812,8 +834,9 @@ fn size_of(value: &str, bare: bool, parent: f32) -> Option<f32> {
         _ => {}
     }
     let (size, relative) = length(v, 0.16)?;
-    if !bare && size != 0.0 && v.ends_with(|c: char| c.is_ascii_digit() || c == '.') {
-        return None;
+    if size != 0.0 && v.ends_with(|c: char| c.is_ascii_digit() || c == '.') {
+        // A browser drops such a size: it may make the text smaller here, never larger.
+        return bare.then(|| size.min(parent));
     }
     let of_root =
         v.ends_with("rem") || v.ends_with("vw") || v.ends_with("vh") || v.ends_with("vmin") || v.ends_with("vmax");
@@ -861,7 +884,7 @@ fn paint_of(parsed: Parsed) -> Option<Paint> {
 
 impl Look {
     fn shown(&self) -> bool {
-        !(self.gone || self.invisible || self.alpha < 0.1 || self.size < 2.0 || self.faint)
+        !(self.gone || self.invisible || self.faint) && self.alpha >= 0.1 && self.size >= 2.0
     }
 
     fn of(parent: Self, tag: &Tag) -> Self {
@@ -883,7 +906,8 @@ impl Look {
             look.gone |= css.conceals();
             look.invisible = css.visibility().unwrap_or(look.invisible);
             look.alpha *= css.opacity().unwrap_or(1.0);
-            look.size = css.size(look.size).unwrap_or(look.size);
+            // Held to the root's size: a size a browser drops must not make up for a tiny one inside it.
+            look.size = css.size(look.size).unwrap_or(look.size).min(ROOT.size);
             for name in ["color", "-webkit-text-fill-color"] {
                 texts.extend(css.all(name).filter_map(|c| paint_of(parse_color(c))));
             }
@@ -1405,7 +1429,21 @@ mod tests {
         "-webkit-mask:url(a.svg)",
         "offset-path:path('M0 0')",
         "animation:fade 1s forwards",
-        "transition:opacity 1s",
+        "opacity:calc(0)",
+        "opacity:var(--o)",
+        "--d:none;display:var(--d)",
+        "visibility:var(--v)",
+        "text-indent:calc(-1 * 9999px)",
+        "overflow:hidden;height:calc(1px - 1px)",
+        "overflow:hidden;block-size:0",
+        "overflow-y:clip;max-block-size:1px",
+        "overflow:hidden;line-height:0",
+        "overflow:hidden auto;height:0",
+        "margin-inline-start:-9999px",
+        "padding-left:5000px",
+        "position:absolute;inset:-9999px auto auto 0",
+        "position:absolute;inset-inline-start:-9999px",
+        "position:absolute;left:calc(0px - 9999px)",
         "overflow:hidden;height:5px",
         "overflow:hidden;max-width:7px",
         "text-indent:100%",
@@ -1513,6 +1551,10 @@ mod tests {
             "x"
         );
         assert_eq!(seen("<i style=\"opacity:1;opacity:.01\">x</i>"), "");
+        for junk in ["nan", "-nan", "inf", "9", "junk"] {
+            let html = format!("<div style=\"opacity:{junk}\"><i style=\"opacity:0\">x</i>y</div>");
+            assert_eq!(seen(&html), "y", "{junk}");
+        }
     }
 
     #[test]
@@ -1525,6 +1567,9 @@ mod tests {
             "<div style=\"font-size:3px\"><h6><small>x</small></h6></div>",
             "<div style=\"font-size:2px\"><i style=\"font-size:smaller\">x</i></div>",
             "<div style=\"font-size:3px\"><i style=\"font-size:14px;font-size:50%\">x</i></div>",
+            "<div style=\"font-size:1px\"><i style=\"font-size:16\">x</i></div>",
+            "<div style=\"font-size:9999\"><i style=\"font-size:1%\">x</i></div>",
+            "<div style=\"font-size:9999px\"><i style=\"font-size:1%\">x</i></div>",
         ] {
             let out = of_html(html);
             assert_eq!((out.text.as_str(), out.hidden), ("", true), "{html}");
@@ -1545,10 +1590,11 @@ mod tests {
             <table style=\"overflow:hidden;max-width:600px;zoom:1;transform:none;position:relative\"><tr>\
             <td style=\"font-size:14px;opacity:.9;mso-line-height-rule:exactly\"><h5>Head</h5>Body<sup>1</sup> \
             <small>fine print</small><div style=\"line-height:0\"><img src=\"a.png\" alt=\"logo\"></div>\
+            <a style=\"transition:all .2s;padding:12px 24px;overflow-wrap:anywhere\">Button</a>\
             <h6>Tail</h6></td></tr></table></td></tr></table>";
         let out = of_html(html);
         assert!(!out.hidden, "{}", out.text);
-        for word in ["Head", "Body", "1", "fine print", "Tail"] {
+        for word in ["Head", "Body", "1", "fine print", "Button", "Tail"] {
             assert!(out.text.contains(word), "{word}: {}", out.text);
         }
     }
