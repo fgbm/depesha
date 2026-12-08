@@ -175,69 +175,109 @@ pub async fn load_body(conn: &mut Conn, store: &Store, id: i64) -> Result<Vec<u8
     }
 }
 
-/// Downloads messages of one folder for offline reading: `(id, uid)` pairs.
-/// Returns how many were saved; messages that did not come are skipped. An error when the server
-/// refused every one, or says "not now".
-pub async fn prefetch_bodies(conn: &mut Conn, store: &Store, folder: &str, messages: &[(i64, u32)]) -> Result<usize> {
-    let mut saved = 0;
-    match conn {
-        Conn::Imap(c) => {
-            let ids: Vec<i64> = messages.iter().map(|&(id, _)| id).collect();
-            let rows = store.get_many_at(&ids)?;
-            let Some((first, validity)) = rows.first() else {
-                return Ok(0);
-            };
-            if rows.iter().any(|(row, epoch)| {
-                row.account_id != first.account_id
-                    || row.folder != folder
-                    || epoch != validity
-                    || !messages.contains(&(row.id, row.uid))
-            }) {
-                return Err(Error::FolderChanged);
+/// What a download for offline reading brought.
+#[derive(Debug, Default)]
+pub struct Prefetched {
+    pub saved: usize,
+    /// The letters not asked for, after several refusals in a row.
+    pub unasked: Vec<i64>,
+    /// Set when the server refused every letter, or several in a row.
+    pub refusal: Option<Error>,
+}
+
+/// The server answered and did not give the letter, as against a lost link or a busy server.
+pub fn letter_refused(e: &Error) -> bool {
+    imap::refused(e) || (matches!(e, Error::Ews { .. }) && !e.is_busy())
+}
+
+/// Downloads messages of one folder for offline reading: `(id, uid)` pairs. Messages that did not
+/// come are skipped.
+pub async fn prefetch_bodies(
+    conn: &mut Conn,
+    store: &Store,
+    folder: &str,
+    messages: &[(i64, u32)],
+) -> Result<Prefetched> {
+    let mut got = Prefetched::default();
+    let alone = match conn {
+        Conn::Imap(c) => prefetch_together(c, store, folder, messages, &mut got.saved).await?,
+        Conn::Ews(_) => messages.to_vec(),
+    };
+    let mut alone = alone.into_iter();
+    let mut in_a_row = 0;
+    while let Some((id, uid)) = alone.next() {
+        match prefetch_alone(conn, store, id, uid).await {
+            Ok(()) => {
+                got.saved += 1;
+                in_a_row = 0;
             }
-            let uids: Vec<u32> = rows.iter().map(|(row, _)| row.uid).collect();
-            imap::examine_at(c, folder, *validity).await?;
-            let (bodies, mut refusal) = imap::fetch_raw_many_selected(c, &uids).await?;
-            let mut save = |uid: u32, raw: &[u8]| -> Result<()> {
-                if let Some((row, _)) = rows.iter().find(|(row, _)| row.uid == uid) {
-                    store.save_body(row.id, raw, &message::index_text(raw))?;
-                    saved += 1;
-                }
-                Ok(())
-            };
-            for (uid, raw) in &bodies {
-                save(*uid, raw)?;
-            }
-            // One letter the server cannot give may refuse the whole FETCH: the rest are asked
-            // for one by one.
-            if refusal.take().is_some() {
-                for uid in uids {
-                    if bodies.iter().any(|(got, _)| *got == uid) {
-                        continue;
-                    }
-                    match imap::fetch_raw_selected(c, uid).await {
-                        Ok(raw) => save(uid, &raw)?,
-                        Err(Error::NotFound) => {}
-                        Err(e) if imap::refused(&e) && !imap::refused_for_now(&e) => refusal = Some(e),
-                        Err(e) => return Err(e),
-                    }
+            Err(Error::NotFound) => {}
+            Err(e) if letter_refused(&e) => {
+                got.refusal = Some(e);
+                in_a_row += 1;
+                if in_a_row == sync::MISSED_IN_A_ROW {
+                    got.unasked = alone.map(|(id, _)| id).collect();
+                    return Ok(got);
                 }
             }
-            if let (0, Some(e)) = (saved, refusal) {
-                return Err(e);
-            }
-        }
-        Conn::Ews(_) => {
-            for &(id, _) in messages {
-                match load_body(conn, store, id).await {
-                    Ok(_) => saved += 1,
-                    Err(Error::NotFound) => {}
-                    Err(e) => return Err(e),
-                }
-            }
+            Err(e) => return Err(e),
         }
     }
-    Ok(saved)
+    if got.saved > 0 {
+        got.refusal = None;
+    }
+    Ok(got)
+}
+
+/// Asks for all the letters in one FETCH. Returns those left to ask for one by one: a letter the
+/// server cannot give may refuse the whole FETCH.
+async fn prefetch_together(
+    conn: &mut imap::Conn,
+    store: &Store,
+    folder: &str,
+    messages: &[(i64, u32)],
+    saved: &mut usize,
+) -> Result<Vec<(i64, u32)>> {
+    let ids: Vec<i64> = messages.iter().map(|&(id, _)| id).collect();
+    let rows = store.get_many_at(&ids)?;
+    let Some((first, validity)) = rows.first() else {
+        return Ok(Vec::new());
+    };
+    if rows.iter().any(|(row, epoch)| {
+        row.account_id != first.account_id
+            || row.folder != folder
+            || epoch != validity
+            || !messages.contains(&(row.id, row.uid))
+    }) {
+        return Err(Error::FolderChanged);
+    }
+    let uids: Vec<u32> = rows.iter().map(|(row, _)| row.uid).collect();
+    imap::examine_at(conn, folder, *validity).await?;
+    let (bodies, refusal) = imap::fetch_raw_many_selected(conn, &uids).await?;
+    for (uid, raw) in &bodies {
+        if let Some((row, _)) = rows.iter().find(|(row, _)| row.uid == *uid) {
+            store.save_body(row.id, raw, &message::index_text(raw))?;
+            *saved += 1;
+        }
+    }
+    if refusal.is_none() {
+        return Ok(Vec::new());
+    }
+    Ok(rows
+        .iter()
+        .map(|(row, _)| (row.id, row.uid))
+        .filter(|(_, uid)| !bodies.iter().any(|(got, _)| got == uid))
+        .collect())
+}
+
+async fn prefetch_alone(conn: &mut Conn, store: &Store, id: i64, uid: u32) -> Result<()> {
+    match conn {
+        Conn::Imap(c) => {
+            let raw = imap::fetch_raw_selected(c, uid).await?;
+            store.save_body(id, &raw, &message::index_text(&raw))
+        }
+        Conn::Ews(_) => load_body(conn, store, id).await.map(drop),
+    }
 }
 
 /// Reads the beginning of the text of the given letters (#177), for the list's preview:

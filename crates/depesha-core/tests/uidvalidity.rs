@@ -180,12 +180,23 @@ async fn offline_prefetch_leaves_out_a_live_message_omitted_from_a_successful_fe
     let id = fixture.id.unwrap();
     let messages = [(id, UID)];
     let first = mail::prefetch_bodies(&mut fixture.conn, &fixture.store, FOLDER, &messages).await;
-    assert!(matches!(first, Ok(0)), "{first:?}");
+    assert!(
+        matches!(
+            first,
+            Ok(mail::Prefetched {
+                saved: 0,
+                refusal: None,
+                ..
+            })
+        ),
+        "{first:?}"
+    );
     assert!(fixture.store.body(id).unwrap().is_none());
     assert_eq!(
         mail::prefetch_bodies(&mut fixture.conn, &fixture.store, FOLDER, &messages)
             .await
-            .unwrap(),
+            .unwrap()
+            .saved,
         1
     );
     assert_eq!(fixture.store.body(id).unwrap().unwrap(), OLD_BODY.as_bytes());

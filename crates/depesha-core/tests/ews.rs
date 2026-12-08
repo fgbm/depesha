@@ -28,6 +28,8 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::TcpListener;
 
 const ACCOUNT: &str = "acc";
+/// The subject of an item the server lists and cannot give.
+const CORRUPT: &str = "Повреждено";
 
 #[derive(Clone)]
 struct Item {
@@ -273,6 +275,9 @@ fn handle(mb: &mut Mailbox, body: &str) -> String {
                     let Some(it) = mb.items.iter().find(|i| i.id == id) else {
                         return err("GetItem", "ErrorItemNotFound");
                     };
+                    if mime && it.subject == CORRUPT {
+                        return err("GetItem", "ErrorItemCorrupt");
+                    }
                     let inner = if mime {
                         let raw = format!("{}\r\nПривет!\r\n", headers_of(it));
                         let asked = doc
@@ -890,6 +895,68 @@ async fn a_busy_exchange_names_its_pause_and_keeps_the_connection() {
     let folders = ews::sync_folder_list(&mut s, &store, ACCOUNT).await.unwrap();
     assert!(folders.iter().any(|f| f.name == "INBOX"));
     assert_eq!(mailbox.lock().unwrap().connections, 1);
+}
+
+#[tokio::test]
+async fn an_item_exchange_cannot_give_does_not_stop_the_offline_download() {
+    let t0 = 1_790_000_000;
+    let mailbox: Shared = Arc::new(Mutex::new(Mailbox {
+        items: vec![
+            item("m1", "I", t0, CORRUPT),
+            item("m2", "I", t0 + 60, "Среднее"),
+            item("m3", "I", t0 + 120, "Новое"),
+        ],
+        next_id: 100,
+        created: Vec::new(),
+        folders_made: Vec::new(),
+        windows_only: false,
+        busy: Vec::new(),
+        connections: 0,
+        find_items: 0,
+        rewrite_message_ids: false,
+        stored: Vec::new(),
+        login: "me".into(),
+        addresses: vec!["me@corp.ru".into()],
+    }));
+    let port = fake_exchange(mailbox.clone()).await;
+    let config = EwsConfig {
+        url: format!("http://127.0.0.1:{port}/EWS/Exchange.asmx"),
+        trusted_cert: None,
+    };
+    let creds = Credentials::new("CORP\\me", "secret");
+    let mut s = ews::connect(&config, &creds, "me@corp.ru").await.unwrap();
+    let store = Store::open_in_memory().unwrap();
+    ews::sync_folder_list(&mut s, &store, ACCOUNT).await.unwrap();
+    ews::sync_folder(&mut s, &store, ACCOUNT, "INBOX", SyncOptions::default())
+        .await
+        .unwrap();
+    let mut rows = store
+        .list(&ListQuery {
+            account_id: Some(ACCOUNT.into()),
+            folder: Some("INBOX".into()),
+            limit: 10,
+            ..Default::default()
+        })
+        .unwrap();
+    rows.sort_by_key(|r| r.date);
+    let letters: Vec<(i64, u32)> = rows.iter().map(|r| (r.id, r.uid)).collect();
+    let mut conn = mail::Conn::Ews(s);
+
+    // A busy server is not asked for the rest.
+    mailbox.lock().unwrap().busy = vec![None, None];
+    let result = mail::prefetch_bodies(&mut conn, &store, "INBOX", &letters).await;
+    assert!(result.as_ref().is_err_and(|e| e.is_busy()), "{result:?}");
+    assert_eq!(std::mem::take(&mut mailbox.lock().unwrap().busy).len(), 1);
+
+    let got = mail::prefetch_bodies(&mut conn, &store, "INBOX", &letters)
+        .await
+        .unwrap();
+    assert!(got.refusal.is_none(), "{got:?}");
+    let came: Vec<bool> = letters
+        .iter()
+        .map(|(id, _)| store.body(*id).unwrap().is_some())
+        .collect();
+    assert_eq!((got.saved, &came[..]), (2, &[false, true, true][..]));
 }
 
 /// The bound a dialog would have counted for the folder now (#74).

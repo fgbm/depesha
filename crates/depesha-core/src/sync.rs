@@ -426,7 +426,7 @@ impl Missed {
 
 /// How many letters asked for alone may fail one after another: a folder that refuses them all
 /// is not walked to its end.
-const MISSED_IN_A_ROW: usize = 5;
+pub(crate) const MISSED_IN_A_ROW: usize = 5;
 
 async fn fetch_missing(conn: &mut Conn, store: &Store, account_id: &str, folder: &str, uids: &[u32]) -> Result<usize> {
     let mut missed = Missed::default();

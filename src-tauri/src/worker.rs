@@ -5,7 +5,7 @@
 //! meanwhile run between its folders.
 
 use depesha_core::{mailbox_tag, unheard};
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::ops::ControlFlow;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -14,7 +14,7 @@ use std::time::{Duration, Instant, SystemTime};
 use depesha_core::account::Account;
 use depesha_core::domain::{FlagChange, FolderRole};
 use depesha_core::idle_pace::{Dropped, IdlePace};
-use depesha_core::imap::{self, IdleOutcome};
+use depesha_core::imap::IdleOutcome;
 use depesha_core::mail::{self, Conn};
 use depesha_core::open_timing::OpenTiming;
 use depesha_core::port::Move;
@@ -862,7 +862,7 @@ pub fn spawn(state: Arc<AppState>, account: Account) -> Worker {
         net_backoff: Duration::ZERO,
         last_net_try: None,
         net_up: net_up.clone(),
-        prefetch_failed: HashSet::new(),
+        left_out: LeftOut::default(),
         unfinished_moves: HashSet::new(),
         last_wall: SystemTime::now(),
         last_mono: Instant::now(),
@@ -1091,9 +1091,7 @@ struct Ops {
     /// Set when the waiting connection (IDLE) connected: proof the network is back, so the
     /// operations connection does not sit out the rest of its pause.
     net_up: Arc<AtomicBool>,
-    /// Messages the offline download gave up on (their batch timed out on a slow link):
-    /// they are not picked again, they load when opened.
-    prefetch_failed: HashSet<i64>,
+    left_out: LeftOut,
     /// The moves that failed and were not done since. The same move asked again (the toast's
     /// «Retry», after «no answer», the next round of a snoozed letter) is a resumed one: without
     /// MOVE it may have got as far as the COPY, and a plain repeat would copy the letter twice.
@@ -1394,7 +1392,7 @@ impl Ops {
                     c,
                     op,
                     &mut self.notify_new,
-                    &mut self.prefetch_failed,
+                    &mut self.left_out,
                     retry,
                 ),
             )
@@ -1422,7 +1420,7 @@ impl Ops {
                     return Ok(out);
                 }
                 Err(e) => {
-                    let dropped = drops_connection(&e) || broken;
+                    let dropped = costs_connection(&op, &e) || broken;
                     if dropped {
                         self.conn = None;
                     }
@@ -1813,6 +1811,8 @@ impl Ops {
                             error: Some(CmdError::from(e.clone())),
                         },
                     );
+                } else if matches!(work, Work::Prefetch) && mail::letter_refused(e) {
+                    self.online();
                 }
             }
         }
@@ -1862,6 +1862,12 @@ fn drops_connection(e: &Error) -> bool {
     e.is_transient() && !e.is_busy()
 }
 
+/// A letter refused to the offline download, "not now" included, says nothing about the link.
+fn costs_connection(op: &Op<'_>, e: &Error) -> bool {
+    let refused = matches!(op, Op::Work(Work::Prefetch)) && mail::letter_refused(e);
+    drops_connection(e) && !refused
+}
+
 /// Whether a failed `\Seen` store before a move ends the move: only a dead link does, and
 /// the move is run again on a fresh one. An answer of `NO` leaves the move to go without the flag.
 fn move_stops_on_seen(e: &Error) -> bool {
@@ -1909,7 +1915,7 @@ async fn perform(
     conn: &mut Conn,
     op: Op<'_>,
     notify_new: &mut bool,
-    prefetch_failed: &mut HashSet<i64>,
+    left_out: &mut LeftOut,
     retry: bool,
 ) -> Result<Output> {
     let store = &state.store;
@@ -1951,7 +1957,7 @@ async fn perform(
                     .collect(),
             ))
         }
-        Work::Prefetch => prefetch(state, conn, id, prefetch_failed).await,
+        Work::Prefetch => prefetch(state, conn, id, left_out).await,
         Work::Snippets => read_snippets(state, conn, id).await,
         Work::Quota => {
             refresh_quota(state, id, conn).await?;
@@ -2278,18 +2284,41 @@ async fn read_snippets(state: &AppState, conn: &mut Conn, account_id: &str) -> R
     Ok(Output::Count(read))
 }
 
-/// Whether the letters of a batch that did not come are left out until a restart: one the server
+/// How long the offline download does without a letter that did not come: a letter the server
 /// cannot give would lead every batch.
-fn given_up(got: &Result<usize>, asked: usize) -> bool {
-    match got {
-        Ok(n) => *n < asked,
-        Err(e) => imap::refused(e) && !imap::refused_for_now(e),
+const LEFT_OUT_FOR: Duration = Duration::from_secs(60 * 60);
+
+/// The letters the offline download does without for now; they load when opened.
+#[derive(Default)]
+struct LeftOut(HashMap<i64, Instant>);
+
+impl LeftOut {
+    fn add(&mut self, ids: &[i64], now: Instant) {
+        self.0.extend(ids.iter().map(|id| (*id, now)));
     }
+
+    fn remove(&mut self, ids: &[i64]) {
+        for id in ids {
+            self.0.remove(id);
+        }
+    }
+
+    fn at(&mut self, now: Instant) -> HashSet<i64> {
+        self.0.retain(|_, since| now.duration_since(*since) < LEFT_OUT_FOR);
+        self.0.keys().copied().collect()
+    }
+}
+
+/// Whether the letters of a batch may be what ended it, as against the link, a busy server or the
+/// login.
+fn letters_fault(e: &Error) -> bool {
+    let of_the_account = e.is_transient() || needs_user(e);
+    mail::letter_refused(e) || e.is_answer_timeout() || e.is_unreadable_answer() || !of_the_account
 }
 
 /// One batch of the offline download. `Count` is what the next batch may still
 /// find: 0 when everything is downloaded, paused or switched off.
-async fn prefetch(state: &AppState, conn: &mut Conn, account_id: &str, failed: &mut HashSet<i64>) -> Result<Output> {
+async fn prefetch(state: &AppState, conn: &mut Conn, account_id: &str, left_out: &mut LeftOut) -> Result<Output> {
     let key = format!("prefetch:{account_id}");
     let settings = state.settings();
     let since = match settings.offline_since() {
@@ -2301,7 +2330,7 @@ async fn prefetch(state: &AppState, conn: &mut Conn, account_id: &str, failed: &
     };
     let files = settings.offline_attachments;
     let store = &state.store;
-    let batch = store.offline_batch(account_id, since, files, failed)?;
+    let batch = store.offline_batch(account_id, since, files, &left_out.at(Instant::now()))?;
     if batch.messages.is_empty() {
         state.task_done(&key);
         return Ok(Output::Count(0));
@@ -2326,15 +2355,24 @@ async fn prefetch(state: &AppState, conn: &mut Conn, account_id: &str, failed: &
     }
     let mut saved = 0;
     for (folder, messages) in &by_folder {
-        // Dropping a stalled fetch leaves its IDs excluded from later batches.
-        failed.extend(messages.iter().map(|(id, _)| *id));
-        let got = mail::prefetch_bodies(conn, store, folder, messages).await;
-        if !given_up(&got, messages.len()) {
-            for (id, _) in messages {
-                failed.remove(id);
+        let ids: Vec<i64> = messages.iter().map(|(id, _)| *id).collect();
+        // Before the fetch: one that stalls is dropped in the middle.
+        left_out.add(&ids, Instant::now());
+        match mail::prefetch_bodies(conn, store, folder, messages).await {
+            Ok(got) => {
+                left_out.remove(&got.unasked);
+                saved += got.saved;
+                if let Some(e) = got.refusal {
+                    return Err(e);
+                }
+            }
+            Err(e) => {
+                if !letters_fault(&e) {
+                    left_out.remove(&ids);
+                }
+                return Err(e);
             }
         }
-        saved += got?;
     }
     if !batch.has_more {
         state.task_done(&key);
@@ -2913,15 +2951,54 @@ mod tests {
     }
 
     #[test]
-    fn the_offline_download_gives_up_on_letters_the_server_cannot_give() {
-        assert!(given_up(&Ok(2), 3));
-        assert!(given_up(&Err(no("code: None, info: Some(\"cannot read it\")")), 3));
-        assert!(!given_up(&Ok(3), 3));
-        for words in ["[UNAVAILABLE] later", "[INUSE] busy", "[THROTTLED] slow down"] {
-            let e = no(&format!("code: None, info: Some(\"{words}\")"));
-            assert!(!given_up(&Err(e), 3), "{words}");
+    fn letters_left_out_of_the_offline_download_are_asked_for_again_later() {
+        let start = Instant::now();
+        let mut left_out = LeftOut::default();
+        left_out.add(&[1, 2], start);
+        left_out.add(&[3], start + LEFT_OUT_FOR / 2);
+        left_out.remove(&[2]);
+        let ids = |left_out: &mut LeftOut, at| {
+            let mut ids: Vec<i64> = left_out.at(at).into_iter().collect();
+            ids.sort_unstable();
+            ids
+        };
+        assert_eq!(
+            ids(&mut left_out, start + LEFT_OUT_FOR - Duration::from_secs(1)),
+            [1, 3]
+        );
+        assert_eq!(ids(&mut left_out, start + LEFT_OUT_FOR), [3]);
+        assert_eq!(ids(&mut left_out, start + LEFT_OUT_FOR * 2), [0; 0]);
+    }
+
+    #[test]
+    fn a_trouble_of_the_link_leaves_no_letter_out_of_the_offline_download() {
+        for words in ["cannot read it", "[UNAVAILABLE] later", "[THROTTLED] slow down"] {
+            assert!(
+                letters_fault(&no(&format!("code: None, info: Some(\"{words}\")"))),
+                "{words}"
+            );
         }
-        assert!(!given_up(&Err(Error::Closed), 3));
+        let silent = std::io::Error::from(std::io::ErrorKind::TimedOut);
+        assert!(letters_fault(&Error::Imap(async_imap::error::Error::Io(silent))));
+        assert!(letters_fault(&Error::FolderChanged));
+        assert!(!letters_fault(&Error::Closed));
+        assert!(!letters_fault(&Error::Bye("later".into())));
+        assert!(!letters_fault(&Error::Auth("no".into())));
+        let busy = Error::Ews {
+            code: "ErrorServerBusy".into(),
+            message: String::new(),
+            back_off: None,
+        };
+        assert!(!letters_fault(&busy));
+    }
+
+    #[test]
+    fn a_letter_refused_to_the_offline_download_does_not_cost_the_connection() {
+        let unavailable = no("code: None, info: Some(\"[UNAVAILABLE] later\")");
+        assert!(!costs_connection(&Op::Work(&Work::Prefetch), &unavailable));
+        assert!(costs_connection(&Op::Work(&Work::SyncAll), &unavailable));
+        assert!(costs_connection(&Op::Work(&Work::Prefetch), &Error::Closed));
+        assert!(costs_connection(&Op::Work(&Work::Prefetch), &Error::Timeout("answer")));
     }
 
     #[test]

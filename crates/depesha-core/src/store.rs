@@ -4371,7 +4371,7 @@ mod tests {
 
     /// The offline window is a product setting: a letter bigger than the background
     /// prefetch's byte budget stays offline. A letter that stalls the download is given up
-    /// on by the prefetch itself (`prefetch_failed`), not by narrowing the window.
+    /// on by the prefetch itself, not by narrowing the window.
     #[test]
     fn offline_window_keeps_large_attachments() {
         let store = mailbox();
