@@ -51,17 +51,28 @@ export async function run() {
   });
 
   await step("5.12", "сервер отвергает копию в «Отправленные»: после 3 отказов пауза, задача с тремя кнопками и значок у ящика; «Повторить» кладёт копию (#88)", async () => {
-    const subj = `Копия отвергнута ${stamp}`;
-    // The copy of the letter sent by the step before is filed in the next round (up to 15 s): it
-    // must be in «Sent» before the folder goes, or it would be held with ours.
-    await d.until("earlier copy filed", async () => helper("count", "Sent", `Дважды ${stamp}`) === "1", 60000, 1000);
+    let subj = `Копия отвергнута ${stamp}`;
     // Without «Sent» on the server the APPEND is refused for good; the letter itself goes.
-    helper("rename-folder", "Sent", "SentAway");
-    try {
+    const sendWithoutSent = async () => {
+      helper("rename-folder", "Sent", "SentAway");
       await newMessage("carol@local.test", subj, "Копию сервер не примет.");
       await d.button("Отправить");
       await composeClosed();
       await d.until("letter delivered", async () => helper("count", "INBOX", subj) !== "0", 60000, 1000);
+    };
+    // The copy of the letter sent by the step before is filed in the next round (up to 15 s): it
+    // must be in «Sent» before the folder goes, or it would be held with ours.
+    await d.until("earlier copy filed", async () => helper("count", "Sent", `Дважды ${stamp}`) === "1", 60000, 1000);
+    try {
+      await sendWithoutSent();
+      // The app reads the list of folders every 5 minutes. Read just now, it has no «Sent» and makes
+      // no copy at all; the letter sent next is clear of the clock.
+      if ((await invoke("folders")).some((f) => f.name === "SentAway")) {
+        helper("rename-folder", "SentAway", "Sent");
+        await invoke("sync_now");
+        subj = `Копия снова отвергнута ${stamp}`;
+        await sendWithoutSent();
+      }
       await d.until("copy on hold", async () => (await invoke("stuck_copies")).some((c) => c.subject === subj), 150000, 1000);
       await d.until("badge at the mailbox", async () => (await d.findAll("button.stuck-badge")).length > 0, 10000);
       await d.click(await d.find("button[aria-label='Фоновые задачи']"));
