@@ -19,7 +19,7 @@ use crate::{Error, Result};
 pub const MAX_INLINE_IMAGE: usize = 5 * 1024 * 1024;
 
 // Bytes the repeats of a letter's pictures may add to its HTML: each is the whole picture once more.
-const REPEATED_PICTURES: usize = 8 * 1024 * 1024;
+const REPEATED_PICTURES: usize = 16 * 1024 * 1024;
 
 /// Header fields kept in the local cache for message lists.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
