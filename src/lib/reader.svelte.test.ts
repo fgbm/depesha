@@ -383,3 +383,47 @@ describe("a failed read mark while another letter opens", () => {
     expect(s.list.messages.map((m) => m.flags.seen)).toEqual([false, true]);
   });
 });
+
+describe("a read mark the server does not take", () => {
+  const start = async (kind: string) => {
+    api.messages.mockResolvedValue(rows(1, 3));
+    api.open.mockImplementation(async (id: number) => opened(row(id)));
+    api.thread.mockResolvedValue([]);
+    api.setFlag.mockRejectedValue({ kind, message: "NO [NOPERM]" });
+    const s = new AppStore();
+    await s.selection.setView({ kind: "folder", account_id: "a", folder: "INBOX" });
+    return { s, fail: vi.spyOn(s.ui, "fail") };
+  };
+  const read = async (s: AppStore) => {
+    vi.useFakeTimers();
+    void s.reader.open(1);
+    await flush();
+    vi.advanceTimersByTime(1200);
+    await flush();
+    s.reader.saw([2]);
+    await flush();
+    expect(markedSeen()).toEqual([1, 2]);
+  };
+
+  it("is not told of when the folder has no right to keep it", async () => {
+    const { s, fail } = await start("no-rights");
+    await read(s);
+    expect(fail).not.toHaveBeenCalled();
+  });
+
+  it("is told of when anything else is wrong", async () => {
+    for (const kind of ["network", "other"]) {
+      resetFakes();
+      const { s, fail } = await start(kind);
+      await read(s);
+      expect(fail).toHaveBeenCalledTimes(2);
+      vi.useRealTimers();
+    }
+  });
+
+  it("is told of when the user asked for it", async () => {
+    const { s, fail } = await start("no-rights");
+    await s.selection.flag("seen", true, [1]);
+    expect(fail).toHaveBeenCalledOnce();
+  });
+});

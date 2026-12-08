@@ -145,8 +145,15 @@ export class Reader {
     if (!ids.length) return;
     this.host.list.reading(opened.row);
     // The list follows the local write via mail-changed, so an older unread snapshot cannot undo a speculative mark.
-    api.setFlag(ids, { flag: "seen", value: true }).catch((e) => this.host.ui.fail(e));
+    this.storeSeen(ids);
     for (const m of this.conversation) if (ids.includes(m.id)) m.flags.seen = true;
+  }
+
+  /** Nobody asked for this mark: a folder with no right to keep it would fail on every letter opened. */
+  private storeSeen(ids: number[]) {
+    api.setFlag(ids, { flag: "seen", value: true }).catch((e) => {
+      if (asError(e).kind !== "no-rights") this.host.ui.fail(e);
+    });
   }
 
   /**
@@ -168,7 +175,7 @@ export class Reader {
     if (!unread.length) return;
     // Acting on the open letter takes over the mark the wait was about to make.
     if (unread.includes(opened?.row.id ?? -1)) this.cancelSeen();
-    if (server) api.setFlag(unread, { flag: "seen", value: true }).catch((e) => this.host.ui.fail(e));
+    if (server) this.storeSeen(unread);
     for (const id of unread) {
       const r = row(id);
       if (!r) continue;
