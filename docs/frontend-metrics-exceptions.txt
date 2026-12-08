@@ -94,3 +94,4 @@ function	src/lib/compose.ts::fromDraft	33	скрытая копия чернов
 function	src/components/Compose.client.test.ts::open	14	тест окна с заполненной скрытой копией
 function	src/components/Outbox.test.ts::item	28	новое поле possibly_sent в образце строки очереди
 component	src/components/viewer/ImageView.svelte	87	класс copyable у картинки: по нему меню движка копирует её (#206)
+component	src/components/account/GeneralSection.svelte	31	порядок избранного на странице ящика (#199): импорт FavouritesField и его строка

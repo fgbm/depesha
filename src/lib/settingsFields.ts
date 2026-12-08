@@ -6,6 +6,7 @@
 import { t } from "./i18n.svelte";
 import type { Key } from "./i18n.svelte";
 import { accountLabel } from "./format";
+import { favourites } from "./favourites.svelte";
 import { MENU, PAGES, pageTitle, type RowContext } from "./settingsCatalog";
 import type { SearchEntry } from "./settingsSearch";
 import type { AccountView } from "./types";
@@ -46,10 +47,11 @@ export function buildSettingsIndex(): SearchEntry[] {
 }
 
 /** The fields of a mailbox's page, by section; the anchor is the row's `data-settings`. */
-const MAILBOX_FIELDS: { anchor: string; section: Key; label: Key; also?: Key[]; imap?: boolean; ews?: boolean }[] = [
+const MAILBOX_FIELDS: { anchor: string; section: Key; label: Key; also?: Key[]; imap?: boolean; ews?: boolean; shown?: (a: AccountView) => boolean }[] = [
   { anchor: "acc-label", section: "account.section.general", label: "wizard.mailboxName" },
   { anchor: "acc-name", section: "account.section.general", label: "account.senderName" },
   { anchor: "acc-color", section: "account.section.general", label: "account.colorRow" },
+  { anchor: "acc-favourites", section: "account.section.general", label: "favourites.title", shown: (a) => favourites.kept(a.id).length > 1 },
   { anchor: "acc-format", section: "account.section.letters", label: "wizard.composeFormat", also: ["format.html", "format.markdown", "format.plain"] },
   { anchor: "acc-view", section: "account.section.letters", label: "settings.letterView" },
   { anchor: "acc-attachments", section: "account.section.letters", label: "wizard.attachmentsDir" },
@@ -70,7 +72,7 @@ const MAILBOX_FIELDS: { anchor: string; section: Key; label: Key; also?: Key[]; 
 /** The fields of every mailbox's page, under the mailbox's name. */
 export function mailboxIndex(accounts: AccountView[]): SearchEntry[] {
   return accounts.flatMap((a) =>
-    MAILBOX_FIELDS.filter((f) => !(f.imap && a.ews) && !(f.ews && !a.ews)).map((f) => ({
+    MAILBOX_FIELDS.filter((f) => !(f.imap && a.ews) && !(f.ews && !a.ews) && (f.shown?.(a) ?? true)).map((f) => ({
       page: `account:${a.id}`,
       group: accountLabel(a),
       section: t(f.section),

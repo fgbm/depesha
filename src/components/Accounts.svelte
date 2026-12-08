@@ -1,12 +1,11 @@
 <script lang="ts">
-  import ArrowUp from "@lucide/svelte/icons/arrow-up";
-  import ArrowDown from "@lucide/svelte/icons/arrow-down";
   import ChevronRight from "@lucide/svelte/icons/chevron-right";
   import Plus from "@lucide/svelte/icons/plus";
   import { app } from "../lib/store.svelte";
   import { api } from "../lib/api";
   import { t } from "../lib/i18n.svelte";
   import { accountColor, accountLabel } from "../lib/format";
+  import OrderArrows from "./OrderArrows.svelte";
 
   /**
    * The page «Mailboxes» (0.8.12, 3.4 А): the order of the mailboxes and «Add a mailbox». A row
@@ -48,10 +47,7 @@
     <div class="acc">
       <!-- Arrows are drawn from two mailboxes on: with one there is nothing to move (А18). -->
       {#if many}
-        <div class="order">
-          <button class="arrow" disabled={i === 0} onclick={() => arrange(i, i - 1)} title={t("accounts.up")} aria-label={t("accounts.up")}><ArrowUp size={12} /></button>
-          <button class="arrow" disabled={i === app.mailboxes.accounts.length - 1} onclick={() => arrange(i, i + 1)} title={t("accounts.down")} aria-label={t("accounts.down")}><ArrowDown size={12} /></button>
-        </div>
+        <OrderArrows name={accountLabel(acc)} first={i === 0} last={i === app.mailboxes.accounts.length - 1} move={(by) => arrange(i, i + by)} />
       {/if}
       <button class="mbrow" data-account={acc.id} onclick={() => onOpen(`account:${acc.id}`)} onkeydown={(e) => onRowKey(e, i)}>
         <span class="dot" style:background={accountColor(acc, i)} aria-hidden="true"></span>
@@ -77,32 +73,6 @@
     display: flex;
     align-items: center;
     gap: 4px;
-  }
-
-  .order {
-    display: flex;
-    flex-direction: column;
-  }
-
-  .arrow {
-    display: grid;
-    place-items: center;
-    padding: 0 2px;
-    border: none;
-    border-radius: 4px;
-    background: none;
-    color: var(--muted);
-    cursor: pointer;
-  }
-
-  .arrow:hover:not(:disabled) {
-    background: var(--hover);
-    color: var(--ink);
-  }
-
-  .arrow:disabled {
-    opacity: 0.35;
-    cursor: default;
   }
 
   /* The cursor of the list is the ground alone (AGENTS.md: no bars, no frames). */

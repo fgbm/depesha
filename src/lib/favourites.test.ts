@@ -65,6 +65,67 @@ describe("favourite folders", () => {
 
 });
 
+describe("the order of a mailbox's favourites (#199)", () => {
+  const label = (name: string) => ({ name, display: name, delimiter: null, kind: "label" as const });
+  const names = (favs: Favourites, account = "a") => favs.of(account).map((f) => f.name);
+
+  it("moves one a place up or down, in its own mailbox only, and is kept", () => {
+    const { favs, saved } = make();
+    for (const n of ["A", "B", "C"]) {
+      favs.add("a", folder(n));
+      favs.add("b", folder(n));
+    }
+    favs.move("a", favs.of("a")[2], -1);
+    expect(names(favs)).toEqual(["A", "C", "B"]);
+    favs.move("a", favs.of("a")[0], 1);
+    expect(names(favs)).toEqual(["C", "A", "B"]);
+    expect(names(favs, "b")).toEqual(["A", "B", "C"]);
+    expect(saved().a.map((f) => f.name)).toEqual(["C", "A", "B"]);
+    favs.add("a", folder("D"));
+    expect(names(favs)).toEqual(["C", "A", "B", "D"]);
+  });
+
+  it("stops at the ends", () => {
+    const { favs } = make();
+    for (const n of ["A", "B"]) favs.add("a", folder(n));
+    favs.move("a", favs.of("a")[0], -1);
+    favs.move("a", favs.of("a")[1], 1);
+    favs.move("a", folder("nowhere"), 1);
+    expect(names(favs)).toEqual(["A", "B"]);
+  });
+
+  it("tells a folder from a label of the same name", () => {
+    const { favs } = make();
+    favs.add("a", folder("X"));
+    favs.add("a", label("X"));
+    favs.add("a", folder("Y"));
+    favs.move("a", label("X"), 1);
+    expect(favs.of("a").map((f) => `${f.kind}:${f.name}`)).toEqual(["folder:X", "folder:Y", "label:X"]);
+  });
+
+  it("goes past a row fading out, which keeps its place", () => {
+    const { favs, saved } = make();
+    for (const n of ["A", "B", "C"]) favs.add("a", folder(n));
+    favs.remove("a", "B");
+    expect(favs.kept("a").map((f) => f.name)).toEqual(["A", "C"]);
+    favs.move("a", favs.of("a")[0], 1);
+    expect(names(favs)).toEqual(["C", "B", "A"]);
+    expect(saved().a.map((f) => f.name)).toEqual(["C", "A"]);
+  });
+
+  it("takes the order of the folder tree, the labels and the folders not in the tree where they were", () => {
+    const { favs, saved } = make();
+    favs.add("a", folder("Work"));
+    favs.add("a", label("Archive"));
+    favs.add("a", folder("Gone"));
+    favs.add("a", folder("Archive"));
+    favs.add("a", folder("INBOX"));
+    favs.arrange("a", favs.inTreeOrder("a", ["INBOX", "Drafts", "Archive", "Work"]));
+    expect(favs.of("a").map((f) => `${f.kind}:${f.name}`)).toEqual(["folder:INBOX", "label:Archive", "folder:Gone", "folder:Archive", "folder:Work"]);
+    expect(saved().a.map((f) => f.name)).toEqual(["INBOX", "Archive", "Gone", "Archive", "Work"]);
+  });
+});
+
 describe("unstarring in the tree", () => {
   // The block sits above the tree: a row gone at once would move the tree under the pointer.
   it("keeps the folder's row in the block while it fades, the star empty at once", () => {

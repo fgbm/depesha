@@ -1,6 +1,6 @@
 // Favourite folders of each mailbox: a short list shown under the mailbox's name even
 // when the mailbox is folded. Kept by account and folder name between launches
-// (`depesha.sidebar.favourites`), in the order they were added. A folder is matched by
+// (`depesha.sidebar.favourites`), in the order they are shown. A folder is matched by
 // its exact name only: a folder renamed or deleted on the server shows as unavailable,
 // never as some other folder with a similar name.
 
@@ -57,6 +57,12 @@ export function neighbour<T>(list: T[], i: number): T | null {
   return list[i + 1] ?? list[i - 1] ?? null;
 }
 
+/** `list` with the items that `moves` picks replaced by `order`, one after another. */
+function refill<T>(list: T[], moves: (x: T) => boolean, order: T[]): T[] {
+  let i = 0;
+  return list.map((x) => (moves(x) ? order[i++] : x));
+}
+
 const key = (account: string, kind: "folder" | "label", name: string) => `${account}\u0000${kind}\u0000${name}`;
 
 export class Favourites {
@@ -71,9 +77,14 @@ export class Favourites {
     this.all = readFavourites(storage.get());
   }
 
-  /** The mailbox's favourites in the order added, rows still fading out included. */
+  /** The mailbox's favourites in their order, rows still fading out included. */
   of(account: string): Favourite[] {
     return this.all[account] ?? [];
+  }
+
+  /** The same without the rows fading out. */
+  kept(account: string): Favourite[] {
+    return this.of(account).filter((f) => !this.isLeaving(account, f.name, f.kind));
   }
 
   /** Starred: a row fading out of the block already shows an empty star. */
@@ -122,6 +133,33 @@ export class Favourites {
     const kind = folder.kind ?? "folder";
     if (this.has(account, folder.name, kind)) this.remove(account, folder.name, kind);
     else this.add(account, folder);
+  }
+
+  /** One place up or down among the kept ones. */
+  move(account: string, fav: Favourite, by: -1 | 1) {
+    const list = this.kept(account);
+    const from = list.findIndex((f) => f.name === fav.name && f.kind === (fav.kind ?? "folder"));
+    const other = list[from + by];
+    if (from < 0 || !other) return;
+    list[from + by] = list[from];
+    list[from] = other;
+    this.arrange(account, list);
+  }
+
+  /** Puts the kept favourites in the order given; a row fading out stays where it is. */
+  arrange(account: string, order: Favourite[]) {
+    this.all[account] = refill(this.of(account), (f) => !this.isLeaving(account, f.name, f.kind), order);
+    this.save();
+  }
+
+  /** The kept favourites with the folders as they stand in `tree`; a label, and a folder that is
+   *  not in the tree, stay where they are. */
+  inTreeOrder(account: string, tree: string[]): Favourite[] {
+    const at = new Map(tree.map((name, i) => [name, i]));
+    const place = (f: Favourite) => (f.kind === "label" ? undefined : at.get(f.name));
+    const list = this.kept(account);
+    const inTree = (f: Favourite) => place(f) !== undefined;
+    return refill(list, inTree, list.filter(inTree).sort((a, b) => (place(a) ?? 0) - (place(b) ?? 0)));
   }
 
   private cancel(k: string) {

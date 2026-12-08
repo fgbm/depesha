@@ -174,7 +174,7 @@
     el.scrollIntoView({ block: "center" });
     // A row of a mailbox's page is no stop of the keyboard: its field is.
     const own = !!el.closest(".account-page");
-    const into = el.matches("input, button, select, textarea") ? el : el.querySelector<HTMLElement>("input:not([type=radio]), input:checked, button, select, textarea");
+    const into = el.matches("input, button, select, textarea") ? el : el.querySelector<HTMLElement>("input:not([type=radio]), input:checked, button:not(:disabled), select, textarea");
     ((el.matches(".rw") && !own) || !into ? el : into).focus();
     flash = id;
     // The rows of a mailbox's page are not the window's to light: the mark goes on the row itself.
