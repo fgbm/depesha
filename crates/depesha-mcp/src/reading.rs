@@ -158,8 +158,8 @@ impl Env {
     }
 
     async fn raw(&self, reader: &Arc<Reader>, row: &MessageRow) -> Result<Vec<u8>, String> {
-        let (cache, accounts, id) = (reader.clone(), self.grant.accounts.clone(), row.id);
-        match blocking(move || cache.body(id, &accounts)).await? {
+        let (cache, accounts, held) = (reader.clone(), self.grant.accounts.clone(), row.clone());
+        match blocking(move || cache.body(&held, &accounts)).await? {
             Ok(Some(raw)) => Ok(raw),
             Ok(None) => {
                 let raw = self.host.raw(row).await?;

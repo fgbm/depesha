@@ -273,6 +273,7 @@ impl Reader {
             .query_row(
                 &format!(
                     "SELECT {COLUMNS} FROM {FROM} WHERE m.account_id = ?1 AND m.message_id = ?2 AND {OPEN}
+                     AND COALESCE(f.role, '') != 'sent'
                      ORDER BY COALESCE(f.role, '') = 'inbox' DESC, m.uid DESC LIMIT 1"
                 ),
                 params![id.account_id, message_id],
@@ -293,8 +294,8 @@ impl Reader {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
-    /// The raw letter by its row; the mailbox and the folder are checked as in every other call.
-    pub fn body(&self, id: i64, accounts: &[String]) -> Result<Option<Vec<u8>>> {
+    /// The raw letter of a row, while the row still holds that letter; the mailbox and the folder are checked as in every other call.
+    pub fn body(&self, row: &MessageRow, accounts: &[String]) -> Result<Option<Vec<u8>>> {
         if accounts.is_empty() {
             return Ok(None);
         }
@@ -303,9 +304,18 @@ impl Reader {
                 &format!(
                     "SELECT b.raw FROM bodies b JOIN messages m ON m.id = b.message_id
                      JOIN folders f ON f.account_id = m.account_id AND f.name = m.folder
-                     WHERE b.message_id = ?1 AND m.account_id IN (SELECT value FROM json_each(?2)) AND {OPEN}"
+                     WHERE b.message_id = ?1 AND m.account_id = ?3 AND m.folder = ?4 AND m.uid = ?5
+                       AND m.message_id IS ?6
+                       AND m.account_id IN (SELECT value FROM json_each(?2)) AND {OPEN}"
                 ),
-                params![id, json(accounts)],
+                params![
+                    row.id,
+                    json(accounts),
+                    row.account_id,
+                    row.folder,
+                    row.uid,
+                    row.message_id
+                ],
                 |r| r.get(0),
             )
             .optional()?)
@@ -422,8 +432,10 @@ mod tests {
         let their_row = fx.store.find_by_message_id("b", "INBOX", "m1").unwrap().unwrap();
         assert_eq!(fx.reader.letter(&LetterId::of(&their_row), &a).unwrap(), None);
         assert!(fx.reader.thread(&their_row, &a).unwrap().is_empty());
-        assert_eq!(fx.reader.body(theirs, &a).unwrap(), None);
-        assert_eq!(fx.reader.body(mine, &a).unwrap().as_deref(), Some(&b"open"[..]));
+        assert_eq!(fx.reader.body(&their_row, &a).unwrap(), None);
+        let my_row = fx.store.find_by_message_id("a", "INBOX", "m1").unwrap().unwrap();
+        assert_eq!(my_row.id, mine);
+        assert_eq!(fx.reader.body(&my_row, &a).unwrap().as_deref(), Some(&b"open"[..]));
         // Both mailboxes named: both seen.
         let both = accounts(&["a", "b"]);
         assert_eq!(fx.reader.search(&query(""), &both, 10, 0).unwrap().rows.len(), 2);
@@ -471,7 +483,7 @@ mod tests {
                 200,
             );
             fx.store.save_body(id, b"raw", "raw").unwrap();
-            closed.push(id);
+            closed.push(fx.store.find_by_message_id("a", name, &mid).unwrap().unwrap());
         }
         let all = fx.reader.search(&query(""), &a, 50, 0).unwrap();
         assert_eq!(subjects(&all), ["root"]);
@@ -501,8 +513,8 @@ mod tests {
         assert_eq!(names, ["INBOX", "Archive"]);
         let root = all.rows[0].clone();
         assert_eq!(fx.reader.thread(&root, &a).unwrap().len(), 1);
-        for id in closed {
-            assert_eq!(fx.reader.body(id, &a).unwrap(), None);
+        for row in closed {
+            assert_eq!(fx.reader.body(&row, &a).unwrap(), None);
         }
         // The store itself does hold the letters: only the reader leaves them out.
         assert!(fx.store.find_by_message_id("a", "Trash/Old", "c1").unwrap().is_some());
@@ -533,6 +545,43 @@ mod tests {
         fx.store
             .break_for_test(&format!("DELETE FROM messages WHERE id IN ({inbox}, {moved})"));
         put(&fx.store, "a", "Trash", 9, Some("m1"), "moving", 100);
+        assert_eq!(fx.reader.letter(&id, &a).unwrap(), None);
+    }
+
+    #[test]
+    fn a_body_is_given_only_while_its_row_holds_the_same_letter() {
+        let fx = fixture();
+        let a = accounts(&["a"]);
+        let old = put(&fx.store, "a", "INBOX", 1, Some("old"), "old", 100);
+        fx.store.save_body(old, b"old", "old").unwrap();
+        let old_row = fx.store.find_by_message_id("a", "INBOX", "old").unwrap().unwrap();
+        assert_eq!(fx.reader.body(&old_row, &a).unwrap().as_deref(), Some(&b"old"[..]));
+        fx.store
+            .break_for_test(&format!("DELETE FROM messages WHERE id = {old}"));
+        let newcomer = put(&fx.store, "a", "INBOX", 2, Some("new"), "new", 200);
+        assert_eq!(newcomer, old, "the number is handed on");
+        fx.store.save_body(newcomer, b"new", "new").unwrap();
+        assert_eq!(fx.reader.body(&old_row, &a).unwrap(), None);
+    }
+
+    #[test]
+    fn a_copy_in_the_sent_folder_is_not_the_letter_that_left_the_inbox() {
+        let fx = fixture();
+        fx.store
+            .replace_folders(
+                "a",
+                &[
+                    folder("INBOX", Some(FolderRole::Inbox)),
+                    folder("Sent", Some(FolderRole::Sent)),
+                ],
+            )
+            .unwrap();
+        let a = accounts(&["a"]);
+        let first = put(&fx.store, "a", "INBOX", 1, Some("self"), "to myself", 100);
+        let id = LetterId::of(&fx.store.find_by_message_id("a", "INBOX", "self").unwrap().unwrap());
+        put(&fx.store, "a", "Sent", 1, Some("self"), "to myself", 100);
+        fx.store
+            .break_for_test(&format!("DELETE FROM messages WHERE id = {first}"));
         assert_eq!(fx.reader.letter(&id, &a).unwrap(), None);
     }
 
@@ -691,7 +740,7 @@ mod tests {
         assert!(fx.reader.folders(&none).unwrap().is_empty());
         assert_eq!(fx.reader.letter(&LetterId::of(&row), &none).unwrap(), None);
         assert!(fx.reader.thread(&row, &none).unwrap().is_empty());
-        assert_eq!(fx.reader.body(id, &none).unwrap(), None);
+        assert_eq!(fx.reader.body(&row, &none).unwrap(), None);
     }
 
     #[test]
