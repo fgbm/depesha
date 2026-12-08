@@ -1910,7 +1910,7 @@ pub fn refused_for_now(e: &Error) -> bool {
 
 /// The refusal a command ended with, for a caller that goes on without it; any other failure
 /// stays an error.
-fn refusal_of(result: Result<()>) -> Result<Option<Error>> {
+pub(crate) fn refusal_of(result: Result<()>) -> Result<Option<Error>> {
     match result {
         Ok(()) => Ok(None),
         Err(e) if refused(&e) => Ok(Some(e)),

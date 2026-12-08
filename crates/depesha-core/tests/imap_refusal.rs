@@ -649,9 +649,9 @@ async fn an_offline_download_stops_at_a_server_that_says_not_now() {
 }
 
 /// A server that answers FLAGS without the keyword, and a STORE of it with `store`.
-async fn keywordless(store: impl Fn() -> Reply + Send + 'static) -> Server {
+async fn keywordless(store: impl Fn(&str) -> Reply + Send + 'static) -> Server {
     Server::start("", move |command| match command {
-        _ if command.starts_with("UID STORE ") => store(),
+        _ if command.starts_with("UID STORE ") => store(command),
         _ if command.ends_with("(UID FLAGS)") => Reply::Ok("* 1 FETCH (UID 1 FLAGS ())\r\n".into()),
         _ if command.starts_with("UID SEARCH ") => Reply::Ok("* SEARCH 1\r\n".into()),
         _ => ok(),
@@ -674,7 +674,7 @@ async fn label(conn: &mut mail::Conn, store: &Store, on: bool) -> Result<(), Err
 #[tokio::test]
 async fn a_label_the_server_refuses_is_kept_here() {
     for words in ["NO refused", "BAD refused"] {
-        let server = keywordless(move || Reply::Refused(String::new(), words)).await;
+        let server = keywordless(move |_| Reply::Refused(String::new(), words)).await;
         let mut conn = mail::Conn::Imap(server.conn);
         let (store, rows) = cache(&[1]);
         let keywords = || store.get(rows[0].0).unwrap().unwrap().keywords;
@@ -690,10 +690,57 @@ async fn a_label_the_server_refuses_is_kept_here() {
     }
 }
 
+/// The label would come back with the next sync.
+#[tokio::test]
+async fn a_refused_removal_of_a_label_the_server_holds_is_an_error() {
+    let refusing = |sign: char| {
+        keywordless(move |command| match command.contains(&format!("{sign}FLAGS")) {
+            true => no(),
+            false => ok(),
+        })
+    };
+    let keywords = |store: &Store, id: i64| store.get(id).unwrap().unwrap().keywords;
+    let held = |store: &Store| {
+        let keyword = vec![KEYWORD.to_owned()];
+        store.update_keywords(ACCOUNT, INBOX, &[(1, keyword)]).unwrap();
+    };
+
+    let mut conn = mail::Conn::Imap(refusing('-').await.conn);
+    let (store, rows) = cache(&[1]);
+    held(&store);
+    let result = label(&mut conn, &store, false).await;
+    assert!(result.as_ref().is_err_and(is_refusal), "{result:?}");
+    assert_eq!(keywords(&store, rows[0].0), [KEYWORD]);
+
+    // A letter without the label has nothing to come back.
+    let (store, rows) = cache(&[1]);
+    label(&mut conn, &store, false).await.unwrap();
+    assert_eq!(keywords(&store, rows[0].0), [""; 0]);
+
+    // The addition refused in the same change is no reason to fail the removal.
+    let mut conn = mail::Conn::Imap(refusing('+').await.conn);
+    let (store, rows) = cache(&[1]);
+    held(&store);
+    let named = |keyword: &str| Label {
+        name: keyword.into(),
+        keyword: keyword.into(),
+        color: String::new(),
+        stripping: false,
+    };
+    let change = mail::LabelChange {
+        add: &[named("Urgent")],
+        remove: &[named(KEYWORD)],
+    };
+    mail::set_labels(&mut conn, &store, ACCOUNT, INBOX, VALIDITY, &[1], change)
+        .await
+        .unwrap();
+    assert_eq!(keywords(&store, rows[0].0), ["Urgent"]);
+}
+
 /// The next sync believes such a folder and would take the label off without a word.
 #[tokio::test]
 async fn a_label_refused_in_a_folder_proven_to_keep_labels_is_an_error() {
-    let server = keywordless(no).await;
+    let server = keywordless(|_| no()).await;
     let mut conn = mail::Conn::Imap(server.conn);
     let (store, rows) = cache(&[1]);
     store
@@ -706,7 +753,7 @@ async fn a_label_refused_in_a_folder_proven_to_keep_labels_is_an_error() {
 
 #[tokio::test]
 async fn a_label_cut_by_a_dead_link_is_an_error() {
-    let server = keywordless(|| Reply::Cut).await;
+    let server = keywordless(|_| Reply::Cut).await;
     let mut conn = mail::Conn::Imap(server.conn);
     let (store, rows) = cache(&[1]);
     let result = label(&mut conn, &store, true).await;

@@ -312,23 +312,29 @@ pub async fn set_labels(
     let remove_kw: Vec<String> = change.remove.iter().map(|l| l.keyword.clone()).collect();
     let changed: Vec<u32> = match conn {
         Conn::Imap(c) => {
-            let stored = imap::set_keywords(c, folder, Some(validity), uids, &add_kw, &remove_kw).await;
+            let added = imap::set_keywords(c, folder, Some(validity), uids, &add_kw, &[]).await;
+            let added = imap::refusal_of(added)?;
+            let removed = imap::set_keywords(c, folder, Some(validity), uids, &[], &remove_kw).await;
+            let removed = imap::refusal_of(removed)?;
             // A folder proven to keep labels has the last word on them: one it refused would
             // go with the next sync.
             let keeps = store
                 .folder_prop(account_id, folder)?
                 .and_then(|p| p.label_check)
                 .is_some_and(crate::acl::LabelCheck::saves);
-            match stored {
-                Err(e) if imap::refused(&e) && !keeps => {
-                    tracing::info!(
+            // And one it refused to take off would come back.
+            let held = removed.is_some() && held_by_server(store, account_id, folder, uids, &remove_kw)?;
+            for (refusal, failed) in [(added, keeps), (removed, keeps || held)] {
+                match refusal {
+                    Some(e) if failed => return Err(e),
+                    Some(e) => tracing::info!(
                         folder,
                         kind = e.kind().as_str(),
                         tag = e.tag(),
                         "a label is kept here only"
-                    );
+                    ),
+                    None => {}
                 }
-                stored => stored?,
             }
             // A server may refuse the keyword, or store nothing and say nothing: Exchange 2019
             // answers FLAGS without the keyword, so the set is remembered here until it is
@@ -350,6 +356,22 @@ pub async fn set_labels(
     // the label without waiting for a sync.
     store.adjust_keywords(account_id, folder, &changed, &add_kw, &remove_kw)?;
     Ok(())
+}
+
+/// Whether some letter of `uids` has a label of `keywords` that was not put on it here.
+fn held_by_server(store: &Store, account_id: &str, folder: &str, uids: &[u32], keywords: &[String]) -> Result<bool> {
+    let local: HashSet<(u32, String)> = store.local_labels(account_id, folder)?.into_iter().collect();
+    for &uid in uids {
+        let row = store.find_by_uid(account_id, folder, uid)?;
+        let labels = row.map(|r| r.keywords).unwrap_or_default();
+        if labels
+            .into_iter()
+            .any(|k| keywords.contains(&k) && !local.contains(&(uid, k)))
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// Takes a label's keyword off the messages of one folder (#42, frame 4Б): IMAP searches
