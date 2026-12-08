@@ -1,7 +1,7 @@
 // Keeping the drafts of a window when it goes (#71): every composition saves through the
 // manager (each waited for at most a moment), and the drafts kept locally when the app last
 // stopped open again as compositions.
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("./api", async (orig) => ({ ...(await orig<object>()), api: (await import("./testing")).api }));
 
@@ -9,7 +9,7 @@ import { ComposeManager, type ComposeHost } from "./composes.svelte";
 import { bus } from "./bus";
 import { emptyDraft } from "./compose";
 import { api } from "./testing";
-import type { CachedDraft } from "./types";
+import type { CachedDraft, ComposeDraft, OpenedMessage } from "./types";
 
 /** A manager with nothing but what these methods read. */
 function manager(): ComposeManager {
@@ -214,5 +214,124 @@ describe("a letter taken back from the outbox", () => {
     await mgr.reopenOutbox(7);
     expect(fail).toHaveBeenCalledWith(full);
     expect(mgr.windows).toHaveLength(0);
+  });
+});
+
+const me = { name: "Me", email: "me@example.com" };
+const acc = { id: "a", email: me.email, display_name: me.name, signatures: [], default_signature: null };
+const sigAcc = {
+  ...acc,
+  signatures: [
+    { id: "d", name: "d", html: "<div>Default</div>", text: "Default" },
+    { id: "r", name: "r", html: "<div>Reply</div>", text: "Reply" },
+  ],
+  default_signature: "d",
+  reply_signature: "r",
+};
+const saw = vi.fn();
+
+function mgr(account: unknown = acc): ComposeManager {
+  return new ComposeManager({
+    windowOf: null,
+    mailboxes: { account: (id: string) => (id === "a" ? account : undefined) },
+    settingsCtl: { settings: {} },
+    reader: { saw },
+  } as unknown as ComposeHost);
+}
+
+function letter(over: Record<string, unknown> = {}): OpenedMessage {
+  return {
+    row: { id: 7, account_id: "a", message_id: "m2@example.org" },
+    view: {
+      summary: { message_id: "m2@example.org", in_reply_to: null, references: [], subject: "Счёт", from: { name: "Ivan", email: "ivan@example.org" }, to: [me], cc: [{ name: null, email: "boss@example.org" }], reply_to: [], date: 1790000000 },
+      text: "Hello", html: null, attachments: [], format: null, acts_on: null, send_at: null,
+    },
+    ...over,
+  } as unknown as OpenedMessage;
+}
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  api.draftSave.mockResolvedValue({ id: 5, message_id: "m5@depesha.local" });
+});
+
+describe("a letter kept without a window", () => {
+  it("answers a letter as «Reply» does, the text over the quote and the signature", async () => {
+    api.open.mockResolvedValue(letter());
+    const out = await mgr(sigAcc).saveDraft({ account_id: "a", reply_to: 7, text: "Thanks" });
+    expect(api.open).toHaveBeenCalledWith(7, false);
+    const [accountId, draft, replace, replaceId, local] = api.draftSave.mock.calls[0] as [string, ComposeDraft, unknown, unknown, unknown];
+    expect(accountId).toBe("a");
+    expect(draft.to).toEqual([{ name: "Ivan", email: "ivan@example.org" }]);
+    expect(draft.cc).toEqual([]);
+    expect(draft.subject).toBe("Re: Счёт");
+    expect(draft.in_reply_to).toBe("m2@example.org");
+    expect(draft.text.startsWith("Thanks")).toBe(true);
+    expect(draft.text.indexOf("Reply")).toBeGreaterThan(draft.text.indexOf("Thanks"));
+    expect(draft.text.indexOf("Hello")).toBeGreaterThan(draft.text.indexOf("Reply"));
+    expect([replace, replaceId, local]).toEqual([null, null, undefined]);
+    expect(out).toEqual({ copy: { id: 5, message_id: "m5@depesha.local" }, subject: "Re: Счёт" });
+  });
+
+  it("answers everyone with `all`", async () => {
+    api.open.mockResolvedValue(letter());
+    await mgr().saveDraft({ account_id: "a", reply_to: 7, all: true, text: "x" });
+    expect((api.draftSave.mock.calls[0][1] as ComposeDraft).cc).toEqual([{ name: null, email: "boss@example.org" }]);
+  });
+
+  it("writes a new letter with the usual signature", async () => {
+    const to = [{ name: null, email: "x@example.org" }];
+    await mgr(sigAcc).saveDraft({ account_id: "a", to, cc: [], subject: "Hi", text: "Body", replace: { id: 3, message_id: "m3" } });
+    expect(api.open).not.toHaveBeenCalled();
+    const [, draft, replace, replaceId] = api.draftSave.mock.calls[0] as [string, ComposeDraft, unknown, unknown];
+    expect([draft.to, draft.subject]).toEqual([to, "Hi"]);
+    expect(draft.text).toContain("Default");
+    expect(draft.text).not.toContain("Reply");
+    expect(draft.text.startsWith("Body")).toBe(true);
+    expect([replace, replaceId]).toEqual([3, "m3"]);
+  });
+
+  it("opens no window and does not mark the letter read", async () => {
+    api.open.mockResolvedValue(letter());
+    const m = mgr();
+    await m.saveDraft({ account_id: "a", reply_to: 7, text: "x" });
+    expect(m.windows).toEqual([]);
+    expect(saw).not.toHaveBeenCalled();
+  });
+
+  it("refuses a letter of another mailbox and an unknown mailbox", async () => {
+    api.open.mockResolvedValue(letter({ row: { id: 7, account_id: "b", message_id: "m" } }));
+    await expect(mgr().saveDraft({ account_id: "a", reply_to: 7, text: "x" })).rejects.toThrow();
+    await expect(mgr().saveDraft({ account_id: "zz", text: "x" })).rejects.toThrow();
+    expect(api.draftSave).not.toHaveBeenCalled();
+  });
+
+});
+
+describe("a draft kept without a window, opened again", () => {
+  it("gives no copy when the server named none", async () => {
+    api.draftSave.mockResolvedValue(null);
+    expect((await mgr().saveDraft({ account_id: "a", subject: "S", text: "x" })).copy).toBeNull();
+    api.draftSave.mockResolvedValue({ id: 5, message_id: null });
+    expect((await mgr().saveDraft({ account_id: "a", text: "x" })).copy).toBeNull();
+  });
+
+  it("opens a saved draft in a window, and an open one without loading it", async () => {
+    api.open.mockResolvedValue(letter({ row: { id: 5, account_id: "a", message_id: "m5" } }));
+    const m = mgr();
+    await m.editDraft({ id: 5, message_id: "m5" });
+    expect(m.windows).toHaveLength(1);
+    expect([m.windows[0].draft_id, m.windows[0].draft_message_id]).toEqual([5, "m5"]);
+    api.open.mockClear();
+    await m.editDraft({ id: 5, message_id: "m5" });
+    expect(api.open).not.toHaveBeenCalled();
+    expect(m.windows).toHaveLength(1);
+  });
+
+  it("does not open a draft whose number now names another letter", async () => {
+    api.open.mockResolvedValue(letter({ row: { id: 5, account_id: "a", message_id: "other" } }));
+    const m = mgr();
+    await expect(m.editDraft({ id: 5, message_id: "m5" })).rejects.toThrow();
+    expect(m.windows).toEqual([]);
   });
 });

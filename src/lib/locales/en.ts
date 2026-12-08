@@ -305,6 +305,8 @@ export const en = {
   "compose.localKept.server": "The draft is saved on the server, but its local copy remained. If you are offered to restore it at the next start, it is the same draft",
   "compose.localKept.discard": "The local copy remained after the discard. If you are offered to restore it at the next start, delete the letter again",
   "compose.localNotRestored": "The local copy of the letter was not opened: it could not be taken out of the cache",
+  "compose.draftGone": "The draft is gone: it was deleted or moved",
+  "compose.noMailbox": "The mailbox is not set up here",
   "compose.picture.attachedBig": "“{name}” is too large for the text and is attached as a file",
   "compose.picture.useCtrlV": "Paste the picture from the clipboard straight into the text",
   "compose.picture.noneInClipboard": "There is no picture in the clipboard",

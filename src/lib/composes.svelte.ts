@@ -9,10 +9,11 @@ import { api } from "./api";
 import { bus, collect } from "./bus";
 import { t, tn } from "./i18n.svelte";
 import { when } from "./later";
-import { emptyDraft, formatFor, forward, forwardAttachments, isForward, reply } from "./compose";
+import { emptyDraft, formatFor, forward, forwardAttachments, fromDraft, isForward, reply, typedInto } from "./compose";
 import { defaultSignature, replySignature, withSignature } from "./signatures";
 import { dropPlan, offersZones, type DropZone } from "./images";
-import type { Account, AccountView, AttachmentInfo, CachedDraft, ComposeDraft, FollowupPlan } from "./types";
+import type { NewDraft, SavedDraft } from "../plugin-api";
+import type { Account, AccountView, AttachmentInfo, CachedDraft, ComposeDraft, FollowupPlan, OpenedMessage } from "./types";
 
 export interface ComposeState {
   account_id: string;
@@ -144,8 +145,47 @@ export class ComposeManager {
     );
     if (same) return this.show(same.id);
     this.host.reader.saw([msg.row.id]);
-    const draft = withSignature(reply(msg, { name: acc.display_name, email: acc.email }, all, this.format(acc)), replySignature(acc));
-    this.open({ account_id: acc.id, draft, draft_id: null });
+    this.open({ account_id: acc.id, draft: this.answer(msg, acc, all), draft_id: null });
+  }
+
+  /** The answer to a letter with the mailbox's reply signature, as «Reply» makes it. */
+  private answer(msg: OpenedMessage, acc: AccountView, all: boolean): ComposeDraft {
+    return withSignature(reply(msg, { name: acc.display_name, email: acc.email }, all, this.format(acc)), replySignature(acc));
+  }
+
+  /** A plugin's letter kept in Drafts with no window: written as if typed into «Reply» or a new letter. */
+  async saveDraft(d: NewDraft): Promise<SavedDraft> {
+    const acc = this.host.mailboxes.account(d.account_id);
+    if (!acc) throw new Error(t("compose.noMailbox"));
+    let draft: ComposeDraft;
+    if (d.reply_to !== undefined) {
+      // No `seq` and no `saw`: the letter is not read by the person, and their open letter stays.
+      const msg = await api.open(d.reply_to, false);
+      if (msg.row.account_id !== acc.id) throw new Error(t("compose.noMailbox"));
+      draft = this.answer(msg, acc, !!d.all);
+    } else {
+      const blank = emptyDraft({ name: acc.display_name, email: acc.email }, this.format(acc));
+      draft = withSignature({ ...blank, to: d.to ?? [], cc: d.cc ?? [], subject: d.subject ?? "" }, defaultSignature(acc));
+    }
+    draft = typedInto(draft, d.text);
+    const saved = await api.draftSave(acc.id, draft, d.replace?.id ?? null, d.replace?.message_id ?? null);
+    return { copy: saved?.id != null && saved.message_id ? { id: saved.id, message_id: saved.message_id } : null, subject: draft.subject };
+  }
+
+  /** A saved draft in its window: the open one comes back, else it is read and checked to be the same letter. */
+  async editDraft(copy: { id: number; message_id: string }): Promise<void> {
+    const open = this.windows.find((w) => w.draft_id === copy.id);
+    if (open) return this.show(open.id);
+    const msg = await api.open(copy.id, false);
+    // Row numbers are handed out again: another letter may have taken the draft's number (#92).
+    const acc = this.host.mailboxes.account(msg.row.account_id);
+    if (msg.row.message_id !== copy.message_id || !acc) throw new Error(t("compose.draftGone"));
+    this.open({
+      account_id: acc.id,
+      draft: fromDraft(msg, { name: acc.display_name, email: acc.email }),
+      draft_id: copy.id,
+      draft_message_id: copy.message_id,
+    });
   }
 
   forwardOpened() {

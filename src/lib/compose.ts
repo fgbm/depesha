@@ -3,7 +3,7 @@
 import { addrFull, shortDateTime } from "./format";
 import { t } from "./i18n.svelte";
 import { MAX_PICTURE, PICTURE_TYPES, takePictures, type Picture } from "./images";
-import { GAP, QUOTE_CLASS, QUOTE_STYLE, escapeHtml, hasFormatting, htmlLetterText, htmlToMarkdown, htmlToText, splitHtmlQuote, textToHtml } from "./richtext";
+import { GAP, QUOTE_CLASS, QUOTE_STYLE, escapeHtml, hasFormatting, htmlLetterText, htmlToMarkdown, htmlToText, paragraphsHtml, splitHtmlQuote, textToHtml } from "./richtext";
 import { sigBlock, sigHtml, hasHtmlSignature, splitHtmlSignature, splitPlain, withoutHtmlSignature } from "./signatures";
 import type { Account, Act, ActsOn, Addr, AttachmentInfo, AttachmentSource, BodyFormat, ComposeDraft, OpenedMessage, Settings, Signature } from "./types";
 
@@ -225,6 +225,15 @@ export function fromDraft(msg: OpenedMessage, me: Addr): ComposeDraft {
     // A draft marked important stays so when it is opened again (#72).
     importance: msg.view.summary.importance ?? "normal",
   };
+}
+
+/** `text` written into a fresh reply or letter: above its signature and quote. */
+export function typedInto(draft: ComposeDraft, text: string): ComposeDraft {
+  if (draft.format !== "html") return { ...draft, text: text.trimEnd() + draft.text };
+  // In an HTML mailbox: paragraphs by empty lines, addresses as links, above the empty line
+  // the reply keeps over its signature — not instead of it, or the caret has nowhere to go (#61).
+  const html = paragraphsHtml(text) + (draft.html ?? "");
+  return { ...draft, html, text: htmlLetterText(html) };
 }
 
 export { splitQuote } from "./quote";

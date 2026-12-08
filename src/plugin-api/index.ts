@@ -4,9 +4,9 @@
 // removed by the core when the plugin is switched off.
 
 import type { Component } from "svelte";
-import type { ActsOn, ComposeDraft, FolderInfo, FollowupInfo, FollowupPlan, ListQuery, MessageRow, Moved, OpenedMessage, Waiting } from "../lib/types";
+import type { ActsOn, Addr, ComposeDraft, FolderInfo, FollowupInfo, FollowupPlan, ListQuery, MessageRow, Moved, OpenedMessage, Waiting } from "../lib/types";
 
-export type { ActsOn, ComposeDraft, FolderInfo, FollowupInfo, FollowupPlan, ListQuery, MessageRow, Moved, OpenedMessage, Waiting };
+export type { ActsOn, Addr, ComposeDraft, FolderInfo, FollowupInfo, FollowupPlan, ListQuery, MessageRow, Moved, OpenedMessage, Waiting };
 export { Keys, LaterMenu, Popover, Select, type KeysProps, type LaterMenuProps, type PopoverProps, type SelectProps } from "./components";
 export { fromLocalInput, sendLaterPresets, toLocalInput, when, type Preset } from "../lib/later";
 // @experimental, not part of the v1 contract (see whenMenu.svelte.ts).
@@ -195,6 +195,29 @@ export interface Replacement {
   to: string;
 }
 
+/** A letter for `mail.saveDraft`. */
+export interface NewDraft {
+  account_id: string;
+  /** The letter it answers, by its number: the recipients, the subject and the quote come from it. */
+  reply_to?: number;
+  /** With `reply_to`: the answer goes to everyone. */
+  all?: boolean;
+  /** The next three: of a letter that answers none. */
+  to?: Addr[];
+  cc?: Addr[];
+  subject?: string;
+  /** What is written, above the signature and the quote; plain text. */
+  text: string;
+  /** The saved draft this one takes the place of. */
+  replace?: { id: number; message_id: string };
+}
+
+export interface SavedDraft {
+  /** The copy in Drafts; null when the server does not show it. */
+  copy: { id: number; message_id: string } | null;
+  subject: string;
+}
+
 /** The compose window as plugins see it. */
 export interface ComposeContext {
   /**
@@ -277,6 +300,10 @@ export interface PluginContext {
     compose(): void;
     /** Answers the opened letter; to one's own sent letter, to its recipients again. */
     reply(all: boolean): void;
+    /** Saves a letter into Drafts without a window, with the mailbox's signature and format. */
+    saveDraft(draft: NewDraft): Promise<SavedDraft>;
+    /** Opens a draft in its composition window. */
+    editDraft(copy: { id: number; message_id: string }): Promise<void>;
     /** Opens a letter with its conversation, as a click on its row; with `view`, that plugin view's list is shown first. Main window only. */
     open(id: number, view?: string): Promise<void>;
     /** The main window, with the list; false in a window of one letter. */

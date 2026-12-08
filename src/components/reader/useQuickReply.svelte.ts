@@ -8,11 +8,10 @@
 import { untrack } from "svelte";
 import { api } from "../../lib/api";
 import { app } from "../../lib/store.svelte";
-import { formatFor, reply } from "../../lib/compose";
+import { formatFor, reply, typedInto } from "../../lib/compose";
 import { AUTOSAVE_MS, ComposeAutosave } from "../../lib/compose/autosave.svelte";
 import { newKey, type ComposeWindow } from "../../lib/composes.svelte";
 import { replySignature, withSignature } from "../../lib/signatures";
-import { htmlLetterText, paragraphsHtml } from "../../lib/richtext";
 import { sendWarnings } from "../../lib/sendChecks";
 import { composeAction } from "../../lib/composeKeys";
 import type { ComposeDraft } from "../../lib/types";
@@ -176,11 +175,7 @@ export class QuickReplyState {
   }
 
   private draft(q: NonNullable<typeof this.quick>): ComposeDraft {
-    if (q.draft.format !== "html") return { ...q.draft, text: this.text.trimEnd() + q.draft.text };
-    // In an HTML mailbox: paragraphs by empty lines, addresses as links, above the empty line
-    // the reply keeps over its signature — not instead of it, or the caret has nowhere to go (#61).
-    const html = paragraphsHtml(this.text) + (q.draft.html ?? "");
-    return { ...q.draft, html, text: htmlLetterText(html) };
+    return typedInto(q.draft, this.text);
   }
 
   /** Moves what was typed into a composition window; nothing typed is lost. */

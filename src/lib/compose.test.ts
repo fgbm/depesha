@@ -18,6 +18,7 @@ import {
   replySubject,
   splitQuote,
   takeBodyPictures,
+  typedInto,
 } from "./compose";
 import { putSignatureHtml, putSignatureText, replySignature, sigHtml, withSignature } from "./signatures";
 import { htmlLetterText, htmlToText, splitHtmlQuote } from "./richtext";
@@ -550,5 +551,23 @@ describe("what an answer or a forward is for", () => {
     expect(fromDraft(view, me).acts_on).toEqual(acts);
     // A draft with nothing to answer carries none.
     expect(fromDraft(msg(), me).acts_on ?? null).toBeNull();
+  });
+});
+
+describe("typedInto", () => {
+  it("puts the text over the signature and quote of a plain or Markdown letter", () => {
+    for (const format of ["plain", "markdown"] as const) {
+      const d = { ...emptyDraft(me, format), text: "\n\n-- \nВлад" };
+      expect(typedInto(d, "Привет  \n").text).toBe("Привет\n\n-- \nВлад");
+    }
+  });
+
+  it("puts paragraphs over the empty line of an HTML letter", () => {
+    const d = { ...emptyDraft(me, "html"), html: "<div><br></div><div>Влад</div>", text: "Влад" };
+    const out = typedInto(d, "Один\n\nДва");
+    expect(out.html?.endsWith("<div><br></div><div>Влад</div>")).toBe(true);
+    expect(out.html).toContain("Два");
+    expect(out.text).toBe(htmlLetterText(out.html ?? ""));
+    expect(out.text).toContain("Один");
   });
 });

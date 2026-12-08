@@ -2,6 +2,10 @@
 
 Changes of `@depesha/plugin-api`, the contract plugins live by. The exact surface is `docs/plugin-api.snapshot.d.ts`; CI fails when the API differs from it. After a deliberate change run `npm run plugin-api:update` and add a line here.
 
+## Unreleased
+
+- `ctx.mail.saveDraft` and `ctx.mail.editDraft`, the types `NewDraft` and `SavedDraft`, and the export of `Addr`: a plugin saves an answer (with the quote and the reply signature) or a new letter into Drafts without a window, and opens such a draft in its window. A plugin that does not call them is unaffected.
+
 ## 0.8.24
 
 - `Notice` has `answer` (what the reader answered to the invitation: `accepted`, `tentative` or `declined`, or none, sent or about to be), `previous_answer` (the same for the version in `previous`) and `answerable` (the mailbox can send that answer: an Exchange one, a letter that is a live invitation from someone else). `MessageRow` has `meeting_answer`, the same answer, for the list. A plugin that only reads a letter is unaffected; one that builds a `Notice` or a `MessageRow` in a test must give the new fields.

@@ -12,6 +12,11 @@ export type ActsOn = {
     waiting: boolean;
 };
 
+export type Addr = {
+    name: string | null;
+    email: string;
+};
+
 export interface Anchor {
     x: number;
     y: number;
@@ -259,6 +264,20 @@ export type Moved = {
     snoozed: Array<Snooze>;
 };
 
+export interface NewDraft {
+    account_id: string;
+    reply_to?: number;
+    all?: boolean;
+    to?: Addr[];
+    cc?: Addr[];
+    subject?: string;
+    text: string;
+    replace?: {
+        id: number;
+        message_id: string;
+    };
+}
+
 export type OpenedMessage = {
     row: MessageRow;
     view: MessageView;
@@ -320,6 +339,11 @@ export interface PluginContext {
         viewing(id: string): boolean;
         compose(): void;
         reply(all: boolean): void;
+        saveDraft(draft: NewDraft): Promise<SavedDraft>;
+        editDraft(copy: {
+            id: number;
+            message_id: string;
+        }): Promise<void>;
         open(id: number, view?: string): Promise<void>;
         main(): boolean;
     };
@@ -446,6 +470,14 @@ export interface RowTag {
     info?: boolean;
 }
 
+export interface SavedDraft {
+    copy: {
+        id: number;
+        message_id: string;
+    } | null;
+    subject: string;
+}
+
 export declare const Select: Component<SelectProps<any>, object, "value">;
 
 export interface SelectProps<T> {
@@ -569,11 +601,6 @@ export declare function whenMenuAvailable(): boolean;
 export declare function whenMenuRequest(): WhenMenuRequest | null;
 
 type Act = "reply" | "reply_all" | "forward";
-
-type Addr = {
-    name: string | null;
-    email: string;
-};
 
 type Answer = "accepted" | "tentative" | "declined";
 

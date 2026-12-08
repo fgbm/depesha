@@ -119,6 +119,8 @@ function context(plugin: Plugin, disposers: (() => void)[], live: () => boolean)
       viewing: (view) => app.list.view.kind === "plugin" && app.list.view.id === view,
       compose: () => app.compose.newMessage(),
       reply: (all) => app.compose.replyTo(all),
+      saveDraft: (draft) => app.compose.saveDraft(draft),
+      editDraft: (copy) => app.compose.editDraft(copy),
       open: async (id, view) => {
         if (app.windowOf !== null) return;
         if (view) await app.selection.setView({ kind: "plugin", id: view });

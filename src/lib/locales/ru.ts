@@ -298,6 +298,8 @@ export const ru: Record<keyof typeof en, string | Plural> = {
   "compose.localKept.server": "Черновик сохранён на сервере, но его локальная копия осталась. Если при запуске предложат её восстановить — это тот же черновик",
   "compose.localKept.discard": "Локальная копия осталась после удаления. Если при запуске предложат её восстановить — удалите письмо ещё раз",
   "compose.localNotRestored": "Локальная копия письма не открыта: её не удалось вынуть из кэша",
+  "compose.draftGone": "Черновика уже нет: его удалили или перенесли",
+  "compose.noMailbox": "Такого ящика здесь нет",
   "compose.picture.attachedBig": "«{name}» слишком большая для текста — прикреплена файлом",
   "compose.picture.useCtrlV": "Вставьте картинку из буфера обмена прямо в текст",
   "compose.picture.noneInClipboard": "В буфере обмена нет картинки",
