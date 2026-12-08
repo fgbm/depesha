@@ -171,7 +171,7 @@ async fn connection(stream: tokio::net::TcpStream, server: Shared) {
                     return std::future::pending().await;
                 }
                 Some(Answer::Body(body)) => ("200 OK", body.to_owned()),
-                Some(Answer::Status(status)) => (status, String::new()),
+                Some(Answer::Status(status)) => (status, "<html><body>no</body></html>".to_owned()),
                 Some(Answer::Refuse(code)) => ("200 OK", response("CreateItem", "Error", code, "")),
                 Some(Answer::Fault(code)) => (
                     "500 Internal Server Error",
@@ -290,7 +290,7 @@ fn held(attempt: &Attempt) -> bool {
     matches!(attempt, Attempt::Held(Hold::PossiblySent))
 }
 
-const UNSETTLED: [Answer; 10] = [
+const UNSETTLED: [Answer; 16] = [
     Answer::Close,
     Answer::Cut,
     Answer::Silent,
@@ -299,6 +299,12 @@ const UNSETTLED: [Answer; 10] = [
     Answer::Body(""),
     Answer::Status("502 Bad Gateway"),
     Answer::Status("504 Gateway Timeout"),
+    Answer::Status("500 Internal Server Error"),
+    Answer::Status("520 Unknown Error"),
+    Answer::Status("521 Web Server Is Down"),
+    Answer::Status("522 Connection Timed Out"),
+    Answer::Status("523 Origin Is Unreachable"),
+    Answer::Status("524 A Timeout Occurred"),
     Answer::Refuse("ErrorTimeoutExpired"),
     Answer::Fault("ErrorTimeoutExpired"),
 ];
@@ -336,12 +342,51 @@ async fn a_letter_that_lies_in_sent_items_is_delivered_though_its_answer_is_lost
     }
 }
 
+/// Nothing of the letter or its people is in the line.
+#[tokio::test]
+async fn an_unconfirmed_send_leaves_one_line_in_the_journal() {
+    for (in_sent, fails, want) in [
+        (true, false, "found"),
+        (false, false, "absent"),
+        (false, true, "say/ews-unavailable"),
+    ] {
+        let outbox = Outbox::with([Answer::Refuse("ErrorTimeoutExpired")]).await;
+        {
+            let mut server = outbox.server.lock().unwrap();
+            server.sends_unanswered = in_sent;
+            server.lookups_fail = fails;
+        }
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(Mutex::new(file.reopen().unwrap()))
+            .with_ansi(false)
+            .finish();
+        let listening = tracing::subscriber::set_default(subscriber);
+        outbox.round().await;
+        drop(listening);
+        let log = std::fs::read_to_string(file.path()).unwrap();
+        let lines: Vec<&str> = log.lines().filter(|l| l.contains("unconfirmed")).collect();
+        let [line] = lines[..] else {
+            panic!("{want}: {log}");
+        };
+        assert!(line.contains("WARN"), "{line}");
+        assert!(line.contains(r#"error="unconfirmed ews""#), "{line}");
+        assert!(line.contains(&format!("in_sent=\"{want}\"")), "{line}");
+        for private in ["corp.example", "Отчёт", "Готово", "boss"] {
+            assert!(!log.contains(private), "{private} in {log}");
+        }
+    }
+}
+
 #[tokio::test]
 async fn an_answer_that_settles_the_letter_is_taken_at_its_word() {
     for (answer, want) in [
         (Answer::Status("503 Service Unavailable"), true),
         (Answer::Refuse("ErrorServerBusy"), true),
         (Answer::Fault("ErrorServerBusy"), true),
+        (Answer::Fault("ErrorAccessDenied"), false),
+        (Answer::Status("519 Unknown Error"), false),
+        (Answer::Status("525 SSL Handshake Failed"), false),
         (Answer::Refuse("ErrorInternalServerTransientError"), true),
         (Answer::Refuse("ErrorSendAsDenied"), false),
         (Answer::Status("401 Unauthorized"), false),

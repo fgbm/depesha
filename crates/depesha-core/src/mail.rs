@@ -1,7 +1,7 @@
 //! One interface over the two kinds of server: IMAP with SMTP, and Exchange Web
 //! Services. The cache, the worker and the GUI see the same folders and UIDs.
 
-use crate::best_effort;
+use crate::{best_effort, mailbox_tag};
 use std::time::{Duration, Instant};
 
 use crate::account::{Account, Credentials};
@@ -101,18 +101,30 @@ pub async fn send_with_stage(
     if repeat && ews::is_sent(&mut s, msg).await? {
         return Ok(msg.formatted());
     }
-    let sent = ews::send(&mut s, msg).await;
-    if !matches!(sent, Err(Error::Unconfirmed(_))) {
-        return sent;
-    }
-    let found = tokio::time::timeout(LOOK_IN_SENT, async {
+    let unconfirmed = match ews::send(&mut s, msg).await {
+        Err(error @ Error::Unconfirmed(_)) => error,
+        settled => return settled,
+    };
+    let look = tokio::time::timeout(LOOK_IN_SENT, async {
         let mut fresh = ews::connect(cfg, creds, &account.email).await?;
         ews::is_sent(&mut fresh, msg).await
     });
-    match found.await {
-        Ok(Ok(true)) => Ok(msg.formatted()),
+    let found = look.await.unwrap_or(Err(Error::Timeout("looking in Sent Items")));
+    let in_sent = match &found {
+        Ok(true) => "found".to_owned(),
+        Ok(false) => "absent".to_owned(),
+        Err(e) => e.journal(),
+    };
+    tracing::warn!(
+        account = %mailbox_tag(&account.id),
+        error = unconfirmed.journal(),
+        in_sent,
+        "ews: the server did not confirm a letter"
+    );
+    match found {
+        Ok(true) => Ok(msg.formatted()),
         // Not there proves nothing: the server may still be at work on it.
-        _ => sent,
+        _ => Err(unconfirmed),
     }
 }
 

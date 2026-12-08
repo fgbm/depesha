@@ -171,16 +171,21 @@ impl Session {
                     }
                     return Err(Failure::settled(unauthorized(&challenges)));
                 }
-                // SOAP faults come with 500.
+                // SOAP faults come with 500. Without one it is some other part of the server that
+                // gave up, and that says nothing about the request.
                 500 => {
-                    let e = fault(&resp.text());
+                    let text = resp.text();
+                    let e = fault(&text);
                     if matches!(&e, Error::Ews { code, .. } if code == "ErrorInvalidServerVersion")
                         && self.version + 1 < VERSIONS.len()
                     {
                         self.version += 1;
                         continue;
                     }
-                    return Err(Failure::settled(e));
+                    return Err(Failure {
+                        unsettled: !is_fault(&text),
+                        error: e,
+                    });
                 }
                 s @ (502..=504) => {
                     return Err(Failure {
@@ -190,7 +195,11 @@ impl Session {
                     });
                 }
                 s => {
-                    return Err(Failure::settled(Error::Said(Say::EwsHttp { status: s })));
+                    return Err(Failure {
+                        error: Error::Said(Say::EwsHttp { status: s }),
+                        // Cloudflare lost the server behind it.
+                        unsettled: matches!(s, 520..=524),
+                    });
                 }
             }
         }
@@ -374,6 +383,10 @@ fn fault(text: &str) -> Error {
         message,
         back_off: back_off(root),
     }
+}
+
+fn is_fault(text: &str) -> bool {
+    Document::parse(text).is_ok_and(|doc| desc(doc.root_element(), "Fault").is_some())
 }
 
 /// `BackOffMilliseconds` of the `MessageXml` a throttled request comes back with:
