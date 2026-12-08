@@ -2270,9 +2270,10 @@ impl Store {
         meeting_answers::sent(&mut self.conn(), account_id, message_id, answer, at)
     }
 
-    /// The answer did not leave: the previous one stands again.
-    pub fn meeting_answer_failed(&self, account_id: &str, message_id: &str) -> Result<()> {
-        meeting_answers::failed(&self.conn(), account_id, message_id)
+    /// The answer due at `due` did not leave: the previous one stands again. False when it is
+    /// not waiting any more: it left after all.
+    pub fn meeting_answer_failed(&self, account_id: &str, message_id: &str, due: i64) -> Result<bool> {
+        meeting_answers::failed(&self.conn(), account_id, message_id, due)
     }
 
     /// Takes out the answers a quit cut short; whether they left is not known.

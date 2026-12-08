@@ -366,6 +366,20 @@ pub async fn answer_meeting(
     }
 }
 
+/// Brings an answered invitation back from Deleted Items, where Exchange moves it.
+pub async fn put_back_invitation(
+    conn: &mut Conn,
+    store: &Store,
+    account_id: &str,
+    folder: &str,
+    uid: u32,
+) -> Result<()> {
+    match conn {
+        Conn::Imap(_) => Ok(()),
+        Conn::Ews(s) => ews::put_back_invitation(s, store, account_id, folder, uid).await,
+    }
+}
+
 /// Puts labels on messages and takes them off, by the label's keyword. IMAP stores the
 /// keyword; Exchange stores the category of the same name. The cache is updated after.
 pub struct LabelChange<'a> {

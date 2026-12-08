@@ -255,7 +255,13 @@ fn read_change(n: Node<'_, '_>) -> Option<(String, Change)> {
         // The item comes in an element named after its kind: `Message`, `MeetingRequest`…
         "Create" | "Update" => {
             let item = ops::scanned(n.children().find(Node::is_element)?)?;
-            Some((item.id.clone(), Change::Listed(item)))
+            let id = item.id.clone();
+            let change = if item.letter {
+                Change::Listed(item)
+            } else {
+                Change::Gone
+            };
+            Some((id, change))
         }
         "ReadFlagChange" => Some((
             ops::item_id(n)?,

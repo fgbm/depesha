@@ -78,6 +78,12 @@ impl Server {
         self.log.push((Change::Create, id.into()));
     }
 
+    /// An item of another element than a letter: `CalendarItem`, `Contact`…
+    fn add_of(&mut self, id: &str, received: i64, kind: &'static str) {
+        self.add(id, received);
+        self.items.last_mut().unwrap().kind = kind;
+    }
+
     fn edit(&mut self, change: Change, id: &str, with: impl FnOnce(&mut Item)) {
         with(self.items.iter_mut().find(|i| i.id == id).unwrap());
         self.log.push((change, id.into()));
@@ -278,6 +284,18 @@ fn handle(server: &mut Server, op: &str, doc: &Document<'_>) -> String {
             .map(|n| get_item(server, n.attribute("Id").unwrap()))
             .collect(),
         "SyncFolderItems" => sync_folder_items(server, doc),
+        // Out of the inbox and back into it: the item has another id.
+        "MoveItem" => {
+            let id = el(doc, "ItemId").unwrap().attribute("Id").unwrap();
+            let received = server.items.iter().find(|i| i.id == id).unwrap().received;
+            let back = format!("{id}-back");
+            server.delete(id);
+            server.add(&back, received);
+            ok(
+                op,
+                &format!("<m:Items>{}</m:Items>", item_xml(server.items.last().unwrap(), "")),
+            )
+        }
         other => panic!("unexpected EWS operation {other}"),
     };
     wrap(op, &messages)
@@ -1098,4 +1116,124 @@ async fn a_letter_moved_away_and_back_is_one_letter() {
     assert_eq!((report.added, report.removed), (1, 1));
     assert_eq!(f.letters(), ["m0", "m1-back"]);
     f.assert_whole();
+}
+
+#[tokio::test]
+async fn a_calendar_item_that_arrives_as_a_change_is_not_cached() {
+    let mut f = Fixture::warm(2).await;
+    f.on_server(|s| s.add_of("meeting", T0 + 5, "CalendarItem"));
+    let (report, ops) = f.pass().await;
+    assert_eq!(ops, ["SyncFolderItems"]);
+    assert_eq!((report.added, report.removed), (0, 0));
+    assert_eq!(f.letters(), ["m0", "m1"]);
+    // An update of it changes nothing either.
+    f.on_server(|s| s.edit(Change::Update, "meeting", |i| i.read = true));
+    assert_eq!(f.pass().await.0.updated, 0);
+    assert_eq!(f.letters(), ["m0", "m1"]);
+}
+
+#[tokio::test]
+async fn a_cached_letter_that_turns_into_a_calendar_item_is_dropped() {
+    let mut f = Fixture::warm(2).await;
+    f.on_server(|s| s.edit(Change::Update, "m1", |i| i.kind = "CalendarItem"));
+    let (report, _) = f.pass().await;
+    assert_eq!(report.removed, 1);
+    assert_eq!(f.letters(), ["m0"]);
+}
+
+#[tokio::test]
+async fn a_listing_does_not_cache_a_calendar_item_and_drops_a_cached_one() {
+    let mut f = Fixture::new(3).await;
+    f.on_server(|s| s.add_of("meeting", T0 + 5, "CalendarItem"));
+    f.sync().await.unwrap();
+    assert_eq!(f.letters(), ["m0", "m1", "m2"]);
+    f.assert_whole();
+
+    f.on_server(|s| s.items.iter_mut().find(|i| i.id == "m1").unwrap().kind = "CalendarItem");
+    f.opts.scheduled = false;
+    let (report, ops) = f.pass().await;
+    assert_eq!(ops, ["FindItem"]);
+    assert_eq!((report.added, report.removed), (0, 1));
+    assert_eq!(f.letters(), ["m0", "m2"]);
+    f.assert_whole();
+}
+
+#[tokio::test]
+async fn a_page_that_ends_with_a_calendar_item_does_not_break_the_paging() {
+    let mut f = Fixture::new(0).await;
+    f.on_server(|s| {
+        s.list_page = 2;
+        s.add_of("old", T0, "CalendarItem");
+        s.add("m1", T0 + 1);
+        s.add_of("mid", T0 + 2, "Contact");
+        s.add("m3", T0 + 3);
+        s.add_of("new", T0 + 4, "CalendarItem");
+    });
+    f.opts.initial_limit = 100;
+    f.sync().await.unwrap();
+    assert_eq!(f.letters(), ["m1", "m3"]);
+    assert_eq!(f.store.ews_window(ACCOUNT, INBOX).unwrap(), 0);
+    f.assert_whole();
+}
+
+#[tokio::test]
+async fn a_calendar_item_in_the_window_leaves_the_window_as_it_was() {
+    let mut f = Fixture::new(0).await;
+    f.on_server(|s| {
+        s.list_page = 2;
+        s.add("m0", T0);
+        s.add("m1", T0 + 1);
+        s.add("m2", T0 + 2);
+        s.add_of("new", T0 + 3, "CalendarItem");
+    });
+    f.opts.initial_limit = 2;
+    f.sync().await.unwrap();
+    // The window is cut at the raw list: the newest two items, one of them no letter.
+    assert_eq!(f.letters(), ["m2"]);
+    assert_eq!(f.store.ews_window(ACCOUNT, INBOX).unwrap(), T0 + 2);
+    assert_eq!(f.load_older(2).await, 2);
+    let mut letters = f.letters();
+    letters.sort();
+    assert_eq!(letters, ["m0", "m1", "m2"]);
+    f.assert_whole();
+}
+
+#[tokio::test]
+async fn a_search_does_not_cache_a_calendar_item() {
+    let mut f = Fixture::new(1).await;
+    f.on_server(|s| s.add_of("meeting", T0 + 5, "CalendarItem"));
+    f.sync().await.unwrap();
+    let rows = ews::search_server(&mut f.session, &f.store, ACCOUNT, INBOX, "meeting")
+        .await
+        .unwrap();
+    assert!(rows.is_empty());
+    assert_eq!(f.letters(), ["m0"]);
+}
+
+#[tokio::test]
+async fn emptying_a_folder_still_names_the_calendar_item() {
+    let f = Fixture::new(1).await;
+    f.on_server(|s| s.add_of("meeting", T0 + 5, "CalendarItem"));
+    let mut session = connect(&f.config).await;
+    let mut ids = ews::folder_item_ids(&mut session, &f.store, ACCOUNT, INBOX)
+        .await
+        .unwrap();
+    ids.sort();
+    assert_eq!(ids, ["m0", "meeting"]);
+}
+
+#[tokio::test]
+async fn an_invitation_put_back_is_the_same_letter_for_the_changes_of_the_folder() {
+    let mut f = Fixture::warm(1).await;
+    let before = f.row("m0");
+    ews::put_back_invitation(&mut f.session, &f.store, ACCOUNT, INBOX, before.uid)
+        .await
+        .unwrap();
+    let (report, ops) = f.pass().await;
+    assert_eq!(ops, ["SyncFolderItems"]);
+    assert_eq!((report.added, report.removed), (0, 0));
+    let after = f.row("m0");
+    assert_eq!((after.id, after.uid), (before.id, before.uid));
+    let known = f.store.ews_items(ACCOUNT, INBOX).unwrap();
+    assert_eq!(known[0].1, "m0-back");
 }

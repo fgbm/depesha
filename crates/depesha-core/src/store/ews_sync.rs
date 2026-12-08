@@ -119,6 +119,15 @@ impl Store {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
+    /// For an item that left the folder and came back: the server knows it by another id now.
+    pub(crate) fn ews_set_item_id(&self, account_id: &str, folder: &str, uid: u32, item_id: &str) -> Result<()> {
+        self.conn().execute(
+            "UPDATE ews_items SET item_id = ?4 WHERE account_id = ?1 AND folder = ?2 AND uid = ?3",
+            params![account_id, folder, uid, item_id],
+        )?;
+        Ok(())
+    }
+
     /// The highest UID an item of the folder has: a pass broken off leaves it above `last_uid`.
     pub(crate) fn ews_max_uid(&self, account_id: &str, folder: &str) -> Result<u32> {
         let max: Option<u32> = self.conn().query_row(

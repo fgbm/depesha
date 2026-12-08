@@ -120,8 +120,9 @@ impl From<CmdError> for NotSent {
 impl From<Error> for NotSent {
     fn from(e: Error) -> Self {
         Self {
-            // A worker stopped in the middle (the mailbox's settings were saved) says only `Closed`.
-            unsure: matches!(e, Error::Unconfirmed(_) | Error::Closed),
+            // A worker stopped in the middle (the mailbox's settings were saved) says only `Closed`,
+            // and work cut short by its time limit only `Timeout("operation")`.
+            unsure: matches!(e, Error::Unconfirmed(_) | Error::Closed | Error::Timeout("operation")),
             retry: !matches!(e, Error::MeetingNotAnswerable),
             error: e.into(),
         }
@@ -138,14 +139,8 @@ async fn send(state: &AppState, p: &PendingAnswer) -> Result<(), NotSent> {
     Ok(())
 }
 
+/// The worker has put the answer on record.
 fn sent(state: &AppState, p: &PendingAnswer) {
-    if let Err(e) =
-        state
-            .store
-            .meeting_answer_sent(&p.account_id, &p.message_id, p.answer, chrono::Utc::now().timestamp())
-    {
-        tracing::warn!("meeting answers: {e}");
-    }
     state.emit("meeting-answered", answered(state, &p.account_id, &p.message_id));
     // Not part of the answer: a slow or failed sync must not look like an answer that did not go.
     let folder = state
@@ -160,15 +155,18 @@ fn sent(state: &AppState, p: &PendingAnswer) {
 }
 
 fn failed(state: &AppState, p: &PendingAnswer, NotSent { error, unsure, retry }: NotSent) {
+    match state.store.meeting_answer_failed(&p.account_id, &p.message_id, p.due) {
+        Ok(true) => {}
+        // The work was cut short after the answer had left.
+        Ok(false) => return sent(state, p),
+        Err(e) => tracing::warn!("meeting answers: {e}"),
+    }
     tracing::warn!(
         account = %mailbox_tag(&p.account_id),
         kind = error.kind.as_str(),
         tag = error.tag,
         "meeting answers: an answer did not go"
     );
-    if let Err(e) = state.store.meeting_answer_failed(&p.account_id, &p.message_id) {
-        tracing::warn!("meeting answers: {e}");
-    }
     state.emit("meeting-answered", answered(state, &p.account_id, &p.message_id));
     tell(state, unsent(&state.store, p, error.message, unsure, retry));
 }
@@ -274,6 +272,7 @@ mod tests {
         let unconfirmed = NotSent::from(Error::Unconfirmed(Box::new(Error::Closed)));
         assert!(unconfirmed.unsure && unconfirmed.retry);
         assert!(NotSent::from(Error::Closed).unsure);
+        assert!(NotSent::from(Error::Timeout("operation")).unsure);
         let refused = NotSent::from(Error::MeetingNotAnswerable);
         assert!(!refused.unsure && !refused.retry, "another try ends the same");
         let gone = NotSent::from(Error::NotFound);

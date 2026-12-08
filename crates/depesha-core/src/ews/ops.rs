@@ -517,6 +517,9 @@ pub(super) struct Scanned {
     pub(super) categories: Vec<String>,
     /// Exchange's `Importance` of the item (#72): what a search by importance trusts.
     importance: Importance,
+    /// False for a calendar item, contact or task that lies among the mail: none of them is
+    /// cached, yet they count in the pages.
+    pub(super) letter: bool,
 }
 
 impl Scanned {
@@ -597,6 +600,10 @@ pub(super) fn scanned(it: Node<'_, '_>) -> Option<Scanned> {
         flags: flags_of(&ext_props(it)),
         categories: categories_of(it),
         importance: text(it, "Importance").map(Importance::from_word).unwrap_or_default(),
+        letter: !matches!(
+            it.tag_name().name(),
+            "CalendarItem" | "Contact" | "DistributionList" | "Task"
+        ),
     })
 }
 
@@ -1092,6 +1099,8 @@ pub(super) async fn list_folder(
     } else {
         window
     };
+    // After the window is set: pages, limit and dates count every item, the cache holds letters.
+    seen.retain(|i| i.letter);
 
     let cached: Vec<(u32, &Scanned)> = seen
         .iter()
@@ -1163,7 +1172,8 @@ pub async fn load_older(s: &mut Session, store: &Store, account_id: &str, folder
         iso(window)
     );
     let page = find_page(s, &fid, 0, count, Some(&restriction), None).await?;
-    let (fresh, _) = low_uids(store, account_id, folder, &page.items.iter().collect::<Vec<_>>())?;
+    let letters: Vec<&Scanned> = page.items.iter().filter(|i| i.letter).collect();
+    let (fresh, _) = low_uids(store, account_id, folder, &letters)?;
     add_items(s, store, account_id, folder, &fresh).await?;
     let new_window = if page.last {
         0
@@ -1680,15 +1690,7 @@ pub async fn delete_permanently(
     uids: &[u32],
 ) -> Result<()> {
     let ids = store.ews_item_ids(account_id, folder, uids)?;
-    for chunk in ids.chunks(100) {
-        let body = format!(
-            r#"<m:DeleteItem DeleteType="SoftDelete"><m:ItemIds>{}</m:ItemIds></m:DeleteItem>"#,
-            item_ids(chunk)
-        );
-        let text_ = s.call(&body).await?;
-        check_all(&text_)?;
-    }
-    Ok(())
+    delete_item_ids(s, &ids).await
 }
 
 /// How many items the folder holds on the server.
@@ -1732,8 +1734,9 @@ pub async fn folder_item_ids(s: &mut Session, store: &Store, account_id: &str, f
 /// error, so a run that is repeated from its snapshot goes on where it stopped.
 pub async fn delete_item_ids(s: &mut Session, ids: &[String]) -> Result<()> {
     for chunk in ids.chunks(100) {
+        // Without the last two attributes Exchange refuses a meeting and a task; a letter needs neither.
         let body = format!(
-            r#"<m:DeleteItem DeleteType="SoftDelete"><m:ItemIds>{}</m:ItemIds></m:DeleteItem>"#,
+            r#"<m:DeleteItem DeleteType="SoftDelete" SendMeetingCancellations="SendToNone" AffectedTaskOccurrences="AllOccurrences"><m:ItemIds>{}</m:ItemIds></m:DeleteItem>"#,
             item_ids(chunk)
         );
         let text_ = s.call(&body).await?;
@@ -1783,7 +1786,7 @@ async fn find_by_message_ids(
             continue;
         };
         let page = find_page(s, folder_id, 0, 50, Some(&restriction), None).await?;
-        for it in page.items {
+        for it in page.items.into_iter().filter(|i| i.letter) {
             if seen.insert(it.id.clone()) {
                 ids.push(it.id);
             }
@@ -2079,14 +2082,43 @@ pub async fn answer_meeting(
         Answer::Tentative => "TentativelyAcceptItem",
         Answer::Declined => "DeclineItem",
     };
-    // What Exchange does with the invitation letter after the answer is not verified on a live
-    // server, so nothing here depends on it.
     let body = format!(
         r#"<m:CreateItem MessageDisposition="SendAndSaveCopy"><m:Items><t:{element}><t:ReferenceItemId Id="{}" ChangeKey="{}"/></t:{element}></m:Items></m:CreateItem>"#,
         escape(&id),
         escape(&key)
     );
     sent(s.exchange(&body).await)
+}
+
+/// Exchange moves an invitation to Deleted Items once it is answered: brings it back to `folder`,
+/// for the cache the same letter.
+pub async fn put_back_invitation(
+    s: &mut Session,
+    store: &Store,
+    account_id: &str,
+    folder: &str,
+    uid: u32,
+) -> Result<()> {
+    if store.folder_by_role(account_id, FolderRole::Trash)?.as_deref() == Some(folder) {
+        return Ok(());
+    }
+    let message_id = store
+        .find_by_uid(account_id, folder, uid)?
+        .and_then(|row| row.message_id);
+    let Some(restriction) = with_message_ids(message_id.as_slice()) else {
+        return Ok(());
+    };
+    let deleted = r#"<t:DistinguishedFolderId Id="deleteditems"/>"#;
+    let page = find_page_in(s, deleted, 0, 10, Some(&restriction), None).await?;
+    // A declined meeting goes there as well, and may bear the Message-ID of its invitation.
+    let Some(found) = page.items.into_iter().find(|i| i.letter) else {
+        return Ok(());
+    };
+    let to = folder_id(store, account_id, folder)?;
+    if let Some(id) = move_ids(s, &[found.id], &to).await?.pop() {
+        store.ews_set_item_id(account_id, folder, uid, &id)?;
+    }
+    Ok(())
 }
 
 /// Whether the letter is in Sent Items, by its Message-ID.
@@ -2206,7 +2238,8 @@ pub async fn search_server(
         Some(r) => find_page(s, &fid, 0, 300, Some(r), None).await?,
         None => find_page(s, &fid, 0, 300, None, Some(&query)).await?,
     };
-    let found = found_by_importance(&page.items, &q);
+    let letters: Vec<Scanned> = page.items.into_iter().filter(|i| i.letter).collect();
+    let found = found_by_importance(&letters, &q);
     let (fresh, uids) = low_uids(store, account_id, folder, &found)?;
     add_items(s, store, account_id, folder, &fresh).await?;
     // Found by the item's own property: high, whatever the cache knew.

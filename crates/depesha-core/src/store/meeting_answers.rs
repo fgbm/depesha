@@ -143,13 +143,14 @@ pub(super) fn sent(conn: &mut Connection, account_id: &str, message_id: &str, an
     Ok(())
 }
 
-/// The answer did not leave: the previous one stands again.
-pub(super) fn failed(conn: &Connection, account_id: &str, message_id: &str) -> Result<()> {
-    conn.execute(
-        "DELETE FROM meeting_pending WHERE account_id = ?1 AND message_id = ?2",
-        params![account_id, message_id],
+/// The answer due at `due` did not leave: the previous one stands again. False when it is not
+/// there any more; a later answer to the same letter may be in its place.
+pub(super) fn failed(conn: &Connection, account_id: &str, message_id: &str, due: i64) -> Result<bool> {
+    let changed = conn.execute(
+        "DELETE FROM meeting_pending WHERE account_id = ?1 AND message_id = ?2 AND due = ?3 AND sending = 1",
+        params![account_id, message_id, due],
     )?;
-    Ok(())
+    Ok(changed > 0)
 }
 
 /// Takes out the answers a quit cut short: whether the organizer got them cannot be known.
@@ -259,8 +260,13 @@ mod tests {
             store.queue_meeting_answer("a", "m", Answer::Accepted, 20).unwrap(),
             "free again"
         );
-        store.meeting_answer_failed("a", "m").unwrap();
-        assert_eq!(store.meeting_answer("a", "m").unwrap(), Some(Answer::Declined));
+        store.claim_meeting_answer("a", "m").unwrap();
+        assert!(!store.meeting_answer_failed("a", "m", 10).unwrap(), "that one left");
+        assert_eq!(
+            store.meeting_answer("a", "m").unwrap(),
+            Some(Answer::Accepted),
+            "the one queued since is still there"
+        );
     }
 
     #[test]
@@ -269,7 +275,7 @@ mod tests {
         store.meeting_answer_sent("a", "m", Answer::Accepted, 1).unwrap();
         store.queue_meeting_answer("a", "m", Answer::Declined, 10).unwrap();
         store.claim_meeting_answer("a", "m").unwrap();
-        store.meeting_answer_failed("a", "m").unwrap();
+        assert!(store.meeting_answer_failed("a", "m", 10).unwrap());
         assert_eq!(store.meeting_answer("a", "m").unwrap(), Some(Answer::Accepted));
     }
 

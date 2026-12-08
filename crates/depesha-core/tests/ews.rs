@@ -43,8 +43,8 @@ struct Item {
     /// The block `0x007D` the server hands over, when it is not the plain [`headers_of`]: some
     /// servers put a line of their own above it, and the signature is below (0.8.13, ступень 4).
     transport: Option<String>,
-    /// The server holds it as an invitation: GetItem names the element `MeetingRequest`.
-    meeting: bool,
+    /// The element the server names it by: `Message`, `MeetingRequest`, `CalendarItem`.
+    kind: &'static str,
 }
 
 struct Mailbox {
@@ -76,6 +76,8 @@ struct Mailbox {
     addresses: Vec<String>,
     /// CreateItem is read and then the connection is cut with no answer.
     hang_up_on_create: bool,
+    /// MoveItem requests received.
+    moves: usize,
 }
 
 fn busy_fault(back_off: Option<u64>) -> String {
@@ -215,10 +217,15 @@ fn handle(mb: &mut Mailbox, body: &str) -> String {
         "FindItem" => {
             mb.find_items += 1;
             let folder = find(&doc, "ParentFolderIds")
-                .and_then(|p| p.descendants().find(|n| local(*n) == "FolderId"))
-                .and_then(|n| n.attribute("Id"))
-                .unwrap()
-                .to_owned();
+                .and_then(|p| {
+                    p.descendants()
+                        .find(|n| local(*n) == "FolderId" || local(*n) == "DistinguishedFolderId")
+                })
+                .map(|n| match local(n).as_str() {
+                    "FolderId" => n.attribute("Id").unwrap().to_owned(),
+                    _ => well_known(n.attribute("Id").unwrap()).unwrap().to_owned(),
+                })
+                .unwrap();
             let view = find(&doc, "IndexedPageItemView").unwrap();
             let offset: usize = view.attribute("Offset").unwrap().parse().unwrap();
             let max: usize = view.attribute("MaxEntriesReturned").unwrap().parse().unwrap();
@@ -254,10 +261,11 @@ fn handle(mb: &mut Mailbox, body: &str) -> String {
                 .iter()
                 .map(|i| {
                     format!(
-                        r#"<t:Message><t:ItemId Id="{}" ChangeKey="CQ"/><t:DateTimeReceived>{}</t:DateTimeReceived><t:ExtendedProperty><t:ExtendedFieldURI PropertyTag="0xe07" PropertyType="Integer"/><t:Value>{}</t:Value></t:ExtendedProperty></t:Message>"#,
+                        r#"<t:{tag}><t:ItemId Id="{}" ChangeKey="CQ"/><t:DateTimeReceived>{}</t:DateTimeReceived><t:ExtendedProperty><t:ExtendedFieldURI PropertyTag="0xe07" PropertyType="Integer"/><t:Value>{}</t:Value></t:ExtendedProperty></t:{tag}>"#,
                         i.id,
                         iso(i.received),
-                        if i.read { 1 } else { 0 }
+                        if i.read { 1 } else { 0 },
+                        tag = i.kind,
                     )
                 })
                 .collect();
@@ -310,7 +318,7 @@ fn handle(mb: &mut Mailbox, body: &str) -> String {
                             m = it.message_id.replace('<', "&lt;").replace('>', "&gt;"),
                         )
                     };
-                    let tag = if it.meeting { "MeetingRequest" } else { "Message" };
+                    let tag = it.kind;
                     ok("GetItem", &format!(r#"<m:Items><t:{tag}><t:ItemId Id="{id}" ChangeKey="CQ"/>{inner}</t:{tag}></m:Items>"#))
                 })
                 .collect();
@@ -337,6 +345,7 @@ fn handle(mb: &mut Mailbox, body: &str) -> String {
             wrap("UpdateItem", &msgs)
         }
         "MoveItem" => {
+            mb.moves += 1;
             let to = find(&doc, "ToFolderId")
                 .and_then(|n| n.descendants().find(|c| local(*c) == "FolderId"))
                 .and_then(|n| n.attribute("Id"))
@@ -374,12 +383,18 @@ fn handle(mb: &mut Mailbox, body: &str) -> String {
                 .filter_map(|n| n.attribute("Id").map(str::to_owned))
                 .collect();
             let mut msgs = String::new();
+            let cancels = find(&doc, "DeleteItem").and_then(|n| n.attribute("SendMeetingCancellations"));
             for id in ids {
-                if mb.items.iter().any(|i| i.id == id) {
-                    mb.items.retain(|i| i.id != id);
-                    msgs.push_str(&ok("DeleteItem", ""));
-                } else {
-                    msgs.push_str(&err("DeleteItem", "ErrorItemNotFound"));
+                match mb.items.iter().find(|i| i.id == id).map(|i| i.kind) {
+                    Some("CalendarItem") if cancels.is_none() => {
+                        msgs.push_str(&err("DeleteItem", "ErrorSendMeetingCancellationsRequired"));
+                    }
+                    Some(_) => {
+                        assert!(matches!(cancels, None | Some("SendToNone")), "nobody is told of it");
+                        mb.items.retain(|i| i.id != id);
+                        msgs.push_str(&ok("DeleteItem", ""));
+                    }
+                    None => msgs.push_str(&err("DeleteItem", "ErrorItemNotFound")),
                 }
             }
             wrap("DeleteItem", &msgs)
@@ -409,6 +424,15 @@ fn handle(mb: &mut Mailbox, body: &str) -> String {
                 let n = mb.stored.len() + 1;
                 let stored = format!("{}Message-ID: <AAMkAGRk{n}@corp.example>{}", &raw[..at], &raw[end..]);
                 mb.stored.push(stored);
+            }
+            // Exchange moves an answered invitation to Deleted Items.
+            if let Some(id) = find(&doc, "ReferenceItemId").and_then(|n| n.attribute("Id")) {
+                mb.next_id += 1;
+                let new_id = format!("m{}", mb.next_id);
+                if let Some(it) = mb.items.iter_mut().find(|i| i.id == id) {
+                    it.id = new_id;
+                    it.folder = "T".into();
+                }
             }
             wrap("CreateItem", &ok("CreateItem", "<m:Items/>"))
         }
@@ -582,7 +606,7 @@ fn item(id: &str, folder: &str, received: i64, subject: &str) -> Item {
         subject: subject.into(),
         message_id: format!("<{id}@corp.ru>"),
         transport: None,
-        meeting: false,
+        kind: "Message",
     }
 }
 
@@ -661,6 +685,7 @@ async fn ews_mailbox_round_trip() {
         login: "me".into(),
         addresses: vec!["me@corp.ru".into()],
         hang_up_on_create: false,
+        moves: 0,
     }));
     let port = fake_exchange(mailbox.clone()).await;
     let config = EwsConfig {
@@ -900,6 +925,7 @@ async fn a_busy_exchange_names_its_pause_and_keeps_the_connection() {
         login: "me".into(),
         addresses: vec!["me@corp.ru".into()],
         hang_up_on_create: false,
+        moves: 0,
     }));
     let port = fake_exchange(mailbox.clone()).await;
     let config = EwsConfig {
@@ -943,6 +969,7 @@ async fn letters_move_between_the_inbox_and_a_folder_the_user_named_inbox() {
         login: "me".into(),
         addresses: vec!["me@corp.ru".into()],
         hang_up_on_create: false,
+        moves: 0,
     }));
     let port = fake_exchange(mailbox.clone()).await;
     let config = EwsConfig {
@@ -996,6 +1023,7 @@ async fn an_item_exchange_cannot_give_does_not_stop_the_offline_download() {
         login: "me".into(),
         addresses: vec!["me@corp.ru".into()],
         hang_up_on_create: false,
+        moves: 0,
     }));
     let port = fake_exchange(mailbox.clone()).await;
     let config = EwsConfig {
@@ -1071,6 +1099,7 @@ async fn clearing_exchange_folders() {
         login: "me".into(),
         addresses: vec!["me@corp.ru".into()],
         hang_up_on_create: false,
+        moves: 0,
     }));
     let port = fake_exchange(mailbox.clone()).await;
     let config = EwsConfig {
@@ -1360,6 +1389,7 @@ async fn an_exchange_draft_carries_the_kind_of_its_action_inside_the_mark() {
         login: "me".into(),
         addresses: vec!["me@corp.ru".into()],
         hang_up_on_create: false,
+        moves: 0,
     }));
     let port = fake_exchange(mailbox.clone()).await;
     let config = EwsConfig {
@@ -1419,6 +1449,7 @@ async fn an_exchange_draft_keeps_its_hidden_recipients() {
         login: "me".into(),
         addresses: vec!["me@corp.ru".into()],
         hang_up_on_create: false,
+        moves: 0,
     }));
     let received = chrono::Utc::now().timestamp();
     // A letter whose MIME has the header already.
@@ -1523,6 +1554,7 @@ async fn a_folder_made_under_a_parent_names_the_parent_by_its_id() {
         login: "me".into(),
         addresses: vec!["me@corp.ru".into()],
         hang_up_on_create: false,
+        moves: 0,
     }));
     let port = fake_exchange(mailbox.clone()).await;
     let config = EwsConfig {
@@ -1585,6 +1617,7 @@ async fn an_exchange_draft_keeps_its_mark_when_the_server_gives_it_another_messa
         login: "me".into(),
         addresses: vec!["me@corp.ru".into()],
         hang_up_on_create: false,
+        moves: 0,
     }));
     let port = fake_exchange(mailbox.clone()).await;
     let config = EwsConfig {
@@ -1647,6 +1680,7 @@ async fn a_line_above_the_original_headers_does_not_take_the_signature_of_the_le
             login: "me".into(),
             addresses: vec!["me@corp.ru".into()],
             hang_up_on_create: false,
+            moves: 0,
         }));
         let port = fake_exchange(mailbox).await;
         let config = EwsConfig {
@@ -1745,6 +1779,7 @@ async fn a_mailbox_of_the_firms_own_network_is_known_by_the_addresses_exchange_n
         login: "carol".into(),
         addresses: vec!["carol@example.org".into(), "c.ivanova@example.org".into()],
         hang_up_on_create: false,
+        moves: 0,
     }));
     let port = fake_exchange(mailbox).await;
     let config = EwsConfig {
@@ -1839,7 +1874,9 @@ async fn a_mailbox_of_the_firms_own_network_is_known_by_the_addresses_exchange_n
 /// uid the cache gave it.
 async fn invitation_mailbox(meeting: bool) -> (Shared, ews::Session, Store, u32) {
     let mut letter = item("m1", "I", 1_790_000_000, "Совещание");
-    letter.meeting = meeting;
+    if meeting {
+        letter.kind = "MeetingRequest";
+    }
     let mailbox: Shared = Arc::new(Mutex::new(Mailbox {
         items: vec![letter],
         next_id: 100,
@@ -1854,6 +1891,7 @@ async fn invitation_mailbox(meeting: bool) -> (Shared, ews::Session, Store, u32)
         login: "me".into(),
         addresses: vec!["me@corp.ru".into()],
         hang_up_on_create: false,
+        moves: 0,
     }));
     let port = fake_exchange(mailbox.clone()).await;
     let config = EwsConfig {
@@ -1923,4 +1961,117 @@ async fn a_connection_cut_after_the_answer_went_out_is_unconfirmed() {
         .unwrap_err();
     assert!(matches!(e, depesha_core::Error::Unconfirmed(_)), "{e:?}");
     assert_eq!(mailbox.lock().unwrap().created.len(), 1, "sent once, not repeated");
+}
+
+/// The ids and folders of the server's items with this Message-ID.
+fn placed(mailbox: &Shared, message_id: &str) -> Vec<(String, String)> {
+    let mb = mailbox.lock().unwrap();
+    mb.items
+        .iter()
+        .filter(|i| i.message_id.trim_matches(['<', '>']) == message_id)
+        .map(|i| (i.id.clone(), i.folder.clone()))
+        .collect()
+}
+
+fn inbox_row(store: &Store) -> Vec<(i64, u32)> {
+    store
+        .list(&ListQuery {
+            account_id: Some(ACCOUNT.into()),
+            folder: Some("INBOX".into()),
+            limit: 10,
+            ..Default::default()
+        })
+        .unwrap()
+        .iter()
+        .map(|r| (r.id, r.uid))
+        .collect()
+}
+
+async fn answer_and_put_back(s: &mut ews::Session, store: &Store, folder: &str, uid: u32, answer: Answer) {
+    ews::answer_meeting(s, store, ACCOUNT, folder, uid, answer)
+        .await
+        .unwrap();
+    ews::put_back_invitation(s, store, ACCOUNT, folder, uid).await.unwrap();
+}
+
+#[tokio::test]
+async fn an_answered_invitation_is_put_back_in_the_inbox_as_the_same_letter() {
+    for answer in [Answer::Accepted, Answer::Tentative, Answer::Declined] {
+        let (mailbox, mut s, store, uid) = invitation_mailbox(true).await;
+        let before = inbox_row(&store);
+        answer_and_put_back(&mut s, &store, "INBOX", uid, answer).await;
+        let there = placed(&mailbox, "m1@corp.ru");
+        assert_eq!(there.len(), 1, "{answer:?}");
+        assert_eq!(there[0].1, "I", "{answer:?}: in the inbox again");
+        let report = ews::sync_folder(&mut s, &store, ACCOUNT, "INBOX", SyncOptions::default())
+            .await
+            .unwrap();
+        assert_eq!((report.added, report.removed), (0, 0), "{answer:?}");
+        assert_eq!(inbox_row(&store), before, "{answer:?}: same row and uid");
+        let trash = ews::sync_folder(&mut s, &store, ACCOUNT, "Удаленные", SyncOptions::default())
+            .await
+            .unwrap();
+        assert_eq!(trash.added, 0, "{answer:?}: nothing in the trash");
+    }
+}
+
+#[tokio::test]
+async fn an_invitation_answered_from_the_trash_stays_there() {
+    let (mailbox, mut s, store, _) = invitation_mailbox(true).await;
+    mailbox.lock().unwrap().items[0].folder = "T".into();
+    ews::sync_folder(&mut s, &store, ACCOUNT, "Удаленные", SyncOptions::default())
+        .await
+        .unwrap();
+    let uid = store
+        .list(&ListQuery {
+            account_id: Some(ACCOUNT.into()),
+            folder: Some("Удаленные".into()),
+            limit: 10,
+            ..Default::default()
+        })
+        .unwrap()[0]
+        .uid;
+    answer_and_put_back(&mut s, &store, "Удаленные", uid, Answer::Accepted).await;
+    let mb = mailbox.lock().unwrap();
+    assert_eq!(mb.moves, 0);
+    assert_eq!(mb.items[0].folder, "T");
+}
+
+#[tokio::test]
+async fn a_letter_answered_twice_is_answered_both_times_and_stays_in_the_inbox() {
+    let (mailbox, mut s, store, uid) = invitation_mailbox(true).await;
+    answer_and_put_back(&mut s, &store, "INBOX", uid, Answer::Accepted).await;
+    answer_and_put_back(&mut s, &store, "INBOX", uid, Answer::Declined).await;
+    assert_eq!(mailbox.lock().unwrap().created.len(), 2);
+    let there = placed(&mailbox, "m1@corp.ru");
+    assert_eq!(there.len(), 1);
+    assert_eq!(there[0].1, "I");
+}
+
+#[tokio::test]
+async fn the_declined_meeting_is_not_taken_for_its_invitation() {
+    let (mailbox, mut s, store, uid) = invitation_mailbox(true).await;
+    let mut meeting = item("c1", "T", 1_790_000_100, "Совещание");
+    meeting.kind = "CalendarItem";
+    meeting.message_id = "<m1@corp.ru>".into();
+    mailbox.lock().unwrap().items.push(meeting);
+    answer_and_put_back(&mut s, &store, "INBOX", uid, Answer::Declined).await;
+    let mb = mailbox.lock().unwrap();
+    let places: Vec<(&str, &str)> = mb.items.iter().map(|i| (i.kind, i.folder.as_str())).collect();
+    assert_eq!(places, [("MeetingRequest", "I"), ("CalendarItem", "T")]);
+}
+
+#[tokio::test]
+async fn a_cleared_trash_loses_the_declined_meeting_too() {
+    let (mailbox, mut s, store, _) = invitation_mailbox(true).await;
+    let mut meeting = item("c1", "T", 1_790_000_100, "Совещание");
+    meeting.kind = "CalendarItem";
+    mailbox.lock().unwrap().items.push(meeting);
+    let ids = ews::folder_item_ids(&mut s, &store, ACCOUNT, "Удаленные")
+        .await
+        .unwrap();
+    ews::delete_item_ids(&mut s, &ids).await.unwrap();
+    let mb = mailbox.lock().unwrap();
+    let left: Vec<&str> = mb.items.iter().map(|i| i.id.as_str()).collect();
+    assert_eq!(left, ["m1"]);
 }

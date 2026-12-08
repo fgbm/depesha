@@ -4,7 +4,7 @@
 //! work: a full sync is a pass taken one folder at a time, and actions sent
 //! meanwhile run between its folders.
 
-use depesha_core::{mailbox_tag, unheard};
+use depesha_core::{best_effort, mailbox_tag, unheard};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::ops::ControlFlow;
 use std::sync::Arc;
@@ -2024,6 +2024,15 @@ async fn perform(
         Work::AnswerMeeting { message_id, answer } => {
             let (row, validity) = cached_invitation(store, id, message_id)?;
             mail::answer_meeting(conn, store, id, &row.folder, validity, row.uid, *answer).await?;
+            // On record before the rest, which a quit may cut short and which may fail: an answer
+            // taken for unsent would be sent again.
+            if let Err(e) = store.meeting_answer_sent(id, message_id, *answer, chrono::Utc::now().timestamp()) {
+                tracing::warn!("meeting answers: {e}");
+            }
+            best_effort(
+                "put the answered invitation back",
+                mail::put_back_invitation(conn, store, id, &row.folder, row.uid).await,
+            );
             Ok(Output::None)
         }
         Work::SetLabels {
