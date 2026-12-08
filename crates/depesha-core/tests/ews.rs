@@ -84,7 +84,7 @@ fn busy_fault(back_off: Option<u64>) -> String {
 
 type Shared = Arc<Mutex<Mailbox>>;
 
-const FOLDERS: [(&str, &str, &str, &str); 9] = [
+const FOLDERS: [(&str, &str, &str, &str); 10] = [
     // id, parent, name, class
     ("I", "R", "Входящие", "IPF.Note"),
     ("W", "I", "Работа", "IPF.Note"),
@@ -95,6 +95,8 @@ const FOLDERS: [(&str, &str, &str, &str); 9] = [
     ("O", "R", "Исходящие", "IPF.Note"),
     ("C", "R", "Календарь", "IPF.Appointment"),
     ("A", "R", "Архив", "IPF.Note"),
+    // The user's own, beside the inbox, which the app calls INBOX.
+    ("X", "R", "Inbox", "IPF.Note"),
 ];
 
 fn well_known(id: &str) -> Option<&'static str> {
@@ -895,6 +897,54 @@ async fn a_busy_exchange_names_its_pause_and_keeps_the_connection() {
     let folders = ews::sync_folder_list(&mut s, &store, ACCOUNT).await.unwrap();
     assert!(folders.iter().any(|f| f.name == "INBOX"));
     assert_eq!(mailbox.lock().unwrap().connections, 1);
+}
+
+#[tokio::test]
+async fn letters_move_between_the_inbox_and_a_folder_the_user_named_inbox() {
+    let t0 = 1_790_000_000;
+    let mailbox: Shared = Arc::new(Mutex::new(Mailbox {
+        items: vec![item("m1", "I", t0, "Первое"), item("m2", "I", t0 + 60, "Второе")],
+        next_id: 100,
+        created: Vec::new(),
+        folders_made: Vec::new(),
+        windows_only: false,
+        busy: Vec::new(),
+        connections: 0,
+        find_items: 0,
+        rewrite_message_ids: false,
+        stored: Vec::new(),
+        login: "me".into(),
+        addresses: vec!["me@corp.ru".into()],
+    }));
+    let port = fake_exchange(mailbox.clone()).await;
+    let config = EwsConfig {
+        url: format!("http://127.0.0.1:{port}/EWS/Exchange.asmx"),
+        trusted_cert: None,
+    };
+    let creds = Credentials::new("CORP\\me", "secret");
+    let mut s = ews::connect(&config, &creds, "me@corp.ru").await.unwrap();
+    let store = Store::open_in_memory().unwrap();
+    ews::sync_folder_list(&mut s, &store, ACCOUNT).await.unwrap();
+    ews::sync_folder(&mut s, &store, ACCOUNT, "INBOX", SyncOptions::default())
+        .await
+        .unwrap();
+    let (validity, _) = store.folder_state(ACCOUNT, "INBOX").unwrap();
+    let uids = store.known_uids(ACCOUNT, "INBOX").unwrap();
+    let mut conn = mail::Conn::Ews(s);
+    let folders = || -> Vec<String> { mailbox.lock().unwrap().items.iter().map(|i| i.folder.clone()).collect() };
+
+    mail::move_messages(&mut conn, &store, ACCOUNT, "INBOX", validity, &uids, "INBOX")
+        .await
+        .unwrap();
+    assert_eq!(folders(), ["I", "I"]);
+    mail::move_messages(&mut conn, &store, ACCOUNT, "INBOX", validity, &uids[..1], "Inbox")
+        .await
+        .unwrap();
+    assert_eq!(folders().iter().filter(|f| *f == "X").count(), 1);
+    mail::resume_move(&mut conn, &store, ACCOUNT, "INBOX", validity, &uids[1..], "Inbox")
+        .await
+        .unwrap();
+    assert_eq!(folders(), ["X", "X"]);
 }
 
 #[tokio::test]

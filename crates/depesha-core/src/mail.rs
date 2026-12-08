@@ -541,6 +541,14 @@ async fn ensure_namespaces(conn: &mut Conn, store: &Store, account_id: &str) -> 
     Ok(ns)
 }
 
+/// On Exchange `Inbox` may be a folder of the user's own beside `INBOX`.
+fn same_folder(conn: &Conn, a: &str, b: &str) -> bool {
+    match conn {
+        Conn::Imap(_) => imap::same_folder(a, b),
+        Conn::Ews(_) => a == b,
+    }
+}
+
 pub async fn move_messages(
     conn: &mut Conn,
     store: &Store,
@@ -550,7 +558,7 @@ pub async fn move_messages(
     uids: &[u32],
     to: &str,
 ) -> Result<Vec<(u32, u32)>> {
-    if imap::same_folder(from, to) {
+    if same_folder(conn, from, to) {
         return Ok(Vec::new());
     }
     match conn {
@@ -593,7 +601,7 @@ pub async fn resume_move(
     uids: &[u32],
     to: &str,
 ) -> Result<Vec<(u32, u32)>> {
-    if imap::same_folder(from, to) {
+    if same_folder(conn, from, to) {
         return Ok(Vec::new());
     }
     match conn {
