@@ -18,8 +18,10 @@ use crate::{Error, Result};
 /// Inline images above this size are not embedded into the rendered HTML.
 pub const MAX_INLINE_IMAGE: usize = 5 * 1024 * 1024;
 
-// Bytes the repeats of a letter's pictures may add to its HTML: each is the whole picture once more.
-const REPEATED_PICTURES: usize = 16 * 1024 * 1024;
+// Bytes the attributes of a cleaned letter may take beyond the letter's own length.
+const ATTRIBUTE_GROWTH: usize = 16 * 1024 * 1024;
+
+const MAX_BASE: usize = 2048;
 
 /// Header fields kept in the local cache for message lists.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -759,7 +761,7 @@ fn letter_base(html: &str) -> Option<String> {
         if let Some((scheme, rest)) = address.split_once("://")
             && (scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https"))
         {
-            return Some(format!("{}://{rest}", scheme.to_ascii_lowercase()));
+            return (address.len() <= MAX_BASE).then(|| format!("{}://{rest}", scheme.to_ascii_lowercase()));
         }
     }
     None
@@ -831,16 +833,46 @@ fn addressed<'a>(
     }
 }
 
+struct AttributeBudget {
+    letter: usize,
+    left: AtomicUsize,
+}
+
+impl AttributeBudget {
+    fn new(letter: usize) -> Self {
+        Self {
+            letter,
+            left: AtomicUsize::new(letter + ATTRIBUTE_GROWTH),
+        }
+    }
+
+    // An attribute the parser found: without elements it opened again, they all fit in the letter.
+    fn found(&self, bytes: usize) -> Option<()> {
+        self.spend(bytes, 0)
+    }
+
+    // What the cleaner puts in place of a value. Room is left for all the letter's own attributes.
+    fn made(&self, bytes: usize) -> Option<()> {
+        self.spend(bytes, self.letter)
+    }
+
+    fn spend(&self, bytes: usize, kept: usize) -> Option<()> {
+        self.left
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |left| {
+                left.checked_sub(bytes).filter(|left| *left >= kept)
+            })
+            .ok()
+            .map(drop)
+    }
+}
+
 struct Picture {
     uri: String,
     shown: AtomicBool,
 }
 
 // The letter's own pictures by the plain spelling of their Content-ID.
-struct Pictures {
-    by_id: HashMap<String, Picture>,
-    repeats_left: AtomicUsize,
-}
+struct Pictures(HashMap<String, Picture>);
 
 impl Pictures {
     fn new(inline: &HashMap<String, String>) -> Self {
@@ -854,21 +886,14 @@ impl Pictures {
                 (plain_cid(cid), picture)
             })
             .collect();
-        Self {
-            by_id,
-            repeats_left: AtomicUsize::new(REPEATED_PICTURES),
-        }
+        Self(by_id)
     }
 
     // The first time a picture is always given: those add up to the letter's own size.
-    fn give(&self, cid: &str) -> Option<String> {
-        let picture = self.by_id.get(&plain_cid(cid))?;
+    fn give(&self, cid: &str, budget: &AttributeBudget) -> Option<String> {
+        let picture = self.0.get(&plain_cid(cid))?;
         if picture.shown.swap(true, Ordering::Relaxed) {
-            self.repeats_left
-                .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |left| {
-                    left.checked_sub(picture.uri.len())
-                })
-                .ok()?;
+            budget.made(picture.uri.len())?;
         }
         Some(picture.uri.clone())
     }
@@ -881,6 +906,7 @@ fn plain_cid(cid: &str) -> String {
 pub fn sanitize_html(html: &str, inline: &HashMap<String, String>, allow_remote: bool) -> (String, bool) {
     let remote = Arc::new(AtomicBool::new(false));
     let pictures = Pictures::new(inline);
+    let budget = AttributeBudget::new(html.len());
 
     let mut builder = ammonia::Builder::default();
     builder
@@ -912,6 +938,7 @@ pub fn sanitize_html(html: &str, inline: &HashMap<String, String>, allow_remote:
     // the frame it is drawn in is `about:srcdoc`, where no relative address resolves.
     let base = letter_base(html);
     builder.attribute_filter(move |element, attribute, value| {
+        budget.found(attribute.len() + value.len())?;
         // The `<code>` of a code block keeps only its language: the reader colours by it.
         if element == "code" && attribute == "class" {
             let lang: Vec<&str> = value
@@ -923,14 +950,14 @@ pub fn sanitize_html(html: &str, inline: &HashMap<String, String>, allow_remote:
         let lower = value.trim_start().to_ascii_lowercase();
         if let Some(cid) = lower.strip_prefix("cid:") {
             let picture = element == "img" && attribute == "src";
-            return picture.then(|| pictures.give(cid)).flatten().map(Cow::Owned);
+            return picture.then(|| pictures.give(cid, &budget)).flatten().map(Cow::Owned);
         }
         if lower.starts_with("data:") {
             let ok = element == "img" && attribute == "src" && lower.starts_with("data:image/");
             return ok.then_some(Cow::Borrowed(value));
         }
         match addressed(element, attribute, value, base.as_deref(), allow_remote, &flag) {
-            Addressed::Keep(value) => return Some(value),
+            Addressed::Keep(value) => return budget.made(value.len()).map(|()| value),
             Addressed::Drop => return None,
             Addressed::Other => {}
         }
@@ -1471,7 +1498,7 @@ Content-Transfer-Encoding: base64\r\n\r\n{data}\r\n"
     #[test]
     fn a_picture_repeated_without_end_keeps_the_letter_bounded() {
         const SIZE: usize = 200 * 1024;
-        let bound = BASE64.encode(vec![0; SIZE]).len() + REPEATED_PICTURES + 64 * 1024;
+        let bound = BASE64.encode(vec![0; SIZE]).len() + ATTRIBUTE_GROWTH + 64 * 1024;
         let html = r#"<img src="cid:0@x">"#.repeat(100);
         let clean = parse_view(&with_pictures("html", &html, &[SIZE]), false)
             .unwrap()
@@ -1487,6 +1514,61 @@ Content-Transfer-Encoding: base64\r\n\r\n{data}\r\n"
             .unwrap();
         assert!(clean.len() < bound, "{} bytes", clean.len());
         assert!(shown_pictures(&clean) > 1);
+    }
+
+    // The size a cleaned letter stays under; `elements` is for its tags and the `rel` of its links.
+    fn cleaned_bound(html: &str, elements: usize) -> usize {
+        html.len() + ATTRIBUTE_GROWTH + elements * 64
+    }
+
+    #[test]
+    fn a_letter_of_many_relative_links_stays_bounded() {
+        const LINKS: usize = 12_000;
+        for path in [1900, 100_000] {
+            let links = LINKS * 1900 / path;
+            let html = format!(
+                "<base href=\"https://a.example/{}/\">{}",
+                "p".repeat(path),
+                "<a href=x>l</a>".repeat(links)
+            );
+            let (clean, _) = sanitize_html(&html, &HashMap::new(), false);
+            assert!(
+                clean.len() < cleaned_bound(&html, links),
+                "{path}: {} bytes",
+                clean.len()
+            );
+            assert_eq!(clean.contains("href=\"https://a.example/ppp"), path == 1900, "{path}");
+        }
+    }
+
+    #[test]
+    fn an_element_reopened_in_many_paragraphs_keeps_the_letter_bounded() {
+        const PARAGRAPHS: usize = 400;
+        let html = format!("<p><font face=\"{}\">{}", "f".repeat(60_000), "<p>x".repeat(PARAGRAPHS));
+        let (clean, _) = sanitize_html(&html, &HashMap::new(), false);
+        assert!(
+            clean.len() < cleaned_bound(&html, 2 * PARAGRAPHS),
+            "{} bytes",
+            clean.len()
+        );
+        assert!(clean.matches("face=").count() > 100);
+        assert_eq!(clean.matches("<p>").count(), PARAGRAPHS + 1);
+    }
+
+    #[test]
+    fn repeated_pictures_leave_room_for_the_letters_own_attributes() {
+        const SIZE: usize = 400 * 1024;
+        let html = format!(
+            "{}<p title=\"{}\">x</p><img src=\"cid:1@x\">",
+            r#"<img src="cid:0@x">"#.repeat(40),
+            "t".repeat(700 * 1024)
+        );
+        let clean = parse_view(&with_pictures("html", &html, &[SIZE, SIZE]), false)
+            .unwrap()
+            .html
+            .unwrap();
+        assert!(clean.contains("<p title=\"ttt"));
+        assert!(clean.contains("<img src=\"data:image/png;base64,AQEB"));
     }
 
     #[test]
@@ -1507,7 +1589,7 @@ Content-Transfer-Encoding: base64\r\n\r\n{data}\r\n"
             .unwrap()
             .html
             .unwrap();
-        assert!(many.len() < REPEATED_PICTURES + 2 * SIZE, "{} bytes", many.len());
+        assert!(many.len() < ATTRIBUTE_GROWTH + 2 * SIZE, "{} bytes", many.len());
     }
 
     #[test]
