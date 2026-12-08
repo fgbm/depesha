@@ -668,7 +668,7 @@ pub fn index_text(raw: &[u8]) -> String {
 
 /// Elements whose text is not part of the message: dropped with their content, not
 /// unwrapped. A newsletter's `<title>` would otherwise stand above it as a line of text.
-const HIDDEN_TAGS: [&str; 4] = ["script", "style", "title", "template"];
+pub(crate) const HIDDEN_TAGS: [&str; 4] = ["script", "style", "title", "template"];
 
 pub(crate) fn strip_tags(html: &str) -> String {
     ammonia::Builder::empty()
@@ -1583,8 +1583,8 @@ Content-Transfer-Encoding: base64\r\n\r\n{data}\r\n"
 
         // A long thread as Outlook writes it: styles in every cell, not all closed.
         let cell = "<td style=\"border:none\" width=80 valign=top><p class=MsoNormal><b><span style='color:#1F497D'><font face=Arial size=2>x&nbsp;<o:p></o:p></span></b>";
-        let table = format!("<div><table border=0><tr>{}</table>", cell.repeat(10));
-        let (clean, _) = sanitize_html(&table.repeat(2000), &HashMap::new(), false);
+        let table = format!("<div><table border=0><tr>{}</table>", cell.repeat(20));
+        let (clean, _) = sanitize_html(&table.repeat(1000), &HashMap::new(), false);
         assert_eq!(clean.matches("<td").count(), 20_000);
     }
 
