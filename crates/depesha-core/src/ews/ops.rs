@@ -1159,6 +1159,12 @@ pub(super) fn remove_items(
     store.ews_items_remove(account_id, folder, gone)
 }
 
+// The server has taken the letters out of the folder, and the next sync may not say so: Exchange
+// never names an item that came and went after the state the sync counts from.
+fn forget_taken(store: &Store, account_id: &str, folder: &str, uids: &[u32]) -> Result<()> {
+    remove_items(store, account_id, folder, uids, &mut FolderSync::default())
+}
+
 /// Extends the window `count` items into the past; returns how many it grew by.
 pub async fn load_older(s: &mut Session, store: &Store, account_id: &str, folder: &str, count: usize) -> Result<usize> {
     let window = store.ews_window(account_id, folder)?;
@@ -1678,7 +1684,7 @@ pub async fn move_messages(
     let ids = store.ews_item_ids(account_id, from, uids)?;
     let to_id = folder_id(store, account_id, to)?;
     move_ids(s, &ids, &to_id).await?;
-    Ok(())
+    forget_taken(store, account_id, from, uids)
 }
 
 /// Deletes for good, as Outlook does from Deleted Items (recoverable by the admin).
@@ -1690,7 +1696,8 @@ pub async fn delete_permanently(
     uids: &[u32],
 ) -> Result<()> {
     let ids = store.ews_item_ids(account_id, folder, uids)?;
-    delete_item_ids(s, &ids).await
+    delete_item_ids(s, &ids).await?;
+    forget_taken(store, account_id, folder, uids)
 }
 
 /// How many items the folder holds on the server.
@@ -1873,6 +1880,12 @@ pub async fn move_by_message_id(
     };
     if unseen && !moved.is_empty() {
         update_flag(s, &moved, FlagChange::Seen(false)).await?;
+    }
+    // Last: run again after a failure, the move counts its letters by the cache.
+    if from_id != to_id {
+        let taken: Vec<&str> = ids.iter().map(String::as_str).collect();
+        let taken: Vec<u32> = store.ews_uids_of(account_id, from, &taken)?.into_values().collect();
+        forget_taken(store, account_id, from, &taken)?;
     }
     Ok(ids.len())
 }

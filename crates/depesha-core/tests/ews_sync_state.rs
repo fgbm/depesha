@@ -186,7 +186,10 @@ fn sync_folder_items(server: &Server, doc: &Document<'_>) -> String {
             Change::Read => "ReadFlagChange",
             Change::Delete => "Delete",
         };
+        // Exchange never names an item that came and went after the state.
+        let known = server.log[..at].contains(&(Change::Create, id.clone()));
         let inner = match (change, item) {
+            (Change::Delete, _) if !known => continue,
             (Change::Delete, _) => format!(r#"<t:ItemId Id="{id}" ChangeKey="CQ"/>"#),
             (_, None) => continue,
             (Change::Read, Some(it)) => {
@@ -233,6 +236,22 @@ fn find_item(server: &Server, doc: &Document<'_>) -> String {
             offset + max >= total
         ),
     )
+}
+
+/// To the inbox: the item has been out and comes back under another id. Elsewhere: it goes.
+fn move_item(server: &mut Server, doc: &Document<'_>) -> String {
+    let op = "MoveItem";
+    let id = el(doc, "ItemId").unwrap().attribute("Id").unwrap();
+    let to = el(doc, "ToFolderId").unwrap().first_element_child().unwrap();
+    let Some(mut moved) = server.items.iter().find(|i| i.id == id).cloned() else {
+        return err(op, "ErrorItemNotFound");
+    };
+    moved.id = format!("{id}-moved");
+    server.delete(id);
+    if to.attribute("Id") == Some(server.inbox_id) {
+        server.add(&moved.id, moved.received);
+    }
+    ok(op, &format!("<m:Items>{}</m:Items>", item_xml(&moved, "")))
 }
 
 fn get_item(server: &Server, id: &str) -> String {
@@ -284,18 +303,11 @@ fn handle(server: &mut Server, op: &str, doc: &Document<'_>) -> String {
             .map(|n| get_item(server, n.attribute("Id").unwrap()))
             .collect(),
         "SyncFolderItems" => sync_folder_items(server, doc),
-        // Out of the inbox and back into it: the item has another id.
-        "MoveItem" => {
-            let id = el(doc, "ItemId").unwrap().attribute("Id").unwrap();
-            let received = server.items.iter().find(|i| i.id == id).unwrap().received;
-            let back = format!("{id}-back");
-            server.delete(id);
-            server.add(&back, received);
-            ok(
-                op,
-                &format!("<m:Items>{}</m:Items>", item_xml(server.items.last().unwrap(), "")),
-            )
+        "DeleteItem" => {
+            server.delete(el(doc, "ItemId").unwrap().attribute("Id").unwrap());
+            ok(op, "")
         }
+        "MoveItem" => move_item(server, doc),
         other => panic!("unexpected EWS operation {other}"),
     };
     wrap(op, &messages)
@@ -1235,5 +1247,70 @@ async fn an_invitation_put_back_is_the_same_letter_for_the_changes_of_the_folder
     let after = f.row("m0");
     assert_eq!((after.id, after.uid), (before.id, before.uid));
     let known = f.store.ews_items(ACCOUNT, INBOX).unwrap();
-    assert_eq!(known[0].1, "m0-back");
+    assert_eq!(known[0].1, "m0-moved");
+}
+
+/// A mailbox whose letter `m1` the cache knows by an id that came after the state of the inbox.
+async fn with_a_letter_put_back() -> (Fixture, u32) {
+    let mut f = Fixture::warm(2).await;
+    f.store
+        .ews_set_folders(ACCOUNT, &[(INBOX.into(), "I".into()), ("Archive".into(), "A".into())])
+        .unwrap();
+    let uid = f.row("m1").uid;
+    ews::put_back_invitation(&mut f.session, &f.store, ACCOUNT, INBOX, uid)
+        .await
+        .unwrap();
+    (f, uid)
+}
+
+async fn assert_gone(mut f: Fixture) {
+    assert_eq!(f.letters(), ["m0"]);
+    f.pass().await;
+    assert_eq!(f.letters(), ["m0"]);
+    f.assert_whole();
+}
+
+#[tokio::test]
+async fn a_letter_the_state_does_not_know_leaves_the_folder_when_moved() {
+    let (mut f, uid) = with_a_letter_put_back().await;
+    ews::move_messages(&mut f.session, &f.store, ACCOUNT, INBOX, &[uid], "Archive")
+        .await
+        .unwrap();
+    assert_gone(f).await;
+}
+
+#[tokio::test]
+async fn a_letter_the_state_does_not_know_leaves_the_folder_when_moved_by_its_message_id() {
+    let (mut f, uid) = with_a_letter_put_back().await;
+    let message_id = f.store.find_by_uid(ACCOUNT, INBOX, uid).unwrap().unwrap().message_id;
+    let message_ids = [message_id.unwrap()];
+    let moved = ews::move_by_message_id(&mut f.session, &f.store, ACCOUNT, INBOX, &message_ids, "Archive", false)
+        .await
+        .unwrap();
+    assert_eq!(moved, 1);
+    assert_gone(f).await;
+}
+
+#[tokio::test]
+async fn a_move_by_message_id_cut_short_counts_its_letters_when_run_again() {
+    let (mut f, uid) = with_a_letter_put_back().await;
+    let message_id = f.store.find_by_uid(ACCOUNT, INBOX, uid).unwrap().unwrap().message_id;
+    let message_ids = [message_id.unwrap()];
+    f.on_server(|s| s.cuts = vec![("UpdateItem", 0)]);
+    let cut = ews::move_by_message_id(&mut f.session, &f.store, ACCOUNT, INBOX, &message_ids, "Archive", true).await;
+    assert!(cut.unwrap_err().is_transient());
+    let moved = ews::move_by_message_id(&mut f.session, &f.store, ACCOUNT, INBOX, &message_ids, "Archive", true)
+        .await
+        .unwrap();
+    assert_eq!(moved, 1);
+    assert_gone(f).await;
+}
+
+#[tokio::test]
+async fn a_letter_the_state_does_not_know_leaves_the_folder_when_deleted() {
+    let (mut f, uid) = with_a_letter_put_back().await;
+    ews::delete_permanently(&mut f.session, &f.store, ACCOUNT, INBOX, &[uid])
+        .await
+        .unwrap();
+    assert_gone(f).await;
 }

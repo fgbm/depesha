@@ -2140,11 +2140,13 @@ async fn perform(
             // The labels the folder keeps here rather than on the server follow the letters now,
             // before a sync sees them gone from `from` and forgets them with the UIDs.
             store.move_local_labels(id, from, to, &pairs)?;
+            tell_taken(state, id, conn, from);
             sync_after(state, account, conn, work.log_name(), &[from, to]).await;
             Ok(Output::None)
         }
         Work::Delete { folder, validity, uids } => {
             mail::delete_permanently(conn, store, id, folder, *validity, uids).await?;
+            tell_taken(state, id, conn, folder);
             sync_after(state, account, conn, work.log_name(), &[folder]).await;
             Ok(Output::None)
         }
@@ -2208,6 +2210,7 @@ async fn perform(
             let Move { from, to, .. } = moves;
             let (n, pairs) = mail::move_by_message_id(conn, store, id, moves, retry).await?;
             store.move_local_labels(id, from, to, &pairs)?;
+            tell_taken(state, id, conn, from);
             sync_after(state, account, conn, work.log_name(), &[from, to]).await;
             Ok(Output::Count(n))
         }
@@ -2601,6 +2604,14 @@ fn emit_folder_change(state: &AppState, account_id: &str, folder: &str) {
     state.emit("mail-changed", json!({ "account_id": account_id, "folder": folder }));
     // A letter in Sent can resolve a follow-up and change a plugin's counter.
     state.emit("counters-changed", json!({}));
+}
+
+// On Exchange the letters an action takes out of a folder leave the cache with it, so the sync
+// after it may find nothing changed.
+fn tell_taken(state: &AppState, account_id: &str, conn: &Conn, folder: &str) {
+    if matches!(conn, Conn::Ews(_)) {
+        emit_folder_change(state, account_id, folder);
+    }
 }
 
 /// New letters from people (and, with «notify about all», newsletters) are told; letters
