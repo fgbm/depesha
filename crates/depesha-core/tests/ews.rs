@@ -148,6 +148,11 @@ fn headers_of(it: &Item) -> String {
     )
 }
 
+fn mime_of(created: &str) -> Vec<u8> {
+    let mime = created.split("<t:MimeContent CharacterSet=\"UTF-8\">").nth(1).unwrap();
+    BASE64.decode(mime.split("</t:MimeContent>").next().unwrap()).unwrap()
+}
+
 fn local(n: roxmltree::Node<'_, '_>) -> String {
     n.tag_name().name().to_owned()
 }
@@ -270,7 +275,16 @@ fn handle(mb: &mut Mailbox, body: &str) -> String {
                     };
                     let inner = if mime {
                         let raw = format!("{}\r\nПривет!\r\n", headers_of(it));
-                        format!(r#"<t:MimeContent CharacterSet="UTF-8">{}</t:MimeContent>"#, BASE64.encode(raw))
+                        let asked = doc
+                            .descendants()
+                            .any(|n| n.attribute("FieldURI") == Some("message:BccRecipients"));
+                        assert_eq!(asked, it.folder == "D", "hidden recipients are asked of a draft only");
+                        let bcc = if asked {
+                            r#"<t:BccRecipients><t:Mailbox><t:Name>Анна Петрова</t:Name><t:EmailAddress>hidden@corp.ru</t:EmailAddress><t:RoutingType>SMTP</t:RoutingType></t:Mailbox><t:Mailbox><t:Name>Кто-то</t:Name></t:Mailbox></t:BccRecipients>"#
+                        } else {
+                            ""
+                        };
+                        format!(r#"<t:MimeContent CharacterSet="UTF-8">{}</t:MimeContent>{bcc}"#, BASE64.encode(raw))
                     } else {
                         let headers = it.transport.clone().unwrap_or_else(|| headers_of(it));
                         format!(
@@ -802,13 +816,17 @@ async fn ews_mailbox_round_trip() {
         text: "Готово".into(),
         ..Default::default()
     };
-    let msg = smtp::build(&draft).unwrap();
+    let msg = smtp::build_sent(&draft, "sent@corp.ru").unwrap();
     let raw = ews::send(&mut s, &msg).await.unwrap();
     assert!(String::from_utf8_lossy(&raw).contains("boss@corp.ru"));
     let created = mailbox.lock().unwrap().created.pop().unwrap();
     assert!(created.contains(r#"MessageDisposition="SendAndSaveCopy""#));
     assert!(created.contains("<t:BccRecipients><t:Mailbox><t:EmailAddress>secret@corp.ru</t:EmailAddress>"));
     assert!(!created.contains("<t:EmailAddress>boss@corp.ru"));
+    for mime in [mime_of(&created), raw] {
+        let mime = String::from_utf8(mime).unwrap().to_lowercase();
+        assert!(!mime.contains("bcc:") && !mime.contains("secret@"), "{mime}");
+    }
 
     // No streaming subscriptions: wait a little and report a change.
     let outcome = ews::wait_for_changes(&mut s, &store, ACCOUNT, Duration::from_millis(10))
@@ -1213,10 +1231,111 @@ async fn an_exchange_draft_carries_the_kind_of_its_action_inside_the_mark() {
     .unwrap();
 
     let created = mailbox.lock().unwrap().created.pop().unwrap();
-    let mime = created.split("<t:MimeContent CharacterSet=\"UTF-8\">").nth(1).unwrap();
-    let mime = BASE64.decode(mime.split("</t:MimeContent>").next().unwrap()).unwrap();
-    let mime = String::from_utf8(mime).unwrap();
+    let mime = String::from_utf8(mime_of(&created)).unwrap();
     assert_eq!(message::draft_act(mime.as_bytes()), Some(Act::Forward));
+}
+
+/// The hidden recipients of a draft travel beside its MIME, as those of a letter sent do.
+#[tokio::test]
+async fn an_exchange_draft_keeps_its_hidden_recipients() {
+    use depesha_core::message;
+    let mailbox: Shared = Arc::new(Mutex::new(Mailbox {
+        items: Vec::new(),
+        next_id: 100,
+        created: Vec::new(),
+        folders_made: Vec::new(),
+        windows_only: false,
+        busy: Vec::new(),
+        connections: 0,
+        find_items: 0,
+        rewrite_message_ids: false,
+        stored: Vec::new(),
+        login: "me".into(),
+        addresses: vec!["me@corp.ru".into()],
+    }));
+    let received = chrono::Utc::now().timestamp();
+    // A letter whose MIME has the header already.
+    let mut foreign = item("d2", "D", received, "Черновик");
+    foreign.message_id = "<d2@corp.ru>\r\nBcc: other@corp.ru".into();
+    let items = [
+        item("d1", "D", received, "Черновик"),
+        foreign,
+        item("i1", "I", received, "Письмо"),
+    ];
+    mailbox.lock().unwrap().items.extend(items);
+    let port = fake_exchange(mailbox.clone()).await;
+    let config = EwsConfig {
+        url: format!("http://127.0.0.1:{port}/EWS/Exchange.asmx"),
+        trusted_cert: None,
+    };
+    let mut s = ews::connect(&config, &Credentials::new("CORP\\me", "secret"), "me@corp.ru")
+        .await
+        .unwrap();
+    let store = Store::open_in_memory().unwrap();
+    ews::sync_folder_list(&mut s, &store, ACCOUNT).await.unwrap();
+
+    let draft = Draft {
+        from: Some(Addr {
+            name: None,
+            email: "me@corp.ru".into(),
+        }),
+        bcc: (0..20)
+            .map(|n| Addr {
+                name: Some(format!("Анна & <Ко> {n}")),
+                email: format!("hidden{n}@corp.ru"),
+            })
+            .collect(),
+        text: "Bcc: это слова письма".into(),
+        ..Default::default()
+    };
+    let raw = smtp::build_draft(&draft).unwrap();
+    ews::append_unless_exists(&mut s, &store, ACCOUNT, "Черновики", &raw, "(\\Draft \\Seen)", None)
+        .await
+        .unwrap();
+    let created = mailbox.lock().unwrap().created.pop().unwrap();
+    let mime = mime_of(&created);
+    assert!(!String::from_utf8_lossy(&mime).contains("hidden"));
+    let body = |raw: &[u8]| message::parse_view(raw, false).unwrap().text;
+    assert_eq!(body(&mime), body(&raw));
+    let doc = roxmltree::Document::parse(&created).unwrap();
+    let named = |n: roxmltree::Node<'_, '_>, tag: &str| {
+        let found = n.children().find(|c| local(*c) == tag);
+        found.and_then(|c| c.text()).map(str::to_owned)
+    };
+    let list = find(&doc, "BccRecipients").expect("BccRecipients");
+    let saved: Vec<Addr> = list
+        .children()
+        .map(|n| Addr {
+            name: named(n, "Name"),
+            email: named(n, "EmailAddress").unwrap(),
+        })
+        .collect();
+    assert_eq!(saved, draft.bcc);
+
+    let mut opened = Vec::new();
+    for folder in ["Черновики", "INBOX"] {
+        ews::sync_folder(&mut s, &store, ACCOUNT, folder, SyncOptions::default())
+            .await
+            .unwrap();
+        let query = ListQuery {
+            account_id: Some(ACCOUNT.into()),
+            folder: Some(folder.into()),
+            limit: 10,
+            ..Default::default()
+        };
+        for row in store.list(&query).unwrap() {
+            let raw = ews::fetch_raw(&mut s, &store, ACCOUNT, folder, row.uid).await.unwrap();
+            let bcc: Vec<String> = message::bcc(&raw).into_iter().map(|a| a.email).collect();
+            opened.push((folder, bcc.join(" ")));
+        }
+    }
+    opened.sort();
+    let want = [
+        ("INBOX", ""),
+        ("Черновики", "hidden@corp.ru"),
+        ("Черновики", "other@corp.ru"),
+    ];
+    assert_eq!(opened, want.map(|(folder, bcc)| (folder, bcc.to_owned())));
 }
 
 /// A folder made under a parent goes to the parent's id: the key of the cache is a path, the

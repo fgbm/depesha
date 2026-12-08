@@ -22,7 +22,7 @@ import {
 import { putSignatureHtml, putSignatureText, replySignature, sigHtml, withSignature } from "./signatures";
 import { htmlLetterText, htmlToText, splitHtmlQuote } from "./richtext";
 import { linkify, parseAddr, pluralRu } from "./format";
-import type { OpenedMessage, Signature } from "./types";
+import type { Addr, OpenedMessage, Signature } from "./types";
 import { rowDefaults, summaryDefaults } from "./testing";
 
 const me = { name: "Влад", email: "me@example.com" };
@@ -254,6 +254,36 @@ describe("format", () => {
     expect([1, 2, 5, 11, 21].map((n) => pluralRu(n, "письмо", "письма", "писем"))).toEqual([
       "письмо", "письма", "писем", "писем", "письмо",
     ]);
+  });
+});
+
+describe("a saved draft", () => {
+  const anna = { name: null, email: "anna@example.org" };
+  const hidden = { name: "Иван", email: "ivan@example.org" };
+  const saved = (to: Addr[], bcc?: Addr[]) => {
+    const m = msg({ to, cc: [] });
+    return { ...m, view: { ...m.view, bcc } };
+  };
+
+  it("opens with its hidden recipients, in any format it is then switched to", async () => {
+    const d = fromDraft(saved([anna], [hidden]), me);
+    expect(d.bcc).toEqual([hidden]);
+    for (const to of ["html", "markdown", "plain"] as const) {
+      expect((await convertDraft(d, to, null, async (text) => text)).bcc).toEqual([hidden]);
+    }
+    expect(fromDraft(saved([anna]), me).bcc).toEqual([]);
+  });
+
+  it("to its author and hidden recipients stays so", () => {
+    expect(fromDraft(saved([me], [hidden]), me).to).toEqual([me]);
+    // The address the builder put in a draft without recipients.
+    expect(fromDraft(saved([me]), me).to).toEqual([]);
+  });
+
+  it("gives its hidden recipients to no answer or forward of it", () => {
+    const m = saved([anna], [hidden]);
+    m.view.summary.from = me;
+    for (const d of [reply(m, me, true), forward(m, me)]) expect(JSON.stringify(d)).not.toContain(hidden.email);
   });
 });
 

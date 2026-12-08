@@ -17,6 +17,7 @@ import { emptyDraft } from "../lib/compose";
 import { i18n } from "../lib/i18n.svelte";
 import { api, settings } from "../lib/testing";
 import { registry } from "../plugin-host/registry.svelte";
+import type { Addr } from "../lib/types";
 import { TABLE } from "../../plugins/typography/table";
 
 (globalThis as { CSS?: unknown }).CSS ??= { escape: (s: string) => s };
@@ -76,8 +77,9 @@ beforeEach(() => {
 
 const SIGNED = "\n\n-- \nКэрол, отдел ИТ";
 
-function open(reply: boolean, signed = false) {
+function open(reply: boolean, signed = false, bcc: Addr[] = []) {
   const draft = emptyDraft({ name: "Me", email: "me@example.com" });
+  draft.bcc = bcc;
   draft.to = [{ name: "Иван", email: "ivan@example.com" }];
   draft.subject = "Re: Акт";
   draft.text = `${signed ? SIGNED : ""}${reply ? `\n\n${QUOTE}` : ""}`;
@@ -144,6 +146,12 @@ describe("the fields of the letter", () => {
     expect(labels(target)).toEqual(["Кому:", "Копия:", "Скрытая копия:", "Тема:"]);
     await vi.waitFor(() => expect(focused()).toBe("Скрытая копия:"));
     expect(links(target)).toHaveLength(0);
+  });
+
+  it("shows the hidden recipients of a draft at once", () => {
+    const { target } = open(false, false, [{ name: "Анна", email: "anna@example.com" }]);
+    expect(labels(target)).toEqual(["Кому:", "Скрытая копия:", "Тема:"]);
+    expect(target.querySelector(".fields")!.textContent).toContain("Анна");
   });
 
   it("names the fields in full", () => {

@@ -727,6 +727,10 @@ format: BodyFormat | null,
  */
 acts_on: ActsOn | null, 
 /**
+ * The hidden recipients of a letter in Drafts; `parse_view` leaves them out.
+ */
+bcc?: Array<Addr>, 
+/**
  * The letter's Markdown (`text/markdown`, RFC 7763) drawn as HTML and cleaned like `html`.
  */
 markdown: string | null, 

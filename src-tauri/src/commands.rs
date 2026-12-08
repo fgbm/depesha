@@ -1123,9 +1123,7 @@ async fn open_message(
     log_sender_check(&logged, &evidence, &verdict);
     let mut view = message::parse_view(&raw, allow_remote || trusted_sender)?;
     let in_drafts = in_drafts_folder(&state.store, &row.account_id, &row.folder)?;
-    let mark = draft_mark(&raw, in_drafts);
-    view.acts_on = mark.acts_on;
-    view.send_at = mark.send_at.or(view.send_at);
+    read_as_draft(&mut view, &raw, in_drafts);
     if view.acts_on.is_none() {
         view.acts_on = rebound_acts_on(
             &state.store,
@@ -3832,6 +3830,24 @@ fn draft_mark(raw: &[u8], in_drafts: bool) -> message::DraftMark {
         })
 }
 
+// No letter outside Drafts shows its hidden recipients.
+fn read_as_draft(view: &mut MessageView, raw: &[u8], in_drafts: bool) {
+    let mark = draft_mark(raw, in_drafts);
+    view.acts_on = mark.acts_on;
+    view.send_at = mark.send_at.or(view.send_at);
+    if in_drafts {
+        view.bcc = message::bcc(raw);
+    }
+}
+
+fn draft_letter(
+    draft: &Draft,
+    send_at: Option<i64>,
+    seal: impl Fn(&[u8]) -> Option<String>,
+) -> depesha_core::Result<Vec<u8>> {
+    Ok(with_service_headers(smtp::build_draft(draft)?, draft, send_at, seal))
+}
+
 /// The server copy a save made: its number in the cache and its Message-ID, which the next
 /// save, the send or the discard must find on that number to delete it (#92).
 #[derive(Serialize)]
@@ -3869,8 +3885,7 @@ pub async fn draft_save(
             email: account.email.clone(),
         }));
     }
-    let raw = smtp::build(&draft)?.formatted();
-    let raw = with_service_headers(raw, &draft, send_at, crate::install_secret::seal);
+    let raw = draft_letter(&draft, send_at, crate::install_secret::seal)?;
     let message_id = message::parse_summary(&raw).message_id;
     let worker = state.worker(&account.id)?;
     worker
@@ -4733,9 +4748,27 @@ mod tests {
 
     fn saved_with(draft: &Draft, send_at: Option<i64>) -> String {
         crate::install_secret::init_with([1u8; 32]);
-        let raw = smtp::build(draft).unwrap().formatted();
-        let raw = with_service_headers(raw, draft, send_at, crate::install_secret::seal);
-        String::from_utf8(raw).unwrap()
+        String::from_utf8(draft_letter(draft, send_at, crate::install_secret::seal).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn a_saved_draft_opens_with_its_hidden_recipients() {
+        let mut draft = answer_draft(Act::Reply, "INBOX");
+        draft.bcc = vec![Addr {
+            name: Some("Анна".into()),
+            email: "hidden@x.ru".into(),
+        }];
+        let ours = saved_with(&draft, None);
+        let theirs = "From: me@x.ru\r\nTo: a@x.ru\r\nBcc: =?utf-8?B?0JDQvdC90LA=?=\r\n <hidden@x.ru>\r\n\r\nтекст\r\n";
+        for raw in [ours.as_str(), theirs] {
+            let opened = |in_drafts| {
+                let mut view = message::parse_view(raw.as_bytes(), false).unwrap();
+                read_as_draft(&mut view, raw.as_bytes(), in_drafts);
+                view.bcc
+            };
+            assert_eq!(opened(true), draft.bcc);
+            assert_eq!(opened(false), vec![]);
+        }
     }
 
     #[test]

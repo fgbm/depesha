@@ -2,6 +2,10 @@
 
 Changes of `@depesha/plugin-api`, the contract plugins live by. The exact surface is `docs/plugin-api.snapshot.d.ts`; CI fails when the API differs from it. After a deliberate change run `npm run plugin-api:update` and add a line here.
 
+## Unreleased
+
+- `MessageView` has an optional `bcc`: the hidden recipients of a letter in Drafts. No other letter has it, so a plugin that only reads a letter is unaffected.
+
 ## 0.8.22
 
 No plugin API changes.

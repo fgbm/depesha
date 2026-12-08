@@ -665,6 +665,7 @@ type MessageView = {
     send_at: number | null;
     format: BodyFormat | null;
     acts_on: ActsOn | null;
+    bcc?: Array<Addr>;
     markdown: string | null;
     views: Array<BodyView>;
     calendar: Notice | null;

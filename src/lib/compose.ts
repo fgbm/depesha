@@ -195,6 +195,7 @@ export function forwardableFiles(msg: OpenedMessage): AttachmentInfo[] {
 /** Opens a server draft for editing. */
 export function fromDraft(msg: OpenedMessage, me: Addr): ComposeDraft {
   const s = msg.view.summary;
+  const bcc = msg.view.bcc ?? [];
   const attachments: AttachmentSource[] = msg.view.attachments
     .filter((a) => !(a.inline && a.content_id))
     .map((a) => ({ kind: "message", id: msg.row.id, index: a.index, name: a.name, size: a.size }));
@@ -206,9 +207,9 @@ export function fromDraft(msg: OpenedMessage, me: Addr): ComposeDraft {
   const signature = format === "markdown" && msg.view.html && hasHtmlSignature(msg.view.html) ? splitHtmlSignature(msg.view.html).sigBlock : null;
   return {
     from: me,
-    to: s.to.filter((a) => !same(a, me) || s.to.length > 1 || s.cc.length > 0),
+    to: s.to.filter((a) => !same(a, me) || s.to.length > 1 || s.cc.length + bcc.length > 0),
     cc: s.cc,
-    bcc: [],
+    bcc,
     subject: s.subject,
     text: html !== null ? htmlLetterText(html) : text,
     html,

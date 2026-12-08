@@ -1004,8 +1004,17 @@ pub async fn fetch_raw(s: &mut Session, store: &Store, account_id: &str, folder:
         .ews_item_ids(account_id, folder, &[uid])?
         .pop()
         .ok_or(Error::NotFound)?;
+    let in_drafts = store.folder_by_role(account_id, FolderRole::Drafts)?.as_deref() == Some(folder);
+    let hidden = if in_drafts {
+        format!(
+            "<t:AdditionalProperties>{}</t:AdditionalProperties>",
+            field("message:BccRecipients")
+        )
+    } else {
+        String::new()
+    };
     let body = format!(
-        "<m:GetItem><m:ItemShape><t:BaseShape>IdOnly</t:BaseShape><t:IncludeMimeContent>true</t:IncludeMimeContent></m:ItemShape><m:ItemIds>{}</m:ItemIds></m:GetItem>",
+        "<m:GetItem><m:ItemShape><t:BaseShape>IdOnly</t:BaseShape><t:IncludeMimeContent>true</t:IncludeMimeContent>{hidden}</m:ItemShape><m:ItemIds>{}</m:ItemIds></m:GetItem>",
         item_ids(&[id])
     );
     let text_ = s.call(&body).await?;
@@ -1018,7 +1027,60 @@ pub async fn fetch_raw(s: &mut Session, store: &Store, account_id: &str, folder:
         .and_then(|n| n.text())
         .ok_or(Error::NotFound)?;
     let clean: String = mime.chars().filter(|c| !c.is_whitespace()).collect();
-    BASE64.decode(clean).map_err(|_| Error::Parse)
+    let raw = BASE64.decode(clean).map_err(|_| Error::Parse)?;
+    if !in_drafts || !message::bcc(&raw).is_empty() {
+        return Ok(raw);
+    }
+    let hidden = items(resp).first().map(|it| mailboxes(*it, "BccRecipients"));
+    Ok(with_bcc(raw, &hidden.unwrap_or_default()))
+}
+
+fn with_bcc(mut raw: Vec<u8>, hidden: &[Addr]) -> Vec<u8> {
+    // A name Exchange has not resolved has no address.
+    let list: Vec<String> = hidden
+        .iter()
+        .filter(|a| a.email.contains('@'))
+        .map(addr_header)
+        .collect();
+    if !list.is_empty() {
+        let value = list.join(", ").replace(['\r', '\n'], " ");
+        raw.splice(0..0, format!("Bcc: {value}\r\n").into_bytes());
+    }
+    raw
+}
+
+fn without_bcc(raw: &[u8]) -> Vec<u8> {
+    let (headers, body) = raw.split_at(crate::dkim::header_end(raw));
+    let mut out = Vec::with_capacity(raw.len());
+    let mut hidden = false;
+    for line in headers.split_inclusive(|&b| b == b'\n') {
+        if !line.starts_with(b" ") && !line.starts_with(b"\t") {
+            hidden = line.get(..4).is_some_and(|name| name.eq_ignore_ascii_case(b"bcc:"));
+        }
+        if !hidden {
+            out.extend_from_slice(line);
+        }
+    }
+    out.extend_from_slice(body);
+    out
+}
+
+fn bcc_recipients(hidden: &[Addr]) -> String {
+    if hidden.is_empty() {
+        return String::new();
+    }
+    let list: String = hidden
+        .iter()
+        .map(|a| {
+            let name = a.name.as_deref().map(|n| format!("<t:Name>{}</t:Name>", escape(n)));
+            format!(
+                "<t:Mailbox>{}<t:EmailAddress>{}</t:EmailAddress></t:Mailbox>",
+                name.unwrap_or_default(),
+                escape(&a.email)
+            )
+        })
+        .collect();
+    format!("<t:BccRecipients>{list}</t:BccRecipients>")
 }
 
 pub async fn set_flag(
@@ -1570,7 +1632,8 @@ fn eq_message_id(value: &str) -> String {
     )
 }
 
-/// Puts a message into a folder unless one with the same Message-ID is there.
+/// Puts a message into a folder unless one with the same Message-ID is there. The hidden
+/// recipients of a draft travel outside the MIME, as in `send`.
 pub async fn append_unless_exists(
     s: &mut Session,
     store: &Store,
@@ -1589,12 +1652,20 @@ pub async fn append_unless_exists(
         return Ok(());
     }
     let seen = flags.contains("\\Seen");
-    let msg_flags = if flags.contains("\\Draft") { MSGFLAG_UNSENT } else { 0 } | if seen { MSGFLAG_READ } else { 0 };
+    let is_draft = flags.contains("\\Draft");
+    let msg_flags = if is_draft { MSGFLAG_UNSENT } else { 0 } | if seen { MSGFLAG_READ } else { 0 };
+    let hidden = if is_draft { message::bcc(raw) } else { Vec::new() };
+    let mime = if hidden.is_empty() {
+        raw.into()
+    } else {
+        without_bcc(raw)
+    };
     let body = format!(
-        r#"<m:CreateItem MessageDisposition="SaveOnly"><m:SavedItemFolderId>{}</m:SavedItemFolderId><m:Items><t:Message><t:MimeContent CharacterSet="UTF-8">{}</t:MimeContent><t:ExtendedProperty>{}<t:Value>{msg_flags}</t:Value></t:ExtendedProperty><t:IsRead>{seen}</t:IsRead></t:Message></m:Items></m:CreateItem>"#,
+        r#"<m:CreateItem MessageDisposition="SaveOnly"><m:SavedItemFolderId>{}</m:SavedItemFolderId><m:Items><t:Message><t:MimeContent CharacterSet="UTF-8">{}</t:MimeContent><t:ExtendedProperty>{}<t:Value>{msg_flags}</t:Value></t:ExtendedProperty>{}<t:IsRead>{seen}</t:IsRead></t:Message></m:Items></m:CreateItem>"#,
         folder_ref(&fid),
-        BASE64.encode(raw),
+        BASE64.encode(mime),
         ext(PR_MESSAGE_FLAGS, "Integer"),
+        bcc_recipients(&hidden),
     );
     let text_ = s.call(&body).await?;
     let doc = parse(&text_)?;
@@ -1756,23 +1827,15 @@ pub async fn send(s: &mut Session, message: &lettre::Message) -> Result<Vec<u8>>
         .chain(&summary.cc)
         .map(|a| a.email.to_ascii_lowercase())
         .collect();
-    let bcc: Vec<String> = message
+    let hidden: Vec<Addr> = message
         .envelope()
         .to()
         .iter()
         .map(|a| a.to_string())
         .filter(|a| !visible.contains(&a.to_ascii_lowercase()))
+        .map(|email| Addr { name: None, email })
         .collect();
-    let bcc_xml = if bcc.is_empty() {
-        String::new()
-    } else {
-        format!(
-            "<t:BccRecipients>{}</t:BccRecipients>",
-            bcc.iter()
-                .map(|a| format!("<t:Mailbox><t:EmailAddress>{}</t:EmailAddress></t:Mailbox>", escape(a)))
-                .collect::<String>()
-        )
-    };
+    let bcc_xml = bcc_recipients(&hidden);
     let body = format!(
         r#"<m:CreateItem MessageDisposition="SendAndSaveCopy"><m:SavedItemFolderId><t:DistinguishedFolderId Id="sentitems"/></m:SavedItemFolderId><m:Items><t:Message><t:MimeContent CharacterSet="UTF-8">{}</t:MimeContent>{bcc_xml}</t:Message></m:Items></m:CreateItem>"#,
         BASE64.encode(&raw)

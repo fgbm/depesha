@@ -10,11 +10,11 @@
 
 use depesha_core::account::{Account, Credentials, Security, ServerConfig};
 use depesha_core::domain::Addr;
-use depesha_core::domain::Draft;
+use depesha_core::domain::{Draft, Folder, FolderRole};
 use depesha_core::outbox::{self, Attempt, English, Hold, Progress, Words};
 use depesha_core::port::Sender;
 use depesha_core::store::{LetterToSend, Store};
-use depesha_core::{Error, smtp};
+use depesha_core::{Error, message, smtp};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::TcpListener;
 
@@ -292,6 +292,70 @@ async fn outbox_holds_a_letter_whose_server_closed_before_confirming_delivery() 
         .unwrap();
     assert!(matches!(stale, Attempt::Skipped), "{stale:?}");
     assert_eq!(sender.attempts, 1);
+}
+
+#[tokio::test]
+async fn hidden_recipients_are_in_neither_the_letter_sent_nor_its_copy() {
+    let (port, seen) = fake_exchange(Script::Accept).await;
+    let store = Store::open_in_memory().unwrap();
+    let sent = Folder {
+        name: "Sent".into(),
+        display_name: "Sent".into(),
+        delimiter: Some("/".into()),
+        role: Some(FolderRole::Sent),
+        selectable: true,
+        hidden: false,
+    };
+    store.replace_folders("a", &[sent]).unwrap();
+    let account: Account = serde_json::from_value(serde_json::json!({
+        "id": "a", "display_name": "", "email": "j.doe@example.com", "username": "j.doe",
+        "imap": plain(port), "smtp": plain(port), "save_sent_copy": true,
+    }))
+    .unwrap();
+    let hidden = Addr {
+        name: Some("Anna Secret".into()),
+        email: "hidden@example.com".into(),
+    };
+    // As a draft opened again hands them over.
+    let saved = smtp::build_draft(&Draft {
+        bcc: vec![hidden.clone()],
+        ..draft()
+    })
+    .unwrap();
+    let bcc = message::bcc(&saved);
+    assert_eq!(bcc, [hidden]);
+    store
+        .outbox_add("a", &Draft { bcc, ..draft() }, 1, 1, 0, &Default::default())
+        .unwrap();
+    let item = store.outbox().unwrap().remove(0);
+    let mut sender = OutboxSender {
+        server: plain(port),
+        attempts: 0,
+    };
+    let progress = Progress {
+        starting: &mut || {},
+        aborted: &mut || {},
+        words: &English,
+    };
+    let got = outbox::attempt(&store, &item, Some(&account), false, 10, progress, |_| &mut sender)
+        .await
+        .unwrap();
+    assert!(matches!(got, Attempt::Delivered(_)), "{got:?}");
+    let seen = seen.await.unwrap();
+    assert!(seen.iter().any(|l| l == "RCPT TO:<hidden@example.com>"), "{seen:?}");
+    let on_the_wire = seen
+        .iter()
+        .skip_while(|l| *l != "DATA")
+        .cloned()
+        .collect::<Vec<_>>()
+        .join("\n");
+    let copy = String::from_utf8(store.sent_copies().unwrap().remove(0).raw).unwrap();
+    for letter in [on_the_wire, copy] {
+        assert!(letter.contains("it@example.com"), "{letter}");
+        for leak in ["bcc", "hidden@", "secret"] {
+            assert!(!letter.to_lowercase().contains(leak), "{leak} in {letter}");
+        }
+    }
 }
 
 #[tokio::test]

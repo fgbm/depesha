@@ -86,17 +86,30 @@ fn html_part(html: String) -> SinglePart {
         .body(html)
 }
 
-/// The letter as it is kept: the copy in the Drafts folder, the one that comes back into
-/// the window. Its plain part carries the pictures as they are, so the draft opens with
-/// them.
+/// The letter as it is kept, but for its hidden recipients (`build_draft` has them). Its plain
+/// part carries the pictures as they are, so the draft opens with them.
 pub fn build(draft: &Draft) -> Result<Message> {
-    build_with(draft, &new_message_id(draft), false)
+    build_with(draft, &new_message_id(draft), Form::Kept)
+}
+
+/// The bytes of the copy in the Drafts folder, hidden recipients included. Not a `Message`: what
+/// `send` takes is never built with them.
+pub fn build_draft(draft: &Draft) -> Result<Vec<u8>> {
+    Ok(build_with(draft, &new_message_id(draft), Form::Draft)?.formatted())
 }
 
 /// The letter as it goes out: the plain part stands for the pictures of the text, so a
 /// reader without HTML sees a picture as a picture and not as a service address.
 pub fn build_sent(draft: &Draft, message_id: &str) -> Result<Message> {
-    build_with(draft, message_id, true)
+    build_with(draft, message_id, Form::Sent)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Form {
+    Sent,
+    Kept,
+    /// Kept, with the `Bcc` header.
+    Draft,
 }
 
 /// Without the angle brackets.
@@ -111,7 +124,7 @@ pub fn new_message_id(draft: &Draft) -> String {
     format!("{}.{}@{domain}", chrono::Utc::now().timestamp_millis(), random_token())
 }
 
-fn build_with(draft: &Draft, message_id: &str, sent: bool) -> Result<Message> {
+fn build_with(draft: &Draft, message_id: &str, form: Form) -> Result<Message> {
     let from = draft.from.as_ref().ok_or(Error::Said(Say::NoSender))?;
     if draft.to.is_empty() && draft.cc.is_empty() && draft.bcc.is_empty() {
         return Err(Error::Said(Say::NoRecipients));
@@ -131,6 +144,10 @@ fn build_with(draft: &Draft, message_id: &str, sent: bool) -> Result<Message> {
     for a in &draft.bcc {
         builder = builder.bcc(mailbox(a)?);
     }
+    // Without this lettre takes the recipients into the envelope and drops the header.
+    if form == Form::Draft {
+        builder = builder.keep_bcc();
+    }
     if let Some(id) = &draft.in_reply_to {
         builder = builder.in_reply_to(angle(id));
     }
@@ -138,7 +155,7 @@ fn build_with(draft: &Draft, message_id: &str, sent: bool) -> Result<Message> {
         builder = builder.references(draft.references.iter().map(|r| angle(r)).collect::<Vec<_>>().join(" "));
     }
 
-    let (plain, rest) = alternatives(draft, sent);
+    let (plain, rest) = alternatives(draft, form == Form::Sent);
     let body = if rest.is_empty() {
         Part::One(plain)
     } else {
@@ -1209,6 +1226,50 @@ mod tests {
         let parsed = crate::message::parse_view(raw.as_bytes(), false).unwrap();
         assert_eq!(parsed.summary.subject, "Re: Привет");
         assert_eq!(parsed.text.as_deref().map(str::trim), Some("Текст"));
+    }
+
+    fn with_hidden_recipients() -> Draft {
+        Draft {
+            from: Some(addr("me@example.org")),
+            to: vec![addr("you@example.org")],
+            bcc: vec![
+                Addr {
+                    name: Some("Анна".into()),
+                    email: "hidden@example.org".into(),
+                },
+                addr("second@example.org"),
+            ],
+            subject: "Тема".into(),
+            text: "Текст".into(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_draft_keeps_its_hidden_recipients() {
+        let draft = with_hidden_recipients();
+        let raw = build_draft(&draft).unwrap();
+        assert_eq!(crate::message::bcc(&raw), draft.bcc);
+        let only_hidden = Draft { to: vec![], ..draft };
+        let raw = build_draft(&only_hidden).unwrap();
+        assert_eq!(crate::message::bcc(&raw), only_hidden.bcc);
+    }
+
+    #[test]
+    fn a_letter_written_on_from_its_draft_is_sent_without_its_hidden_recipients() {
+        let draft = with_hidden_recipients();
+        let reopened = Draft {
+            bcc: crate::message::bcc(&build_draft(&draft).unwrap()),
+            ..draft
+        };
+        for message in [build_sent(&reopened, "sent@x").unwrap(), build(&reopened).unwrap()] {
+            let rcpts: Vec<String> = message.envelope().to().iter().map(|a| a.to_string()).collect();
+            assert_eq!(rcpts, ["you@example.org", "hidden@example.org", "second@example.org"]);
+            let raw = String::from_utf8(message.formatted()).unwrap();
+            for leak in ["bcc", "hidden", "second"] {
+                assert!(!raw.to_lowercase().contains(leak), "{leak} in {raw}");
+            }
+        }
     }
 
     fn letter(format: BodyFormat, text: &str, html: Option<&str>) -> Draft {

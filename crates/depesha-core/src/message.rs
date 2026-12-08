@@ -196,6 +196,10 @@ pub struct MessageView {
     /// The letter a saved draft answers or forwards (`ACTS_ON_HEADER`); absent otherwise.
     #[serde(default)]
     pub acts_on: Option<ActsOn>,
+    /// The hidden recipients of a letter in Drafts; `parse_view` leaves them out.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(feature = "ts", ts(as = "Option<Vec<Addr>>", optional))]
+    pub bcc: Vec<Addr>,
     /// The letter's Markdown (`text/markdown`, RFC 7763) drawn as HTML and cleaned like `html`.
     #[serde(default)]
     pub markdown: Option<String>,
@@ -383,6 +387,11 @@ pub fn parse_summary(raw: &[u8]) -> Summary {
     }
 }
 
+pub fn bcc(raw: &[u8]) -> Vec<Addr> {
+    let msg = MessageParser::default().parse_headers(raw);
+    msg.as_ref().and_then(Message::bcc).map(addrs).unwrap_or_default()
+}
+
 /// The summary of the headers received by `receiver`, with its verdict about the sender (#108).
 ///
 /// The flag says the letter may carry a brand logo, and it is the ladder's own answer for the
@@ -463,6 +472,7 @@ pub fn parse_view(raw: &[u8], allow_remote: bool) -> Result<MessageView> {
         send_at,
         format,
         acts_on,
+        bcc: Vec::new(),
         markdown,
         views,
         calendar,
