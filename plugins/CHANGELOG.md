@@ -5,6 +5,7 @@ Changes of `@depesha/plugin-api`, the contract plugins live by. The exact surfac
 ## 0.8.24
 
 - `Notice` has `answer` (what the reader answered to the invitation: `accepted`, `tentative` or `declined`, or none, sent or about to be), `previous_answer` (the same for the version in `previous`) and `answerable` (the mailbox can send that answer: an Exchange one, a letter that is a live invitation from someone else). `MessageRow` has `meeting_answer`, the same answer, for the list. A plugin that only reads a letter is unaffected; one that builds a `Notice` or a `MessageRow` in a test must give the new fields.
+- The host contains a throw in the functions of a command, a key, a view (except `query`) and a list filter: it costs only that plugin's answer. `ctx.ui.*` and `ctx.onBackend` do nothing after the plugin is switched off. No signature changes.
 
 ## 0.8.23
 

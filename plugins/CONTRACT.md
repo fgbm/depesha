@@ -98,11 +98,12 @@ The app counts calls, errors, timeouts, the last error and the start time per wi
 ### Built-in plugins
 
 - **`activate` throws**: the error goes to the console. The disposers registered so far run, and the app removes all items that the plugin registered with `ctx.ui.*`.
-- **After a failed `activate`**, the app shows no toast, and the plugin stays on in the settings. The host starts it again when the user next switches a plugin on or off.
+- **After a failed `activate`**, the app shows no toast, and the plugin stays on in the settings. The host starts it again when the user switches that plugin off and on, or at the next launch.
 - **A disposer throws**: the error goes to the console, and the other disposers still run.
 - **Contained errors** lose only the item of that plugin. This applies to banners, row labels and send checks, where the other checks run. It also applies to `when` of a row action or a message action: the app hides the item.
-- **Errors that are not contained** reach the code that called the plugin. This applies to `when` of a command or a key, and to `run` of a command from the palette.
-- **Also not contained**: `count`, `shown`, `title` and `query` of a view, and `query` and `options` of a list filter. The components that a plugin adds have no error boundary.
+- **The host guards the functions of commands, keys, views and list filters** (`src/plugin-host/guard.ts`). A throw goes to the console with the name of the plugin, and the app uses a safe answer. `when` is false, `count` is 0, and a title is the `id` of the item. A list filter that throws narrows nothing.
+- **A failed `run` or `select`**, thrown or rejected, also shows an error toast.
+- **Errors that are not contained** reach the code that called the plugin. This applies to `query` of a view. The components that a plugin adds have no error boundary.
 - **What stays after the user switches a plugin off**: its settings (`ctx.settings`) and its data in `localStorage`. The interface goes, but backend services continue (see [`README.md`](README.md)).
 
 ### Community plugins
@@ -117,9 +118,9 @@ The app counts calls, errors, timeouts, the last error and the start time per wi
 
 These are places where the code does not hold a rule of the contract. Each is a candidate for an issue. Until a fix comes, a plugin must not rely on the rule.
 
-1. **"Nothing has to be cleaned up by hand" is true only while the plugin is on.** `ctx.ui.*` and `ctx.onBackend` do not check that the plugin is still active (`context` in `src/plugin-host/host.svelte.ts`). If an async callback registers an item after the switch-off, the item stays. Such a backend subscription stays too. The host does not track the timers and promises of a plugin.
-2. **The app does not contain an error in `when`, `run`, a view or a list filter** (see [Errors of a plugin](#built-in-plugins-2)). One plugin can break the palette, the keys or the message list.
-3. **A plugin that fails in `activate` stays on.** It starts again when the user next switches a plugin on or off, and the user sees nothing.
+1. **The host does not stop the timers and promises of a plugin.** They continue after the switch-off. `ctx.ui.*` and `ctx.onBackend` then do nothing, but the rest of `ctx` still works.
+2. **The app does not contain an error in `query` of a view or in a component of a plugin** (see [Errors of a plugin](#built-in-plugins-2)).
+3. **The user does not see that a plugin failed to start.** The plugin stays on in the settings, and the error is only in the console.
 4. **A community banner stays after its plugin goes off.** It stays on the open message until the reader shows another message. Its actions then do nothing.
 5. **`newMail` without `messages.modify` passes the manifest check**, but the app never calls it.
 6. **There is no API version.** A plugin for an old contract fails at run time, and the app does not refuse it at install.
