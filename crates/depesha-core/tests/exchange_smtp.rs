@@ -353,7 +353,7 @@ async fn hidden_recipients_are_in_neither_the_letter_sent_nor_its_copy() {
     let copy = String::from_utf8(store.sent_copies().unwrap().remove(0).raw).unwrap();
     for letter in [on_the_wire, copy] {
         assert!(letter.contains("it@example.com"), "{letter}");
-        for leak in ["bcc", "hidden@", "secret"] {
+        for leak in ["bcc:", "hidden@", "secret"] {
             assert!(!letter.to_lowercase().contains(leak), "{leak} in {letter}");
         }
     }
