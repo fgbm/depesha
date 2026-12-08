@@ -1040,7 +1040,7 @@ dependencies = [
 
 [[package]]
 name = "depesha"
-version = "0.8.22"
+version = "0.8.23"
 dependencies = [
  "async-imap",
  "base64 0.23.1",
@@ -1082,7 +1082,7 @@ dependencies = [
 
 [[package]]
 name = "depesha-core"
-version = "0.8.22"
+version = "0.8.23"
 dependencies = [
  "ammonia",
  "async-imap",
