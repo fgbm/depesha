@@ -127,6 +127,20 @@ describe("what the relay of a frame tells the app", () => {
     expect(field.preventDefault).not.toHaveBeenCalled();
   });
 
+  it("keeps the engine's menu on a picture of the letter, to copy it, but not on one that is not shown (#206)", () => {
+    const env = frameEnv();
+    const menuOn = (tagName: string, naturalWidth?: number) => {
+      const e = { target: { closest: () => null, tagName, naturalWidth }, preventDefault: vi.fn() };
+      env.fire("contextmenu", e);
+      return e.preventDefault.mock.calls.length === 0;
+    };
+    expect(menuOn("IMG", 40)).toBe(true);
+    // Blocked or broken: nothing to copy.
+    expect(menuOn("IMG", 0)).toBe(false);
+    expect(menuOn("TD")).toBe(false);
+    expect(menuOn("BODY")).toBe(false);
+  });
+
   it("does nothing at all when it is not in a frame", () => {
     const env = frameEnv({ inFrame: false });
     env.fire("keydown", press({ key: "k", code: "KeyK", ctrlKey: true }));

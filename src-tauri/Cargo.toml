@@ -46,6 +46,9 @@ url = "2.5"
 [target.'cfg(target_os = "linux")'.dependencies]
 # Clicks on a notification come back over D-Bus (`ActionInvoked`).
 notify-rust = "4.18.1"
+# The engine's menu of a picture (src/engine.rs). The version Tauri and wry bring in, so no second
+# copy of the bindings.
+webkit2gtk = "2"
 # The tray through StatusNotifierItem (KDE, GNOME with AppIndicator, XFCE…) without
 # libayatana-appindicator: tauri asks for that backend, ksni wins when both are on.
 tray-icon = { version = "0.25", default-features = false, features = ["ksni"] }

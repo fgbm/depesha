@@ -39,6 +39,7 @@
 <div class="image" class:zoomed={zoom !== null} onwheel={onWheel} ondblclick={() => (zoom = zoom === null ? 1 : null)}>
   {#if url}
     <img
+      class="copyable"
       src={url}
       alt={file.name}
       onload={(e) => {

@@ -3,8 +3,11 @@
 // the page — stays out of the windows of the app. Fields, editors and text selected to copy keep
 // it: that is where cut, copy, paste and the spelling corrections live.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { mount, unmount } from "svelte";
+import ImageView from "../components/viewer/ImageView.svelte";
 import { rulesFor, useStyles } from "./cssTesting";
 import { EDITORS, engineKey, engineMenuWanted, keepEngineHandsOff, keepEngineMenuOut, SELECTABLE, selectAllWanted, selectZone, textZone, undoByKeys } from "./engine";
+import type { ViewedFile } from "./viewer";
 
 /** The elements of the window the engine's own things are asked about. */
 function element(html: string): HTMLElement {
@@ -57,6 +60,21 @@ describe("the menu of the right button", () => {
     chosen(false);
     for (const html of ["<div class='row'>Письмо</div>", "<button class='btn'>Ответить</button>", "<div class='side'>Папки</div>", "<h1>Тема</h1>", "<div class='pop'><button class='mi'>Удалить</button></div>"]) {
       expect(menuOn(element(html)).defaultPrevented, html).toBe(true);
+    }
+  });
+
+  it("belongs on the picture of the viewer, to copy it, and on no other picture of the interface (#206)", async () => {
+    chosen(false);
+    // jsdom makes no blob addresses.
+    Object.assign(URL, { createObjectURL: () => "blob:x", revokeObjectURL: () => {} });
+    const file = { name: "a.png", mime: "image/png", bytes: async () => new ArrayBuffer(1) } as ViewedFile;
+    const view = mount(ImageView, { target: document.body, props: { file } });
+    await vi.waitFor(() => expect(document.querySelector("img")).not.toBeNull());
+    expect(menuOn(document.querySelector("img")!).defaultPrevented).toBe(false);
+    expect(menuOn(document.querySelector(".image")!).defaultPrevented).toBe(true);
+    void unmount(view);
+    for (const html of ["<span class='avatar'><img></span>", "<button><img></button>"]) {
+      expect(menuOn(element(html).querySelector("img")!).defaultPrevented, html).toBe(true);
     }
   });
 
