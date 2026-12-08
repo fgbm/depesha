@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { ago, mailboxName, result, what, type Entry } from "./journal";
-import { say } from "./fixtures";
+import { say, sayIn } from "./fixtures";
 
-const entry = (tool: string, letters = 0): Entry => ({ at: 0, client: "Codex", tool, mailbox: "a", letters, outcome: "done" });
+const entry = (tool: string, letters = 0): Entry => ({ at: 0, client: "Codex", tool, mailbox: "a", letters, outcome: "done", undo: null });
 
 describe("what an agent did", () => {
   it("names each tool in words", () => {
@@ -24,14 +24,34 @@ describe("what an agent did", () => {
     expect(what(entry("read_thread", 2), say)).toBe("прочёл цепочку (2 письма)");
   });
 
+  it("words what a writing agent did, with the count", () => {
+    expect(what(entry("mark_letters", 1), say)).toBe("пометил 1 письмо");
+    expect(what(entry("move_letters", 12), say)).toBe("перенёс 12 писем");
+    expect(what(entry("snooze_letters", 3), say)).toBe("отложил 3 письма");
+    expect(what(entry("undo", 1), say)).toBe("отменял своё действие");
+  });
+
+  it("words a call that touched no letter", () => {
+    expect(what(entry("mark_letters"), say)).toBe("помечал письма");
+    expect(what(entry("move_letters"), say)).toBe("переносил письма");
+    expect(what(entry("snooze_letters"), say)).toBe("откладывал письма");
+  });
+
+  it("speaks English", () => {
+    const en = sayIn("en") as unknown as typeof say;
+    expect(what(entry("move_letters", 1), en)).toBe("moved 1 letter");
+    expect(what(entry("mark_letters", 4), en)).toBe("changed 4 letters");
+    expect(what(entry("snooze_letters"), en)).toBe("tried to snooze letters");
+  });
+
   it("keeps the name of a tool it does not know", () => {
-    expect(what(entry("move_letters", 4), say)).toBe("move_letters");
+    expect(what(entry("draft_letter", 4), say)).toBe("draft_letter");
   });
 });
 
 describe("the rest of a row", () => {
   it("words the result", () => {
-    expect(["done", "refused", "failed"].map((o) => result(o as Entry["outcome"], say))).toEqual(["готово", "отказано", "не вышло"]);
+    expect(["done", "refused", "failed", "undone"].map((o) => result(o as Entry["outcome"], say))).toEqual(["готово", "отказано", "не вышло", "отменено"]);
   });
 
   it("says how long ago", () => {

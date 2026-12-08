@@ -6,6 +6,7 @@
   import { ago, mailboxName, result, what } from "./journal";
   import { mcp, refresh, type Client } from "./state.svelte";
   import { S } from "./strings";
+  import { undo } from "./toasts";
 
   let { ctx }: { ctx: PluginContext } = $props();
 
@@ -13,6 +14,7 @@
   let typed = $state<string | null>(null);
   let list: HTMLElement | undefined = $state();
   let connect: HTMLButtonElement | undefined = $state();
+  let journal: HTMLElement | undefined = $state();
 
   const view = $derived(mcp.view);
   const port = $derived(typed ?? String((view?.port ?? 25142) + 1));
@@ -59,6 +61,16 @@
     await tick();
     const left = list?.querySelectorAll<HTMLButtonElement>("[data-revoke]") ?? [];
     (left.length ? left[Math.min(at, left.length - 1)] : connect)?.focus();
+  }
+
+  async function takeBack(button: HTMLButtonElement, id: number) {
+    const all = () => [...(journal?.querySelectorAll<HTMLButtonElement>("[data-undo]") ?? [])];
+    const at = all().indexOf(button);
+    await undo(ctx, id);
+    await tick();
+    if (button.isConnected) return;
+    const left = all();
+    (left[at] ?? left[at - 1] ?? journal?.querySelector("summary"))?.focus();
   }
 
   async function closeForm() {
@@ -130,7 +142,7 @@
   {#if view.journal.length === 0}
     <div class="jr empty-journal">{ctx.t(S.journal)} <span class="muted">· {ctx.t(S.journalEmpty)}</span></div>
   {:else}
-    <details class="jr">
+    <details class="jr" bind:this={journal}>
       <summary>{ctx.t(S.journal)} <small class="muted">· {ctx.t(S.journalNote, { count: ctx.plural(view.journal.length, S.entries) })}</small></summary>
       <table>
         <thead>
@@ -142,7 +154,19 @@
         <tbody>
           {#each view.journal as e, i (i)}
             <tr>
-              <td>{time.format(new Date(e.at * 1000))}</td><td>{e.client}</td><td>{what(e, ctx)}</td><td>{boxOf(e.mailbox)}</td><td>{result(e.outcome, ctx)}</td>
+              <td>{time.format(new Date(e.at * 1000))}</td><td>{e.client}</td><td>{what(e, ctx)}</td><td>{boxOf(e.mailbox)}</td><td>
+                {result(e.outcome, ctx)}
+                {#if e.undo !== null}
+                  {@const id = e.undo}
+                  <button
+                    class="undo"
+                    type="button"
+                    data-undo
+                    aria-label={ctx.t(S.undoLabel, { what: what(e, ctx) })}
+                    onclick={(ev) => takeBack(ev.currentTarget, id)}>{ctx.t(S.undo)}</button
+                  >
+                {/if}
+              </td>
             </tr>
           {/each}
         </tbody>
@@ -278,6 +302,25 @@
     padding: 5px 6px;
     border-bottom: 1px solid var(--line);
     vertical-align: top;
+  }
+
+  .undo {
+    margin-left: 6px;
+    padding: 0;
+    border: 0;
+    background: none;
+    font: inherit;
+    color: var(--link);
+    cursor: pointer;
+  }
+
+  .undo:hover {
+    text-decoration: underline;
+  }
+
+  .undo:focus-visible {
+    outline: 2px solid var(--accent-text);
+    outline-offset: 2px;
   }
 
   th {

@@ -88,6 +88,36 @@ describe("the page of the agents", () => {
   });
 });
 
+describe("the journal", () => {
+  const row = (undo: number | null, at = 1) => ({ at, client: "Claude Code", tool: "move_letters", mailbox: "a", letters: 12, outcome: "done" as const, undo });
+  const undoButtons = () => [...document.querySelectorAll<HTMLButtonElement>("[data-undo]")];
+
+  it("has the button only for a call that can be taken back", () => {
+    open({ ...base, journal: [row(4), row(null, 2)] });
+    expect(undoButtons()).toHaveLength(1);
+    expect(undoButtons()[0]!.getAttribute("aria-label")).toBe("Отменить: перенёс 12 писем");
+  });
+
+  it("takes the call back and moves the focus to the next button, then to the summary", async () => {
+    open({ ...base, journal: [row(4), row(5, 2)] });
+    document.querySelector("details")!.open = true;
+    current = { ...base, journal: [row(5, 2)] };
+    undoButtons()[0]!.focus();
+    undoButtons()[0]!.click();
+    await settle();
+    expect(backend).toHaveBeenCalledWith("mcp_undo", { id: 4 });
+    expect(undoButtons()).toHaveLength(1);
+    expect(document.activeElement).toBe(undoButtons()[0]);
+    current = { ...base, journal: [{ ...row(null, 2), outcome: "undone" as const }] };
+    // jsdom does not make a summary focusable.
+    const focus = vi.spyOn(document.querySelector("summary")!, "focus");
+    undoButtons()[0]!.click();
+    await settle();
+    expect(document.body.textContent).toContain("отменено");
+    await vi.waitFor(() => expect(focus).toHaveBeenCalled());
+  });
+});
+
 describe("connecting an agent", () => {
   it("is not possible without a mailbox, and then shows the token once", async () => {
     open({ ...base, clients: [] });

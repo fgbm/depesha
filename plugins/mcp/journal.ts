@@ -7,7 +7,8 @@ export interface Entry {
   tool: string;
   mailbox: string | null;
   letters: number;
-  outcome: "done" | "refused" | "failed";
+  outcome: "done" | "refused" | "failed" | "undone";
+  undo: number | null;
 }
 
 type Say = Pick<PluginContext, "t" | "plural">;
@@ -25,13 +26,22 @@ export function what(entry: Entry, ctx: Say): string {
       return ctx.plural(entry.letters, S.didThread);
     case "read_attachment":
       return ctx.t(S.didAttachment);
+    case "mark_letters":
+      return entry.letters === 0 ? ctx.t(S.didMarkNone) : ctx.plural(entry.letters, S.didMark);
+    case "move_letters":
+      return entry.letters === 0 ? ctx.t(S.didMoveNone) : ctx.plural(entry.letters, S.didMove);
+    case "snooze_letters":
+      return entry.letters === 0 ? ctx.t(S.didSnoozeNone) : ctx.plural(entry.letters, S.didSnooze);
+    case "undo":
+      return ctx.t(S.didUndo);
     default:
       return entry.tool;
   }
 }
 
 export function result(outcome: Entry["outcome"], ctx: Say): string {
-  return ctx.t(outcome === "done" ? S.done : outcome === "refused" ? S.refused : S.failedResult);
+  const text = { done: S.done, refused: S.refused, failed: S.failedResult, undone: S.undoneResult };
+  return ctx.t(text[outcome]);
 }
 
 /** «5 мин назад» for the list of agents; `at` and `now` are unix seconds. */

@@ -29,7 +29,8 @@ export async function refresh(ctx: PluginContext) {
 /** Follows `mcp-changed`; a burst of events costs one read. Returns what stops it. */
 export function watch(ctx: PluginContext): () => void {
   let timer: ReturnType<typeof setTimeout> | null = null;
-  ctx.onBackend("mcp-changed", () => {
+  // `listen` hears the events sent to other windows too.
+  if (ctx.mail.main()) ctx.onBackend("mcp-changed", () => {
     if (timer) return;
     timer = setTimeout(() => {
       timer = null;

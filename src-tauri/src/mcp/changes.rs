@@ -15,6 +15,7 @@ use super::{McpEntry, McpOutcome, PAUSED};
 use crate::commands::{self, Moved};
 use crate::error::CmdError;
 use crate::state::{AppState, lock};
+use crate::tr;
 
 const UNDOS_MAX: usize = 50;
 const CHANGED_MEANWHILE: &str = "The mailbox changed meanwhile. Search again.";
@@ -79,6 +80,13 @@ impl Undos {
 fn mark_undone(journal: &mut VecDeque<McpEntry>, id: u64) {
     for entry in journal.iter_mut().filter(|e| e.undo == Some(id)) {
         entry.outcome = McpOutcome::Undone;
+        entry.undo = None;
+    }
+}
+
+/// The journal entry of a call whose action is gone keeps its result but loses the number.
+fn mark_gone(journal: &mut VecDeque<McpEntry>, id: u64) {
+    for entry in journal.iter_mut().filter(|e| e.undo == Some(id)) {
         entry.undo = None;
     }
 }
@@ -328,22 +336,64 @@ fn role_folder(state: &AppState, account: &str, role: FolderRole, name: &str) ->
     }
 }
 
-/// Takes an action back: `client` is the agent that asks, or none for the user.
-pub(super) async fn take_back(app: &AppHandle, id: u64, client: Option<&str>) -> Result<(), String> {
+/// Why an action was not taken back.
+pub(super) enum NotUndone {
+    Nothing,
+    Paused,
+    Interrupted,
+    Failed(CmdError),
+}
+
+impl NotUndone {
+    /// Worded for an agent; it never sees the text of an error.
+    fn for_agent(&self) -> String {
+        match self {
+            Self::Nothing => NOTHING_TO_TAKE_BACK.to_owned(),
+            Self::Paused => PAUSED.to_owned(),
+            Self::Interrupted => INTERRUPTED.to_owned(),
+            Self::Failed(e) if e.kind == ErrorKind::NotFound => MOVED_AGAIN.to_owned(),
+            Self::Failed(e) => reason(e),
+        }
+    }
+
+    /// The error for the user, in the user's language.
+    fn for_user(self) -> CmdError {
+        match self {
+            Self::Nothing => CmdError::new(
+                ErrorKind::NotFound,
+                tr!("this can no longer be undone", "отменить уже нельзя"),
+            ),
+            Self::Paused => CmdError::new(ErrorKind::Paused, tr!("the mailbox is paused", "ящик на паузе")),
+            Self::Interrupted => CmdError::new(ErrorKind::Other, tr!("the undo was interrupted", "отмена оборвалась")),
+            Self::Failed(e) => e,
+        }
+    }
+}
+
+/// Takes an action back for an agent: `client` is the agent that asks.
+pub(super) async fn take_back(app: &AppHandle, id: u64, client: &str) -> Result<(), String> {
+    undo_in_task(app, id, Some(client)).await.map_err(|e| e.for_agent())
+}
+
+/// Takes an action back for the user.
+pub(crate) async fn take_back_by_user(app: &AppHandle, id: u64) -> Result<(), CmdError> {
+    undo_in_task(app, id, None).await.map_err(NotUndone::for_user)
+}
+
+async fn undo_in_task(app: &AppHandle, id: u64, client: Option<&str>) -> Result<(), NotUndone> {
     let (app, client) = (app.clone(), client.map(str::to_owned));
     tauri::async_runtime::spawn(async move { undo_now(&app, id, client.as_deref()).await })
         .await
-        .map_err(|_| INTERRUPTED.to_owned())?
+        .map_err(|_| NotUndone::Interrupted)?
 }
 
-async fn undo_now(app: &AppHandle, id: u64, client: Option<&str>) -> Result<(), String> {
-    let state = app_state(app)?;
-    let undo = lock(&state.mcp.undos)
-        .take(id, client)
-        .ok_or_else(|| NOTHING_TO_TAKE_BACK.to_owned())?;
+async fn undo_now(app: &AppHandle, id: u64, client: Option<&str>) -> Result<(), NotUndone> {
+    let state = app.try_state::<Arc<AppState>>().ok_or(NotUndone::Interrupted)?;
+    let state = state.inner().clone();
+    let undo = lock(&state.mcp.undos).take(id, client).ok_or(NotUndone::Nothing)?;
     if client.is_some() && !undo.moved.iter().all(|m| running(&state, &m.account_id)) {
         lock(&state.mcp.undos).put_back(undo);
-        return Err(PAUSED.to_owned());
+        return Err(NotUndone::Paused);
     }
     match commands::undo(app.state::<Arc<AppState>>(), undo.moved.clone()).await {
         Ok(()) => {
@@ -352,11 +402,14 @@ async fn undo_now(app: &AppHandle, id: u64, client: Option<&str>) -> Result<(), 
             Ok(())
         }
         // Nothing is left where the action put it: the action is not kept.
-        Err(e) if e.kind == ErrorKind::NotFound => Err(MOVED_AGAIN.to_owned()),
+        Err(e) if e.kind == ErrorKind::NotFound => {
+            mark_gone(&mut lock(&state.mcp.journal), id);
+            state.emit_main("mcp-changed", json!({}));
+            Err(NotUndone::Failed(e))
+        }
         Err(e) => {
-            let why = reason(&e);
             lock(&state.mcp.undos).put_back(undo);
-            Err(why)
+            Err(NotUndone::Failed(e))
         }
     }
 }
@@ -477,5 +530,38 @@ mod tests {
         assert_eq!(phrase(ErrorKind::Paused), PAUSED);
         assert_eq!(phrase(ErrorKind::Auth), PAUSED);
         assert_eq!(phrase(ErrorKind::Other), "The mail server refused.");
+    }
+
+    #[test]
+    fn a_refusal_is_told_to_the_agent_in_a_phrase_and_to_the_user_by_kind() {
+        let failed = |kind| NotUndone::Failed(CmdError::new(kind, "text"));
+        assert_eq!(NotUndone::Nothing.for_agent(), NOTHING_TO_TAKE_BACK);
+        assert_eq!(NotUndone::Paused.for_agent(), PAUSED);
+        assert_eq!(NotUndone::Interrupted.for_agent(), INTERRUPTED);
+        assert_eq!(failed(ErrorKind::NotFound).for_agent(), MOVED_AGAIN);
+        assert_eq!(
+            failed(ErrorKind::NoRights).for_agent(),
+            "The server does not allow this in that folder."
+        );
+        assert_eq!(NotUndone::Nothing.for_user().kind, ErrorKind::NotFound);
+        assert_eq!(NotUndone::Paused.for_user().kind, ErrorKind::Paused);
+        assert_eq!(NotUndone::Interrupted.for_user().kind, ErrorKind::Other);
+        let own = failed(ErrorKind::NoRights).for_user();
+        assert_eq!((own.kind, own.message.as_str()), (ErrorKind::NoRights, "text"));
+    }
+
+    #[test]
+    fn a_gone_action_loses_its_number_and_keeps_its_result() {
+        let mut journal = VecDeque::from([McpEntry {
+            at: 0,
+            client: "c".into(),
+            tool: "move_letters".into(),
+            mailbox: None,
+            letters: 1,
+            outcome: McpOutcome::Done,
+            undo: Some(3),
+        }]);
+        mark_gone(&mut journal, 3);
+        assert_eq!((journal[0].outcome, journal[0].undo), (McpOutcome::Done, None));
     }
 }

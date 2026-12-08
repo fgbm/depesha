@@ -1,0 +1,90 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { PluginContext } from "@depesha/plugin-api";
+import { sayIn } from "./fixtures";
+import { follow, undo, type Moved } from "./toasts";
+
+const FOLDERS = [{ account_id: "a", name: "Work/2024", display_name: "Проекты" }];
+let handlers: Record<string, (p: unknown) => void> = {};
+const backend = vi.fn(async (command: string, _args?: unknown): Promise<unknown> => (command === "mcp_state" ? { journal: [] } : undefined));
+const toast = vi.fn();
+const fail = vi.fn();
+let main = true;
+
+const ctxOf = (lang: "ru" | "en" = "ru") =>
+  ({
+    ...sayIn(lang),
+    backend,
+    toast,
+    fail,
+    onBackend: (e: string, run: (p: unknown) => void) => (handlers[e] = run),
+    mail: { main: () => main, folders: () => FOLDERS },
+  }) as unknown as PluginContext;
+
+const moved = (patch: Partial<Moved> = {}): Moved => ({ action: 5, client: "Claude Code", letters: 12, to: "archive", folder: null, until: null, ...patch });
+const tell = (m: Moved, lang: "ru" | "en" = "ru") => {
+  follow(ctxOf(lang));
+  handlers["mcp-moved"]!(m);
+  return toast.mock.calls.at(-1)!;
+};
+
+beforeEach(() => {
+  handlers = {};
+  main = true;
+  backend.mockClear();
+  toast.mockClear();
+  fail.mockClear();
+});
+
+describe("the toast about a move", () => {
+  it("names each place and counts the letters", () => {
+    expect(tell(moved())[0]).toBe("Claude Code перенёс 12 писем в «Архив»");
+    expect(tell(moved({ to: "inbox", letters: 1 }))[0]).toBe("Claude Code перенёс 1 письмо в «Входящие»");
+    expect(tell(moved({ to: "trash", letters: 2 }))[0]).toBe("Claude Code перенёс 2 письма в «Корзину»");
+    expect(tell(moved({ to: "spam", letters: 5 }))[0]).toBe("Claude Code перенёс 5 писем в «Спам»");
+  });
+
+  it("speaks English", () => {
+    expect(tell(moved({ letters: 1 }), "en")[0]).toBe("Claude Code moved 1 letter to Archive");
+    expect(tell(moved({ to: "trash", letters: 5 }), "en")[0]).toBe("Claude Code moved 5 letters to Trash");
+  });
+
+  it("names a folder as the user sees it, or as the server does", () => {
+    expect(tell(moved({ to: "folder", folder: { account_id: "a", name: "Work/2024" } }))[0]).toContain("в «Проекты»");
+    expect(tell(moved({ to: "folder", folder: { account_id: "b", name: "Other" } }))[0]).toContain("в «Other»");
+  });
+
+  it("says until when a snooze lasts", () => {
+    const until = Date.UTC(2026, 11, 10, 9, 30) / 1000;
+    const text = tell(moved({ to: "snoozed", letters: 3, until }))[0] as string;
+    expect(text).toMatch(/^Claude Code отложил 3 письма до .*дек.*\d{2}:\d{2}$/);
+  });
+
+  it("offers to undo only an action that can be undone", () => {
+    expect(tell(moved())[1].action.label).toBe("Отменить");
+    expect(tell(moved({ action: null }))[1]).toBeUndefined();
+  });
+
+  it("is not made in the window of a letter", () => {
+    main = false;
+    follow(ctxOf());
+    expect(handlers).toEqual({});
+  });
+});
+
+describe("taking back from the toast", () => {
+  it("asks the backend once, says so, and reads the journal again", async () => {
+    tell(moved({ action: 7 }))[1].action.run();
+    tell(moved({ action: 7 }))[1].action.run();
+    await vi.waitFor(() => expect(toast).toHaveBeenCalledWith("Отменено"));
+    expect(backend.mock.calls.filter((c) => c[0] === "mcp_undo")).toEqual([["mcp_undo", { id: 7 }]]);
+    expect(backend).toHaveBeenCalledWith("mcp_state");
+  });
+
+  it("reports a refusal", async () => {
+    const boom = new Error("no");
+    backend.mockRejectedValueOnce(boom);
+    await undo(ctxOf(), 9);
+    expect(fail).toHaveBeenCalledWith(boom);
+    expect(backend).toHaveBeenCalledWith("mcp_state");
+  });
+});

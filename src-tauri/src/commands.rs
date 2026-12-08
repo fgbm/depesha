@@ -2497,6 +2497,11 @@ pub fn mcp_port(state: St<'_>, port: u16) -> CmdResult<()> {
     crate::mcp::set_port(&state, port)
 }
 
+#[tauri::command]
+pub async fn mcp_undo(app: tauri::AppHandle, id: u64) -> CmdResult<()> {
+    crate::mcp::undo_by_user(&app, id).await
+}
+
 /// Does what follows a change of the settings: the language, the autostart, the event and the
 /// offline window. The settings themselves are already saved (under the lock).
 fn apply_side_effects(state: &AppState, before: Settings, settings: Settings) {

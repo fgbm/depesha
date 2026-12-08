@@ -319,7 +319,7 @@ impl Host for AppHost {
 
     fn undo(&self, client: &Grant, action: u64) -> BoxFuture<Result<(), String>> {
         let (app, client) = (self.app.clone(), client.client_id.clone());
-        Box::pin(async move { changes::take_back(&app, action, Some(&client)).await })
+        Box::pin(async move { changes::take_back(&app, action, &client).await })
     }
 
     fn sender(&self, row: &MessageRow, raw: &[u8]) -> Sender {
@@ -451,6 +451,10 @@ pub fn revoke_client(state: &AppState, id: &str) -> CmdResult<()> {
     lock(&state.mcp.seen).remove(id);
     state.emit_main("mcp-changed", serde_json::json!({}));
     Ok(())
+}
+
+pub async fn undo_by_user(app: &AppHandle, id: u64) -> CmdResult<()> {
+    changes::take_back_by_user(app, id).await
 }
 
 pub fn set_port(state: &AppState, port: u16) -> CmdResult<()> {

@@ -475,6 +475,7 @@ pub fn run() {
             commands::mcp_connect,
             commands::mcp_revoke,
             commands::mcp_port,
+            commands::mcp_undo,
         ])
         .build(context())
         .expect("error while running Depesha")
@@ -618,6 +619,7 @@ mod tests {
             "mcp_connect",
             "mcp_revoke",
             "mcp_port",
+            "mcp_undo",
         ] {
             assert!(commands.contains(denied), "{denied} is not a command");
             assert!(!message.contains(denied), "a letter's window may call {denied}");
