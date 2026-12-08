@@ -19,11 +19,13 @@ use crate::query::SearchQuery;
 
 const FROM: &str = "messages m JOIN folders f ON f.account_id = m.account_id AND f.name = m.folder";
 
-/// The folder `f` is not Trash or Spam and lies in none of them.
-const OPEN: &str = "COALESCE(f.role, '') NOT IN ('trash', 'junk') AND NOT EXISTS (
-    SELECT 1 FROM folders c WHERE c.account_id = f.account_id AND c.role IN ('trash', 'junk')
-        AND COALESCE(c.delimiter, '') != ''
-        AND substr(f.name, 1, length(c.name) + length(c.delimiter)) = c.name || c.delimiter)";
+/// The folder `f` is not Trash or Spam and lies in none of them. Not correlated with the row,
+/// so SQLite works the closed folders out once per query.
+const OPEN: &str = "(f.account_id, f.name) NOT IN (
+    SELECT o.account_id, o.name FROM folders o
+    JOIN folders c ON c.account_id = o.account_id AND c.role IN ('trash', 'junk')
+    WHERE o.name = c.name OR (COALESCE(c.delimiter, '') != ''
+        AND substr(o.name, 1, length(c.name) + length(c.delimiter)) = c.name || c.delimiter))";
 
 const MOST_PER_PAGE: u32 = 50;
 

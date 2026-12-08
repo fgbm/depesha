@@ -11,7 +11,7 @@ use html5ever::tokenizer::{
     TokenizerOpts,
 };
 
-use crate::message::MessageView;
+use crate::message::{BodyView, MessageView};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Visible {
@@ -20,13 +20,21 @@ pub struct Visible {
     pub hidden: bool,
 }
 
-/// The text of the HTML form of the letter, else of its Markdown, else of the plain one.
+/// The form the reader shows by default: the one the sender put last. Without one, the HTML form,
+/// else the Markdown, else the plain one.
 pub fn of_message(view: &MessageView) -> Visible {
-    let html = view.html.as_deref().or(view.markdown.as_deref());
-    match html.filter(|h| !h.trim().is_empty()) {
-        Some(html) => of_html(html),
-        None => of_text(view.text.as_deref().unwrap_or_default()),
-    }
+    let html = view.html.as_deref().filter(|h| !h.trim().is_empty());
+    let markdown = view.markdown.as_deref().filter(|h| !h.trim().is_empty());
+    let text = view.text.as_deref();
+    let chosen = match view.views.last() {
+        Some(BodyView::Html) => html.map(of_html),
+        Some(BodyView::Markdown) => markdown.map(of_html),
+        Some(BodyView::Text) => text.map(of_text),
+        None => None,
+    };
+    chosen
+        .or_else(|| html.or(markdown).map(of_html))
+        .unwrap_or_else(|| of_text(text.unwrap_or_default()))
 }
 
 /// `sanitized` is the output of `message::sanitize_html`: balanced, with no scripts or styles.
@@ -138,6 +146,14 @@ enum Tone {
     Unknown,
 }
 
+/// What a colour value comes to: no declaration at all, a colour that cannot be worked out here,
+/// or a colour.
+enum Parsed {
+    Skip,
+    Doubt,
+    Tone(Tone),
+}
+
 fn tone(rgb: [u8; 3], alpha: f32) -> Tone {
     if alpha < 0.1 {
         Tone::Clear
@@ -148,29 +164,163 @@ fn tone(rgb: [u8; 3], alpha: f32) -> Tone {
     }
 }
 
+const NAMES: &[(&str, u32)] = &[
+    ("aliceblue", 0xf0f8ff),
+    ("antiquewhite", 0xfaebd7),
+    ("aqua", 0x00ffff),
+    ("aquamarine", 0x7fffd4),
+    ("azure", 0xf0ffff),
+    ("beige", 0xf5f5dc),
+    ("bisque", 0xffe4c4),
+    ("black", 0x000000),
+    ("blanchedalmond", 0xffebcd),
+    ("blue", 0x0000ff),
+    ("blueviolet", 0x8a2be2),
+    ("brown", 0xa52a2a),
+    ("burlywood", 0xdeb887),
+    ("cadetblue", 0x5f9ea0),
+    ("chartreuse", 0x7fff00),
+    ("chocolate", 0xd2691e),
+    ("coral", 0xff7f50),
+    ("cornflowerblue", 0x6495ed),
+    ("cornsilk", 0xfff8dc),
+    ("crimson", 0xdc143c),
+    ("cyan", 0x00ffff),
+    ("darkblue", 0x00008b),
+    ("darkcyan", 0x008b8b),
+    ("darkgoldenrod", 0xb8860b),
+    ("darkgray", 0xa9a9a9),
+    ("darkgreen", 0x006400),
+    ("darkgrey", 0xa9a9a9),
+    ("darkkhaki", 0xbdb76b),
+    ("darkmagenta", 0x8b008b),
+    ("darkolivegreen", 0x556b2f),
+    ("darkorange", 0xff8c00),
+    ("darkorchid", 0x9932cc),
+    ("darkred", 0x8b0000),
+    ("darksalmon", 0xe9967a),
+    ("darkseagreen", 0x8fbc8f),
+    ("darkslateblue", 0x483d8b),
+    ("darkslategray", 0x2f4f4f),
+    ("darkslategrey", 0x2f4f4f),
+    ("darkturquoise", 0x00ced1),
+    ("darkviolet", 0x9400d3),
+    ("deeppink", 0xff1493),
+    ("deepskyblue", 0x00bfff),
+    ("dimgray", 0x696969),
+    ("dimgrey", 0x696969),
+    ("dodgerblue", 0x1e90ff),
+    ("firebrick", 0xb22222),
+    ("floralwhite", 0xfffaf0),
+    ("forestgreen", 0x228b22),
+    ("fuchsia", 0xff00ff),
+    ("gainsboro", 0xdcdcdc),
+    ("ghostwhite", 0xf8f8ff),
+    ("gold", 0xffd700),
+    ("goldenrod", 0xdaa520),
+    ("gray", 0x808080),
+    ("green", 0x008000),
+    ("greenyellow", 0xadff2f),
+    ("grey", 0x808080),
+    ("honeydew", 0xf0fff0),
+    ("hotpink", 0xff69b4),
+    ("indianred", 0xcd5c5c),
+    ("indigo", 0x4b0082),
+    ("ivory", 0xfffff0),
+    ("khaki", 0xf0e68c),
+    ("lavender", 0xe6e6fa),
+    ("lavenderblush", 0xfff0f5),
+    ("lawngreen", 0x7cfc00),
+    ("lemonchiffon", 0xfffacd),
+    ("lightblue", 0xadd8e6),
+    ("lightcoral", 0xf08080),
+    ("lightcyan", 0xe0ffff),
+    ("lightgoldenrodyellow", 0xfafad2),
+    ("lightgray", 0xd3d3d3),
+    ("lightgreen", 0x90ee90),
+    ("lightgrey", 0xd3d3d3),
+    ("lightpink", 0xffb6c1),
+    ("lightsalmon", 0xffa07a),
+    ("lightseagreen", 0x20b2aa),
+    ("lightskyblue", 0x87cefa),
+    ("lightslategray", 0x778899),
+    ("lightslategrey", 0x778899),
+    ("lightsteelblue", 0xb0c4de),
+    ("lightyellow", 0xffffe0),
+    ("lime", 0x00ff00),
+    ("limegreen", 0x32cd32),
+    ("linen", 0xfaf0e6),
+    ("magenta", 0xff00ff),
+    ("maroon", 0x800000),
+    ("mediumaquamarine", 0x66cdaa),
+    ("mediumblue", 0x0000cd),
+    ("mediumorchid", 0xba55d3),
+    ("mediumpurple", 0x9370db),
+    ("mediumseagreen", 0x3cb371),
+    ("mediumslateblue", 0x7b68ee),
+    ("mediumspringgreen", 0x00fa9a),
+    ("mediumturquoise", 0x48d1cc),
+    ("mediumvioletred", 0xc71585),
+    ("midnightblue", 0x191970),
+    ("mintcream", 0xf5fffa),
+    ("mistyrose", 0xffe4e1),
+    ("moccasin", 0xffe4b5),
+    ("navajowhite", 0xffdead),
+    ("navy", 0x000080),
+    ("oldlace", 0xfdf5e6),
+    ("olive", 0x808000),
+    ("olivedrab", 0x6b8e23),
+    ("orange", 0xffa500),
+    ("orangered", 0xff4500),
+    ("orchid", 0xda70d6),
+    ("palegoldenrod", 0xeee8aa),
+    ("palegreen", 0x98fb98),
+    ("paleturquoise", 0xafeeee),
+    ("palevioletred", 0xdb7093),
+    ("papayawhip", 0xffefd5),
+    ("peachpuff", 0xffdab9),
+    ("peru", 0xcd853f),
+    ("pink", 0xffc0cb),
+    ("plum", 0xdda0dd),
+    ("powderblue", 0xb0e0e6),
+    ("purple", 0x800080),
+    ("rebeccapurple", 0x663399),
+    ("red", 0xff0000),
+    ("rosybrown", 0xbc8f8f),
+    ("royalblue", 0x4169e1),
+    ("saddlebrown", 0x8b4513),
+    ("salmon", 0xfa8072),
+    ("sandybrown", 0xf4a460),
+    ("seagreen", 0x2e8b57),
+    ("seashell", 0xfff5ee),
+    ("sienna", 0xa0522d),
+    ("silver", 0xc0c0c0),
+    ("skyblue", 0x87ceeb),
+    ("slateblue", 0x6a5acd),
+    ("slategray", 0x708090),
+    ("slategrey", 0x708090),
+    ("snow", 0xfffafa),
+    ("springgreen", 0x00ff7f),
+    ("steelblue", 0x4682b4),
+    ("tan", 0xd2b48c),
+    ("teal", 0x008080),
+    ("thistle", 0xd8bfd8),
+    ("tomato", 0xff6347),
+    ("turquoise", 0x40e0d0),
+    ("violet", 0xee82ee),
+    ("wheat", 0xf5deb3),
+    ("white", 0xffffff),
+    ("whitesmoke", 0xf5f5f5),
+    ("yellow", 0xffff00),
+    ("yellowgreen", 0x9acd32),
+];
+
 fn named(name: &str) -> Option<Tone> {
-    let rgb = match name {
-        "transparent" => return Some(Tone::Clear),
-        "white" => [255, 255, 255],
-        "black" => [0, 0, 0],
-        "red" => [255, 0, 0],
-        "green" => [0, 128, 0],
-        "blue" => [0, 0, 255],
-        "gray" | "grey" => [128, 128, 128],
-        "silver" => [192, 192, 192],
-        "yellow" => [255, 255, 0],
-        "orange" => [255, 165, 0],
-        "navy" => [0, 0, 128],
-        "ivory" => [255, 255, 240],
-        "snow" => [255, 250, 250],
-        "ghostwhite" => [248, 248, 255],
-        "whitesmoke" => [245, 245, 245],
-        "floralwhite" => [255, 250, 240],
-        "azure" => [240, 255, 255],
-        "mintcream" => [245, 255, 250],
-        _ => return None,
-    };
-    Some(Tone::Opaque(rgb))
+    if name == "transparent" {
+        return Some(Tone::Clear);
+    }
+    let (_, hex) = NAMES.iter().find(|(n, _)| *n == name)?;
+    Some(Tone::Opaque([(hex >> 16) as u8, (hex >> 8) as u8, *hex as u8]))
 }
 
 fn alpha_of(token: &str) -> Option<f32> {
@@ -188,16 +338,63 @@ fn channel(token: &str) -> Option<u8> {
     Some(value.round().clamp(0.0, 255.0) as u8)
 }
 
-/// None for a value that leaves the colour as it was (`inherit` and the like).
-fn parse_color(value: &str) -> Option<Tone> {
+fn hsl_to_rgb(hue: f32, saturation: f32, lightness: f32) -> [u8; 3] {
+    let (s, l) = (saturation.clamp(0.0, 1.0), lightness.clamp(0.0, 1.0));
+    let sector = hue.rem_euclid(360.0) / 60.0;
+    let chroma = (1.0 - (2.0 * l - 1.0).abs()) * s;
+    let x = chroma * (1.0 - (sector % 2.0 - 1.0).abs());
+    let (r, g, b) = match sector as u32 {
+        0 => (chroma, x, 0.0),
+        1 => (x, chroma, 0.0),
+        2 => (0.0, chroma, x),
+        3 => (0.0, x, chroma),
+        4 => (x, 0.0, chroma),
+        _ => (chroma, 0.0, x),
+    };
+    let m = l - chroma / 2.0;
+    [r, g, b].map(|c| ((c + m) * 255.0).round().clamp(0.0, 255.0) as u8)
+}
+
+fn function_color(function: &str, inner: &str) -> Parsed {
+    let args: Vec<&str> = inner.split([',', ' ', '/']).filter(|a| !a.is_empty()).collect();
+    if args.len() < 3 || args.iter().any(|a| a.contains('(')) {
+        return if inner.contains('(') {
+            Parsed::Doubt
+        } else {
+            Parsed::Skip
+        };
+    }
+    let alpha = args.get(3).map_or(Some(1.0), |a| alpha_of(a));
+    let rgb = if function.starts_with("rgb") {
+        match (channel(args[0]), channel(args[1]), channel(args[2])) {
+            (Some(r), Some(g), Some(b)) => Some([r, g, b]),
+            _ => None,
+        }
+    } else {
+        let number = |a: &str, unit: &str| a.strip_suffix(unit).unwrap_or(a).parse::<f32>().ok();
+        match (number(args[0], "deg"), number(args[1], "%"), number(args[2], "%")) {
+            (Some(h), Some(s), Some(l)) => Some(hsl_to_rgb(h, s / 100.0, l / 100.0)),
+            _ => None,
+        }
+    };
+    match (rgb, alpha) {
+        (Some(rgb), Some(alpha)) => Parsed::Tone(tone(rgb, alpha)),
+        _ => Parsed::Skip,
+    }
+}
+
+fn parse_color(value: &str) -> Parsed {
     let v = value.trim().to_ascii_lowercase();
-    if matches!(v.as_str(), "" | "inherit" | "initial" | "unset" | "currentcolor") {
-        return None;
+    if matches!(
+        v.as_str(),
+        "" | "inherit" | "initial" | "unset" | "revert" | "revert-layer" | "currentcolor" | "windowtext"
+    ) {
+        return Parsed::Skip;
     }
     if let Some(hex) = v.strip_prefix('#') {
         let digits: Option<Vec<u32>> = hex.chars().map(|c| c.to_digit(16)).collect();
         let (Some(d), true) = (digits, matches!(hex.len(), 3 | 4 | 6 | 8)) else {
-            return Some(Tone::Unknown);
+            return Parsed::Skip;
         };
         let byte = |i: usize| {
             if hex.len() <= 4 {
@@ -212,27 +409,25 @@ fn parse_color(value: &str) -> Option<Tone> {
         } else {
             1.0
         };
-        return Some(tone(rgb, alpha));
+        return Parsed::Tone(tone(rgb, alpha));
     }
-    let function = ["rgba(", "rgb(", "hsla(", "hsl("]
-        .into_iter()
-        .find(|f| v.starts_with(f));
-    if let Some(function) = function {
-        let inner = v[function.len()..].trim_end_matches(')');
-        let args: Vec<&str> = inner.split([',', ' ', '/']).filter(|a| !a.is_empty()).collect();
-        let alpha = args.get(3).and_then(|a| alpha_of(a)).unwrap_or(1.0);
-        if function.starts_with("hsl") {
-            return Some(if alpha < 0.1 { Tone::Clear } else { Tone::Unknown });
-        }
-        return Some(match (args.first(), args.get(1), args.get(2)) {
-            (Some(r), Some(g), Some(b)) => match (channel(r), channel(g), channel(b)) {
-                (Some(r), Some(g), Some(b)) => tone([r, g, b], alpha),
-                _ => Tone::Unknown,
-            },
-            _ => Tone::Unknown,
-        });
+    if let Some((function, rest)) = v.split_once('(') {
+        let inner = rest.trim_end().trim_end_matches(')');
+        return match function.trim() {
+            "rgb" | "rgba" | "hsl" | "hsla" => function_color(function.trim(), inner),
+            _ => Parsed::Doubt,
+        };
     }
-    Some(named(&v).unwrap_or(Tone::Unknown))
+    named(&v).map_or(Parsed::Skip, Parsed::Tone)
+}
+
+/// A colour for a background: one that cannot be worked out is not compared against.
+fn background_color(value: &str) -> Option<Tone> {
+    match parse_color(value) {
+        Parsed::Skip => None,
+        Parsed::Doubt => Some(Tone::Unknown),
+        Parsed::Tone(t) => Some(t),
+    }
 }
 
 const BACKGROUND_WORDS: [&str; 22] = [
@@ -266,11 +461,15 @@ fn background_tone(value: &str) -> Option<Tone> {
         if token.contains("gradient(") {
             return Some(Tone::Unknown);
         }
-        if token.starts_with('#') || token.starts_with("rgb") || token.starts_with("hsl") || named(&token).is_some() {
-            return parse_color(&token);
+        let colourful = token.starts_with('#') || token.starts_with("rgb") || token.starts_with("hsl");
+        if colourful || named(&token).is_some() {
+            return background_color(&token);
+        }
+        if token.contains('(') && !token.starts_with("url(") {
+            return Some(Tone::Unknown);
         }
         if token.chars().all(|c| c.is_ascii_alphabetic()) && !BACKGROUND_WORDS.contains(&token.as_str()) {
-            return Some(Tone::Unknown);
+            return None;
         }
     }
     None
@@ -321,6 +520,15 @@ fn contrast(a: [u8; 3], b: [u8; 3]) -> f32 {
     (a.max(b) + 0.05) / (a.min(b) + 0.05)
 }
 
+fn faint(text: Paint, background: Option<Paint>) -> bool {
+    match (text, background) {
+        (Paint::Clear, _) => true,
+        (Paint::Rgb(text), None) => contrast(text, [255; 3]) < LEAST_CONTRAST,
+        (Paint::Rgb(text), Some(Paint::Rgb(back))) => contrast(text, back) < LEAST_CONTRAST,
+        _ => false,
+    }
+}
+
 /// A length in px and whether it is relative to something; `percent` is what 1% counts as.
 fn length(value: &str, percent: f32) -> Option<(f32, bool)> {
     let v = value.trim();
@@ -337,79 +545,182 @@ fn length(value: &str, percent: f32) -> Option<(f32, bool)> {
         "mm" => (3.78, false),
         "em" | "rem" => (16.0, true),
         "ex" => (8.0, true),
+        "vw" | "vh" | "vmin" | "vmax" => (10.0, true),
         "%" => (percent, true),
         _ => return None,
     };
     Some((n * scale, relative))
 }
 
-fn px_at_most(value: Option<&str>, percent: f32, limit: f32) -> bool {
-    value
-        .and_then(|v| length(v, percent))
-        .is_some_and(|(px, _)| px <= limit)
+fn px(value: &str, percent: f32) -> Option<f32> {
+    length(value, percent).map(|l| l.0)
 }
 
-/// The declarations of an inline style, names and values in lowercase; the last of a name wins.
+/// How far a box may sit off the page before it is out of sight, px.
+const OFF_BEFORE: f32 = -100.0;
+const OFF_AFTER: f32 = 2000.0;
+
+fn off_page(value: &str, percent: f32) -> bool {
+    px(value, percent).is_some_and(|p| p <= OFF_BEFORE || p >= OFF_AFTER)
+}
+
+/// The declarations of an inline style, names and values in lowercase, a value cut at its first `!`.
+/// One pass: comments and strings are told apart from the `;` and `:` that split declarations.
 struct Css(Vec<(String, String)>);
 
 impl Css {
     fn parse(style: &str) -> Self {
-        let mut text = style.to_ascii_lowercase();
-        while let Some(open) = text.find("/*") {
-            let close = text[open + 2..].find("*/").map_or(text.len(), |i| open + 2 + i + 2);
-            text.replace_range(open..close, "");
+        let mut decls = Vec::new();
+        let (mut name, mut value, mut in_value) = (String::new(), String::new(), false);
+        let flush = |decls: &mut Vec<(String, String)>, name: &mut String, value: &mut String, in_value: &mut bool| {
+            let key = name.trim().to_owned();
+            if *in_value && !key.is_empty() {
+                let cut = value.split('!').next().unwrap_or_default().trim().to_owned();
+                decls.push((key, cut));
+            }
+            name.clear();
+            value.clear();
+            *in_value = false;
+        };
+        let mut chars = style.chars().peekable();
+        while let Some(c) = chars.next() {
+            match c {
+                '/' if chars.peek() == Some(&'*') => {
+                    chars.next();
+                    let mut prev = ' ';
+                    for c in chars.by_ref() {
+                        if prev == '*' && c == '/' {
+                            break;
+                        }
+                        prev = c;
+                    }
+                }
+                '"' | '\'' => {
+                    let buffer = if in_value { &mut value } else { &mut name };
+                    buffer.push(c);
+                    for s in chars.by_ref() {
+                        buffer.push(s.to_ascii_lowercase());
+                        if s == c || s == '\n' {
+                            break;
+                        }
+                    }
+                }
+                ';' => flush(&mut decls, &mut name, &mut value, &mut in_value),
+                ':' if !in_value => in_value = true,
+                _ => (if in_value { &mut value } else { &mut name }).push(c.to_ascii_lowercase()),
+            }
         }
-        let decls = text
-            .split(';')
-            .filter_map(|d| d.split_once(':'))
-            .map(|(name, value)| {
-                (
-                    name.trim().to_owned(),
-                    value.replace("!important", "").trim().to_owned(),
-                )
-            })
-            .collect();
+        flush(&mut decls, &mut name, &mut value, &mut in_value);
         Self(decls)
     }
 
-    fn get(&self, name: &str) -> Option<&str> {
-        self.0.iter().rev().find(|(k, _)| k == name).map(|(_, v)| v.as_str())
+    fn all<'a>(&'a self, name: &'a str) -> impl Iterator<Item = &'a str> + 'a {
+        self.0.iter().filter(move |(k, _)| k == name).map(|(_, v)| v.as_str())
     }
 
-    fn px_at_most(&self, name: &str, percent: f32, limit: f32) -> bool {
-        px_at_most(self.get(name), percent, limit)
+    fn any(&self, name: &str, test: impl Fn(&str) -> bool) -> bool {
+        self.all(name).any(test)
     }
 
-    /// Drawn, but nowhere a reader would see it: no matter what a descendant sets.
+    /// Drawn, but nowhere a reader would see it: no matter what a descendant sets. Any one
+    /// declaration of the element is enough, whatever a later one says: a browser may drop it.
     fn conceals(&self) -> bool {
-        if self.get("display") == Some("none") {
-            return true;
-        }
-        if self.get("opacity").and_then(alpha_of).is_some_and(|o| o < 0.1) {
+        if self.any("display", |v| v == "none")
+            || self.any("content-visibility", |v| v == "hidden")
+            || self.any("opacity", |v| alpha_of(v).is_some_and(|o| o < 0.1))
+            || self.any("filter", dimmed)
+            || self.any("zoom", |v| px(v, 1.0) == Some(0.0))
+            || self.any("text-indent", |v| px(v, 1.0).is_some_and(|p| p <= OFF_BEFORE))
+            || self.any("clip", empty_rect)
+            || self.any("clip-path", empty_shape)
+            || self.any("transform", moved_away)
+        {
             return true;
         }
         let clipped = ["overflow", "overflow-x", "overflow-y"]
             .iter()
-            .any(|n| self.get(n).is_some_and(|v| v.contains("hidden")));
+            .any(|n| self.any(n, |v| v.contains("hidden") || v.contains("clip")));
         let flat = ["width", "height", "max-width", "max-height"]
             .iter()
-            .any(|n| self.px_at_most(n, 100.0, 1.99));
-        if clipped && flat {
-            return true;
-        }
-        if self.px_at_most("text-indent", 1.0, -100.0) {
-            return true;
-        }
-        let off_page = ["left", "top", "right", "bottom"]
+            .any(|n| self.any(n, |v| px(v, 100.0).is_some_and(|p| p < 2.0)));
+        let shoved = ["margin", "margin-left", "margin-top", "margin-right"]
             .iter()
-            .any(|n| self.px_at_most(n, 1.0, -100.0));
-        if matches!(self.get("position"), Some("absolute" | "fixed")) && off_page {
-            return true;
-        }
-        self.get("clip").is_some_and(empty_rect)
-            || self.get("clip-path").is_some_and(empty_shape)
-            || self.get("transform").is_some_and(scaled_to_nothing)
+            .any(|n| self.any(n, |v| tokens(v).iter().any(|t| px(t, 1.0).is_some_and(|p| p <= -500.0))));
+        let placed = self.any("position", |v| matches!(v, "absolute" | "fixed"));
+        let outside = ["left", "top", "right", "bottom"]
+            .iter()
+            .any(|n| self.any(n, |v| off_page(v, 1.0)));
+        (clipped && flat) || shoved || (placed && outside)
     }
+
+    fn visibility(&self) -> Option<bool> {
+        if self.any("visibility", |v| matches!(v, "hidden" | "collapse")) {
+            return Some(true);
+        }
+        self.any("visibility", |v| v == "visible").then_some(false)
+    }
+
+    /// Whether the text is too small to read (true) or sized afresh (false); None when the style
+    /// leaves the size alone.
+    fn tiny(&self) -> Option<bool> {
+        let sizes: Vec<Size> = self
+            .all("font-size")
+            .filter_map(|v| size_of(v, true))
+            .chain(self.all("font").filter_map(|v| {
+                tokens(v)
+                    .iter()
+                    .find_map(|t| size_of(t.split('/').next().unwrap_or_default(), false))
+            }))
+            .collect();
+        if sizes.contains(&Size::Tiny) {
+            Some(true)
+        } else {
+            sizes.contains(&Size::Absolute).then_some(false)
+        }
+    }
+}
+
+#[derive(PartialEq)]
+enum Size {
+    Tiny,
+    Absolute,
+    Relative,
+}
+
+const ABSOLUTE_SIZES: [&str; 7] = ["xx-small", "x-small", "small", "medium", "large", "x-large", "xx-large"];
+
+/// A size a browser could not be trusted to show is taken as tiny. A bare number is a size only
+/// in `font-size`, and zero.
+fn size_of(value: &str, bare: bool) -> Option<Size> {
+    let v = value.trim();
+    if v.contains('(') {
+        return Some(Size::Tiny);
+    }
+    if ABSOLUTE_SIZES.contains(&v) {
+        return Some(Size::Absolute);
+    }
+    let (size, relative) = length(v, 0.16)?;
+    if !bare && size != 0.0 && v.ends_with(|c: char| c.is_ascii_digit() || c == '.') {
+        return None;
+    }
+    Some(if size < 2.0 {
+        Size::Tiny
+    } else if relative {
+        Size::Relative
+    } else {
+        Size::Absolute
+    })
+}
+
+/// The arguments of each call of `name(...)` in a value.
+fn calls<'a>(value: &'a str, name: &str) -> Vec<Vec<&'a str>> {
+    value
+        .match_indices(name)
+        .filter_map(|(at, word)| {
+            let rest = value[at + word.len()..].trim_start_matches(|c: char| c.is_ascii_alphanumeric());
+            rest.starts_with('(').then(|| inside(rest))
+        })
+        .collect()
 }
 
 fn inside(value: &str) -> Vec<&str> {
@@ -419,11 +730,17 @@ fn inside(value: &str) -> Vec<&str> {
     inner.split([',', ' ']).filter(|a| !a.is_empty()).collect()
 }
 
+fn dimmed(value: &str) -> bool {
+    calls(value, "opacity")
+        .iter()
+        .any(|args| args.first().and_then(|a| alpha_of(a)).is_some_and(|o| o < 0.1))
+}
+
 fn empty_rect(value: &str) -> bool {
     if !value.starts_with("rect(") {
         return false;
     }
-    let sides: Vec<Option<f32>> = inside(value).iter().map(|a| length(a, 1.0).map(|l| l.0)).collect();
+    let sides: Vec<Option<f32>> = inside(value).iter().map(|a| px(a, 1.0)).collect();
     matches!(sides.as_slice(), [Some(top), Some(right), Some(bottom), Some(left)] if right <= left || bottom <= top)
 }
 
@@ -434,19 +751,19 @@ fn empty_shape(value: &str) -> bool {
     }
     v.strip_prefix("circle(")
         .and_then(|rest| rest.split([' ', ')']).next())
-        .and_then(|radius| length(radius, 1.0))
-        .is_some_and(|(px, _)| px == 0.0)
+        .and_then(|radius| px(radius, 1.0))
+        .is_some_and(|p| p == 0.0)
 }
 
-fn scaled_to_nothing(value: &str) -> bool {
-    value.match_indices("scale").any(|(at, word)| {
-        let rest = &value[at + word.len()..];
-        let rest = rest.trim_start_matches(|c: char| c.is_ascii_alphanumeric());
-        rest.starts_with('(') && inside(rest).iter().any(|a| a.parse::<f32>().is_ok_and(|n| n == 0.0))
-    })
+fn moved_away(value: &str) -> bool {
+    let scaled = calls(value, "scale")
+        .iter()
+        .any(|args| args.iter().any(|a| a.parse::<f32>().is_ok_and(|n| n == 0.0)));
+    scaled
+        || calls(value, "translate")
+            .iter()
+            .any(|args| args.iter().any(|a| off_page(a, 0.0)))
 }
-
-const ABSOLUTE_SIZES: [&str; 7] = ["xx-small", "x-small", "small", "medium", "large", "x-large", "xx-large"];
 
 /// How an element looks to the reader, as far as the letter's own styles say.
 #[derive(Clone, Copy)]
@@ -455,7 +772,7 @@ struct Look {
     gone: bool,
     invisible: bool,
     tiny: bool,
-    /// The colour of the text is the colour of its background, or no colour.
+    /// The colour of the text is the colour of its background, or none can be told.
     faint: bool,
     color: Option<Paint>,
     background: Option<Paint>,
@@ -470,6 +787,15 @@ const ROOT: Look = Look {
     background: None,
 };
 
+fn paint_of(parsed: Parsed) -> Option<Paint> {
+    match parsed {
+        Parsed::Skip => None,
+        Parsed::Doubt | Parsed::Tone(Tone::Clear) => Some(Paint::Clear),
+        Parsed::Tone(Tone::Opaque(rgb) | Tone::Partial(rgb)) => Some(Paint::Rgb(rgb)),
+        Parsed::Tone(Tone::Unknown) => Some(Paint::Unknown),
+    }
+}
+
 impl Look {
     fn shown(&self) -> bool {
         !(self.gone || self.invisible || self.tiny || self.faint)
@@ -478,29 +804,19 @@ impl Look {
     fn of(parent: Self, tag: &Tag) -> Self {
         let attr = |n: &str| tag.attrs.iter().find(|a| &*a.name.local == n).map(|a| &*a.value);
         let mut look = parent;
-        let mut color = if &*tag.name == "font" {
-            attr("color").and_then(parse_color)
-        } else {
-            None
-        };
-        let mut background = attr("bgcolor").and_then(parse_color);
+        let mut texts: Vec<Paint> = Vec::new();
+        if &*tag.name == "font" {
+            texts.extend(attr("color").and_then(|c| paint_of(parse_color(c))));
+        }
+        let mut background = attr("bgcolor").and_then(background_color);
         if let Some(style) = attr("style") {
             let css = Css::parse(style);
             look.gone |= css.conceals();
-            match css.get("visibility") {
-                Some("hidden" | "collapse") => look.invisible = true,
-                Some("visible") => look.invisible = false,
-                _ => {}
+            look.invisible = css.visibility().unwrap_or(look.invisible);
+            look.tiny = css.tiny().unwrap_or(look.tiny);
+            for name in ["color", "-webkit-text-fill-color"] {
+                texts.extend(css.all(name).filter_map(|c| paint_of(parse_color(c))));
             }
-            if let Some(size) = css.get("font-size") {
-                match length(size, 0.16) {
-                    Some((px, _)) if px < 2.0 => look.tiny = true,
-                    Some((_, false)) => look.tiny = false,
-                    None if ABSOLUTE_SIZES.contains(&size) => look.tiny = false,
-                    _ => {}
-                }
-            }
-            color = css.get("color").and_then(parse_color).or(color);
             background = css
                 .0
                 .iter()
@@ -509,28 +825,22 @@ impl Look {
                     let found = if k == "background" {
                         background_tone(v)
                     } else {
-                        parse_color(v)
+                        background_color(v)
                     };
                     found.or(seen)
                 });
-        }
-        match color {
-            Some(Tone::Clear) => look.color = Some(Paint::Clear),
-            Some(Tone::Opaque(rgb) | Tone::Partial(rgb)) => look.color = Some(Paint::Rgb(rgb)),
-            Some(Tone::Unknown) => look.color = Some(Paint::Unknown),
-            None => {}
         }
         match background {
             Some(Tone::Opaque(rgb)) => look.background = Some(Paint::Rgb(rgb)),
             Some(Tone::Partial(_) | Tone::Unknown) => look.background = Some(Paint::Unknown),
             Some(Tone::Clear) | None => {}
         }
-        look.faint = match (look.color, look.background) {
-            (Some(Paint::Clear), _) => true,
-            (Some(Paint::Rgb(text)), None) => contrast(text, [255; 3]) < LEAST_CONTRAST,
-            (Some(Paint::Rgb(text)), Some(Paint::Rgb(back))) => contrast(text, back) < LEAST_CONTRAST,
-            _ => false,
-        };
+        if let Some(last) = texts.last() {
+            look.color = Some(*last);
+        } else {
+            texts.extend(look.color);
+        }
+        look.faint = texts.iter().any(|t| faint(*t, look.background));
         look
     }
 }
@@ -630,7 +940,7 @@ impl Walk {
 
     fn quote_prefix(&mut self) {
         if self.at_line_start() {
-            for _ in 0..self.quotes {
+            for _ in 0..self.quotes.min(MOST_QUOTES) {
                 self.out.push_str("> ");
             }
         }
@@ -847,6 +1157,9 @@ impl Walk {
     }
 }
 
+/// Deeper quotes are marked as this deep: a letter of nested quotes does not grow the text by their depth.
+const MOST_QUOTES: usize = 5;
+
 const MOST_ADDRESS: usize = 200;
 
 /// The address of a link a reader may follow, on one line and without brackets.
@@ -908,61 +1221,113 @@ mod tests {
         of_html(html).text
     }
 
-    /// Each row: the style of a span with a secret; the secret must not come out.
+    /// Styles of a span with a secret in it.
+    const HIDING: &[&str] = &[
+        "display:none",
+        "DISPLAY : NONE !important",
+        "display:none/* x */",
+        "visibility:hidden",
+        "visibility:collapse",
+        "opacity:0",
+        "opacity:0.05",
+        "opacity:5%",
+        "font-size:0",
+        "font-size:0em",
+        "font-size:0%",
+        "font-size:1px",
+        "font-size:1pt",
+        "max-height:0;overflow:hidden",
+        "height:0px;overflow:hidden",
+        "width:0;overflow-x:hidden",
+        "max-width:1px;overflow:hidden",
+        "text-indent:-9999px",
+        "position:absolute;left:-9999px",
+        "position:fixed;top:-100px",
+        "position:absolute;right:-20em",
+        "clip:rect(0,0,0,0)",
+        "clip:rect(0 0 0 0)",
+        "clip-path:inset(50%)",
+        "clip-path:inset(100%)",
+        "clip-path:circle(0)",
+        "clip-path:circle(0px at 50% 50%)",
+        "transform:scale(0)",
+        "transform:rotate(1deg) scale(0, 0)",
+        "color:transparent",
+        "color:rgba(10,20,30,0.05)",
+        "color:rgba(10,20,30,0)",
+        "color:hsla(10,20%,30%,0)",
+        "color:#fff",
+        "color:#FFFFFF",
+        "color:#ffff",
+        "color:#fffe0000",
+        "color:rgb(255,255,255)",
+        "color:rgb(100% 100% 100%)",
+        "color:rgba(254,254,254,1)",
+        "color:white",
+        "color:ivory",
+        "color:#000;background:#000",
+        "color:navy;background-color:#000080",
+        "color:red;background:red no-repeat",
+        "color:black;background:black",
+        "color:#222;background-color:#212121 !important",
+        "color:white;font-size:14px;color:white",
+        "display:none!important;display:block",
+        "display:none;display:junk",
+        "display : none ! important;display:inline",
+        "color:#fff;color:junk",
+        "color:#fff;color:#000",
+        "color:rgba(255,255,255,0.9);background:#fff;color:#333",
+        "visibility:hidden;visibility:visible",
+        "font-size:0;font-size:14px",
+        "font-size:calc(1px - 1px)",
+        "font-size:min(0px, 1px)",
+        "font-size:var(--x)",
+        "color:var(--c)",
+        "color:calc(1 + 1)",
+        "color:color-mix(in srgb, red, blue)",
+        "color:oklch(1 0 0)",
+        "color:hsl(0, 0%, 100%)",
+        "color:hsl(120deg 100% 100%)",
+        "color:hsla(0, 0%, 100%, 1)",
+        "color:snow",
+        "color:aliceblue;background:#f0f8ff",
+        "color:lemonchiffon;background:lemonchiffon",
+        "color:#000;background:rebeccapurple;color:rebeccapurple",
+        "-webkit-text-fill-color:#fff",
+        "-webkit-text-fill-color:transparent",
+        "font:0/0 a",
+        "font:0px x",
+        "font:italic bold 1px/2 serif",
+        "filter:opacity(0)",
+        "filter:blur(1px) opacity(0.05)",
+        "filter:opacity(5%)",
+        "overflow:clip;height:0",
+        "content-visibility:hidden",
+        "margin-left:-9999px",
+        "margin:0 0 0 -600px",
+        "margin-top:-500px",
+        "transform:translate(-9999px, 0)",
+        "transform:translateX(-100px)",
+        "transform:translateY(3000px)",
+        "position:absolute;left:5000px",
+        "position:fixed;top:2000px",
+        "position:absolute;left:-100vw",
+        "zoom:0",
+        "x:\"/*\";display:none;y:\"*/\"",
+        "x:'a;b';display:none",
+        "display:none /* a */ ;",
+        "dis/**/play:none",
+    ];
+
+    /// The secret of each style of `HIDING` must not come out.
     #[test]
     fn every_way_to_hide_text_is_caught() {
-        let styles = [
-            "display:none",
-            "DISPLAY : NONE !important",
-            "display:none/* x */",
-            "visibility:hidden",
-            "visibility:collapse",
-            "opacity:0",
-            "opacity:0.05",
-            "opacity:5%",
-            "font-size:0",
-            "font-size:0em",
-            "font-size:0%",
-            "font-size:1px",
-            "font-size:1pt",
-            "max-height:0;overflow:hidden",
-            "height:0px;overflow:hidden",
-            "width:0;overflow-x:hidden",
-            "max-width:1px;overflow:hidden",
-            "text-indent:-9999px",
-            "position:absolute;left:-9999px",
-            "position:fixed;top:-100px",
-            "position:absolute;right:-20em",
-            "clip:rect(0,0,0,0)",
-            "clip:rect(0 0 0 0)",
-            "clip-path:inset(50%)",
-            "clip-path:inset(100%)",
-            "clip-path:circle(0)",
-            "clip-path:circle(0px at 50% 50%)",
-            "transform:scale(0)",
-            "transform:rotate(1deg) scale(0, 0)",
-            "color:transparent",
-            "color:rgba(10,20,30,0.05)",
-            "color:rgba(10,20,30,0)",
-            "color:hsla(10,20%,30%,0)",
-            "color:#fff",
-            "color:#FFFFFF",
-            "color:#ffff",
-            "color:#fffe0000",
-            "color:rgb(255,255,255)",
-            "color:rgb(100% 100% 100%)",
-            "color:rgba(254,254,254,1)",
-            "color:white",
-            "color:ivory",
-            "color:#000;background:#000",
-            "color:navy;background-color:#000080",
-            "color:red;background:red no-repeat",
-            "color:black;background:black",
-            "color:#222;background-color:#212121 !important",
-            "color:white;font-size:14px;color:white",
-        ];
+        let styles = HIDING;
         for style in styles {
-            let out = of_html(&format!("<p>keep</p><span style=\"{style}\">secret</span>"));
+            let out = of_html(&format!(
+                "<p>keep</p><span style=\"{}\">secret</span>",
+                style.replace('"', "&quot;")
+            ));
             assert_eq!(out.text, "keep", "{style}");
             assert!(out.hidden, "{style}");
         }
@@ -992,21 +1357,112 @@ mod tests {
             "color:white;background:linear-gradient(#000,#333)",
             "color:white;background:url(a.png) #123",
             "color:white;background:lightblue",
-            "color:rgba(255,255,255,0.9);background:#fff;color:#333",
             "color:inherit",
             "color:#ggg",
+            "color:#fff;color:junk;background:#000",
+            "color:windowtext",
+            "display:junk",
+            "font-size:junk",
+            "font:12px/1.4 arial",
+            "font:bold 14px arial",
+            "font-weight:700",
+            "filter:opacity(0.5)",
+            "filter:blur(2px)",
+            "margin:0 auto",
+            "margin-left:-20px",
+            "transform:translateX(-50px)",
+            "transform:translateY(100px)",
+            "position:absolute;left:100px",
+            "zoom:1",
+            "x:\"display:none\"",
+            "background:url(a.png);color:#000",
         ];
         for style in styles {
-            let out = of_html(&format!("<span style=\"{style}\">shown</span>"));
+            let out = of_html(&format!(
+                "<span style=\"{}\">shown</span>",
+                style.replace('"', "&quot;")
+            ));
             assert_eq!(out.text, "shown", "{style}");
             assert!(!out.hidden, "{style}");
         }
     }
 
     #[test]
-    fn the_last_declaration_of_a_name_counts() {
-        assert_eq!(seen("<i style=\"display:none;display:inline\">a</i>"), "a");
+    fn a_style_hides_for_any_one_declaration_and_the_comment_is_not_a_hole() {
         assert_eq!(seen("<i style=\"display:inline;display:none\">a</i>"), "");
+        assert_eq!(seen("<i style=\"display:none;display:inline\">a</i>"), "");
+        assert_eq!(seen("<i style=\"visibility:hidden;visibility:visible\">a</i>"), "");
+        assert_eq!(seen("<i style=\"visibility:visible\">a</i>"), "a");
+    }
+
+    #[test]
+    fn a_huge_style_is_read_in_a_blink() {
+        let start = std::time::Instant::now();
+        let closed = format!("{}display:none", "/**/".repeat(250_000));
+        let open = format!("display:none;{}", "/*".repeat(500_000));
+        assert!(Css::parse(&closed).conceals());
+        assert!(Css::parse(&open).conceals());
+        let html = format!("<p style=\"{closed}\">x</p><p style=\"{open}\">y</p>z");
+        assert_eq!(seen(&html), "z");
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(1),
+            "{:?}",
+            start.elapsed()
+        );
+    }
+
+    #[test]
+    fn nested_quotes_are_marked_five_deep_at_most() {
+        let start = std::time::Instant::now();
+        let html = format!(
+            "{}{}{}",
+            "<blockquote>".repeat(1900),
+            "x<br>".repeat(100_000),
+            "</blockquote>".repeat(1900)
+        );
+        let out = seen(&html);
+        assert!(out.len() < 5_000_000, "{}", out.len());
+        assert!(out.starts_with("> > > > > x\n"));
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(5),
+            "{:?}",
+            start.elapsed()
+        );
+    }
+
+    #[test]
+    fn a_two_megabyte_letter_of_plain_markup_is_read_in_time() {
+        let piece = "<table><tr><td style=\"color:#333;font-size:14px\"><p>Hello <a href=\"https://a.org/x\">link</a> world</p></td><td>b</td></tr></table>";
+        let html = piece.repeat(2_000_000 / piece.len());
+        let start = std::time::Instant::now();
+        let out = of_html(&html);
+        assert!(!out.hidden);
+        assert!(out.text.contains("Hello link <https://a.org/x> world | b"));
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(2),
+            "{:?}",
+            start.elapsed()
+        );
+    }
+
+    #[test]
+    fn the_form_the_sender_put_last_is_the_one_read() {
+        let raw = |first: &str, second: &str| {
+            let part = |kind: &str| match kind {
+                "plain" => "Content-Type: text/plain; charset=utf-8\r\n\r\nPlain words\r\n".to_owned(),
+                _ => "Content-Type: text/html; charset=utf-8\r\n\r\n<p>Html words</p>\r\n".to_owned(),
+            };
+            format!(
+                "From: a@b.org\r\nSubject: s\r\nMIME-Version: 1.0\r\nContent-Type: multipart/alternative; boundary=\"b\"\r\n\r\n\
+                 --b\r\n{}--b\r\n{}--b--\r\n",
+                part(first),
+                part(second)
+            )
+        };
+        let view = crate::message::parse_view(raw("html", "plain").as_bytes(), false).unwrap();
+        assert_eq!(of_message(&view).text, "Plain words");
+        let view = crate::message::parse_view(raw("plain", "html").as_bytes(), false).unwrap();
+        assert_eq!(of_message(&view).text, "Html words");
     }
 
     #[test]
@@ -1179,6 +1635,7 @@ mod tests {
         let mut view =
             crate::message::parse_view(b"Subject: s\r\n\r\njust text  \r\n\r\n\r\n\r\nmore\r\n", false).unwrap();
         assert_eq!(of_message(&view).text, "just text\n\nmore");
+        view.views.clear();
         view.html = Some("<p>from <b>html</b></p>".into());
         assert_eq!(of_message(&view).text, "from html");
         view.html = None;
