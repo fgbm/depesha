@@ -24,6 +24,7 @@ pub use followups::{
 mod labels;
 mod marks;
 pub use marks::{Done, Mark, Outgoing, marks_of};
+mod missed;
 mod people;
 pub use people::{
     Added, AddressRow, Forgotten, HintCount, HintState, Merge, Merged, Person, PersonAddress, PersonRow, SAME_PERSON,
@@ -88,6 +89,7 @@ const MIGRATIONS: &[Step] = &[
     labels::v28_local_labels,
     v29_ews_headers,
     v30_flags_state,
+    missed::v31_missed_letters,
 ];
 
 /// Tables as step 1 creates them; later columns are added by their steps. Caches of the
@@ -3571,6 +3573,7 @@ fn clear_folder(tx: &Connection, account_id: &str, folder: &str) -> Result<()> {
         "DELETE FROM local_labels WHERE account_id = ?1 AND folder = ?2",
         params![account_id, folder],
     )?;
+    missed::clear_folder(tx, account_id, folder)?;
     // The flags written here went with the messages: nothing is left to reconcile.
     tx.execute(
         "UPDATE folders SET oldest_uid = 0, highest_modseq = 0, flags_state = 0
@@ -5970,6 +5973,7 @@ mod tests {
             "namespaces",
             "local_seen",
             "local_labels",
+            "missed_letters",
         ] {
             let mut stmt = conn.prepare(&format!("SELECT * FROM {table}")).unwrap();
             let n = stmt.column_count();
@@ -6066,6 +6070,7 @@ mod tests {
                 .save_namespaces(account, &crate::acl::Namespace::default(), 1)
                 .unwrap();
             store.set_local_seen(account, "INBOX", &[uid], 1).unwrap();
+            store.miss_letter(account, "INBOX", uid + 1, 1).unwrap();
             store
                 .remember_labels(account, "INBOX", &[uid], &[crate::acl::keyword_of("Смета")], &[])
                 .unwrap();
@@ -6671,7 +6676,7 @@ mod tests {
         };
         {
             let mut conn = Connection::open(&path).unwrap();
-            migrate(&mut conn, &MIGRATIONS[..MIGRATIONS.len() - 1]).unwrap();
+            migrate(&mut conn, &MIGRATIONS[..29]).unwrap();
             conn.execute_batch(
                 "INSERT INTO folders (account_id, name, display_name, selectable, uidvalidity, last_uid)
                      VALUES ('a', 'INBOX', 'INBOX', 1, 7, 7);

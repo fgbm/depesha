@@ -3,7 +3,7 @@ use std::collections::{HashMap, HashSet};
 use serde::{Deserialize, Serialize};
 
 use crate::blocking::off_runtime_thread;
-use crate::imap::{self, Conn};
+use crate::imap::{self, Conn, FetchedHeader};
 
 use crate::domain::Folder;
 use crate::message;
@@ -170,12 +170,31 @@ async fn sync_flags(
 /// Brings one folder of the cache in line with the server: new headers,
 /// changed flags, removed messages. UIDVALIDITY change drops the folder cache.
 /// With CONDSTORE only flags changed since the last pass are fetched (`FlagPass`).
+/// Letters an earlier pass did not get are asked for again.
 pub async fn sync_folder(
     conn: &mut Conn,
     store: &Store,
     account_id: &str,
     folder: &str,
     opts: SyncOptions,
+) -> Result<FolderSync> {
+    let mut missed = Missed::default();
+    let report = sync_pass(conn, store, account_id, folder, opts, &mut missed).await;
+    missed.warn(folder);
+    report
+}
+
+fn now() -> i64 {
+    chrono::Utc::now().timestamp()
+}
+
+async fn sync_pass(
+    conn: &mut Conn,
+    store: &Store,
+    account_id: &str,
+    folder: &str,
+    opts: SyncOptions,
+    missed: &mut Missed,
 ) -> Result<FolderSync> {
     let mailbox = imap::select_for_sync(conn, folder).await?;
     if let Some(enabled) = conn.enabled.take() {
@@ -206,6 +225,7 @@ pub async fn sync_folder(
     if mailbox.exists == 0 {
         let known = store.known_uids(account_id, folder)?;
         report.removed = off_runtime_thread(|| store.remove_uids(account_id, folder, &known))?;
+        store.settle_letters(account_id, folder)?;
         store.set_folder_state(account_id, folder, uidvalidity, last_uid)?;
         store.set_modseq_mark(account_id, folder, mark)?;
         return Ok(report);
@@ -216,6 +236,7 @@ pub async fn sync_folder(
     // pass is the one this pass would write back. A folder due a full pass never takes it.
     let pass = flag_pass(saved, mark);
     if pass == FlagPass::Unchanged && saved.exists == mark.exists && saved.uid_next == mark.uid_next {
+        report.added = retry_missed(conn, store, account_id, folder, missed).await?;
         return Ok(report);
     }
 
@@ -255,7 +276,8 @@ pub async fn sync_folder(
     if last_uid == 0 && new_uids.len() > opts.initial_limit {
         new_uids.drain(..new_uids.len() - opts.initial_limit);
     }
-    report.added = fetch_headers(conn, store, account_id, folder, &new_uids).await?;
+    report.added = fetch_headers(conn, store, account_id, folder, &new_uids, missed).await?;
+    report.added += retry_missed(conn, store, account_id, folder, missed).await?;
     if store.window_start(account_id, folder)? == 0
         && let Some(&first) = new_uids.first()
     {
@@ -348,49 +370,250 @@ pub async fn load_older(conn: &mut Conn, store: &Store, account_id: &str, folder
         return Ok(0);
     };
     let missing: Vec<u32> = uids.iter().copied().filter(|u| !known.contains(u)).collect();
-    fetch_headers(conn, store, account_id, folder, &missing).await?;
+    fetch_missing(conn, store, account_id, folder, &missing).await?;
     store.set_window_start(account_id, folder, new_start)?;
     Ok(uids.len())
 }
 
-async fn fetch_headers(conn: &mut Conn, store: &Store, account_id: &str, folder: &str, uids: &[u32]) -> Result<usize> {
+/// The letters a pass asked for and did not get, though the server still has them.
+#[derive(Default)]
+struct Missed {
+    uids: HashSet<u32>,
+    /// Kind and tag of the last error.
+    why: Option<(&'static str, &'static str)>,
+}
+
+impl Missed {
+    fn note(&mut self, uids: &[u32], e: &Error) {
+        self.uids.extend(uids);
+        self.why = Some((e.kind().as_str(), e.tag()));
+    }
+
+    /// Never the words of the error: they may quote a letter.
+    fn warn(&self, folder: &str) {
+        if let Some((kind, tag)) = self.why
+            && !self.uids.is_empty()
+        {
+            tracing::warn!(
+                folder,
+                count = self.uids.len(),
+                kind,
+                tag,
+                "letters not given by the server"
+            );
+        }
+    }
+}
+
+/// How many letters asked for alone may fail one after another: a folder that refuses them all
+/// is not walked to its end.
+const MISSED_IN_A_ROW: usize = 5;
+
+async fn fetch_missing(conn: &mut Conn, store: &Store, account_id: &str, folder: &str, uids: &[u32]) -> Result<usize> {
+    let mut missed = Missed::default();
+    let added = fetch_headers(conn, store, account_id, folder, uids, &mut missed).await;
+    missed.warn(folder);
+    added
+}
+
+async fn fetch_headers(
+    conn: &mut Conn,
+    store: &Store,
+    account_id: &str,
+    folder: &str,
+    uids: &[u32],
+    missed: &mut Missed,
+) -> Result<usize> {
     let mut added = 0;
+    // `retry_missed` asks for these.
+    let left_out: HashSet<u32> = store.missed_letters(account_id, folder)?.into_iter().collect();
+    let mut unread = Vec::new();
     for chunk in uids.chunks(BATCH) {
         let cached = off_runtime_thread(|| store.cached_headers(account_id, folder, chunk))?;
         let known: HashSet<_> = cached.iter().map(|(uid, _, _)| *uid).collect();
-        let missing: Vec<_> = chunk.iter().copied().filter(|uid| !known.contains(uid)).collect();
-        let mut pairs = if missing.is_empty() {
+        let missing: Vec<_> = chunk
+            .iter()
+            .copied()
+            .filter(|uid| !known.contains(uid) && !left_out.contains(uid))
+            .collect();
+        let pairs = if missing.is_empty() {
             Vec::new()
         } else {
-            cache_headers(conn, store, account_id, folder, &missing).await?
+            cache_headers(conn, store, account_id, folder, &missing, missed).await?
         };
         // The folder checkpoint still precedes every UID in this pass, including batches
         // committed before a disconnect. The completed pass reports all of them once.
         added += pairs.len() + cached.len();
-        pairs.extend(
+        unread.extend(
             cached
                 .into_iter()
                 .filter_map(|(uid, id, preview)| (!preview).then_some((id, uid))),
         );
         read_previews(conn, store, folder, &pairs).await?;
     }
+    // Last: a preview that broke the connection before would break it again, ahead of new letters.
+    read_previews(conn, store, folder, &unread).await?;
     Ok(added)
 }
 
+/// Caches the letters `uids`, as many as come. One still on the server that came neither with the
+/// others nor alone is left to `retry_missed`.
 async fn cache_headers(
     conn: &mut Conn,
     store: &Store,
     account_id: &str,
     folder: &str,
     uids: &[u32],
+    missed: &mut Missed,
 ) -> Result<Vec<(i64, u32)>> {
-    let mut headers = imap::fetch_headers(conn, uids).await?;
-    let missing: Vec<_> = uids
-        .iter()
-        .copied()
-        .filter(|uid| !headers.iter().any(|f| f.uid == *uid))
-        .collect();
-    imap::verify_missing_uids(conn, &missing).await?;
+    let (headers, end) = imap::fetch_headers(conn, uids).await;
+    let came: HashSet<u32> = headers.iter().map(|f| f.uid).collect();
+    let left: Vec<u32> = uids.iter().copied().filter(|uid| !came.contains(uid)).collect();
+    let why = match end {
+        Ok(()) => imap::omitted(),
+        Err(e) if is_letters_fault(&e) => e,
+        Err(e) if e.is_unreadable_answer() => {
+            insert_headers(store, account_id, folder, headers)?;
+            match left[..] {
+                [uid] => store.miss_letter(account_id, folder, uid, now())?,
+                _ => store.suspect_letters(account_id, folder, &left)?,
+            }
+            missed.note(&left, &e);
+            return Err(e);
+        }
+        Err(e) => return Err(e),
+    };
+    let mut pairs = insert_headers(store, account_id, folder, headers)?;
+    if left.is_empty() {
+        return Ok(pairs);
+    }
+    let live = imap::live_uids(conn, &left).await?;
+    if let ([_], [uid]) = (uids, &live[..]) {
+        store.miss_letter(account_id, folder, *uid, now())?;
+        missed.note(&live, &why);
+        return Ok(pairs);
+    }
+    let mut in_a_row = 0;
+    for uid in live {
+        match ask_alone(conn, uid).await {
+            Ok(Asked::Came(header)) => {
+                pairs.extend(insert_headers(store, account_id, folder, vec![*header])?);
+                in_a_row = 0;
+            }
+            Ok(Asked::Gone) => {}
+            Ok(Asked::Missed(e)) => {
+                store.miss_letter(account_id, folder, uid, now())?;
+                missed.note(&[uid], &e);
+                in_a_row += 1;
+                if in_a_row == MISSED_IN_A_ROW {
+                    return Err(e);
+                }
+            }
+            Err(e) => {
+                if e.is_unreadable_answer() {
+                    store.miss_letter(account_id, folder, uid, now())?;
+                    missed.note(&[uid], &e);
+                }
+                return Err(e);
+            }
+        }
+    }
+    Ok(pairs)
+}
+
+/// A refusal that may be about one letter of those asked for, as against a server that says
+/// "not now" to everything. The code decides, not the words: "over the size limit" is about
+/// the letter.
+fn is_letters_fault(e: &Error) -> bool {
+    const NOT_NOW: &[&str] = &[
+        "[UNAVAILABLE]",
+        "[INUSE]",
+        "[OVERQUOTA]",
+        "[TRYAGAIN]",
+        "[LIMIT]",
+        "[THROTTLED]",
+    ];
+    let Error::Imap(async_imap::error::Error::No(m) | async_imap::error::Error::Bad(m)) = e else {
+        return false;
+    };
+    let answer = m.to_ascii_uppercase();
+    !NOT_NOW.iter().any(|code| answer.contains(code))
+}
+
+enum Asked {
+    Came(Box<FetchedHeader>),
+    /// Not on the server any more.
+    Gone,
+    Missed(Error),
+}
+
+async fn ask_alone(conn: &mut Conn, uid: u32) -> Result<Asked> {
+    let (mut headers, end) = imap::fetch_headers(conn, &[uid]).await;
+    let why = match end {
+        Ok(()) => imap::omitted(),
+        Err(e) if is_letters_fault(&e) => e,
+        Err(e) => return Err(e),
+    };
+    if let Some(header) = headers.pop() {
+        return Ok(Asked::Came(Box::new(header)));
+    }
+    Ok(match imap::live_uids(conn, &[uid]).await?[..] {
+        [] => Asked::Gone,
+        _ => Asked::Missed(why),
+    })
+}
+
+/// Asks again for the letters of the selected folder that earlier passes did not get. Returns how
+/// many came. The pass has read all the rest by now, so a failure of the server ends only the
+/// asking; a connection it spoiled is marked broken.
+async fn retry_missed(
+    conn: &mut Conn,
+    store: &Store,
+    account_id: &str,
+    folder: &str,
+    missed: &mut Missed,
+) -> Result<usize> {
+    if conn.broken {
+        return Ok(0);
+    }
+    let mut pairs = Vec::new();
+    let due = store.missed_due(account_id, folder, now(), &missed.uids)?;
+    let mut in_a_row = 0;
+    for uid in due.into_iter().take(BATCH) {
+        match ask_alone(conn, uid).await {
+            Ok(Asked::Came(header)) => {
+                pairs.extend(insert_headers(store, account_id, folder, vec![*header])?);
+                store.settle_letter(account_id, folder, uid)?;
+                in_a_row = 0;
+            }
+            Ok(Asked::Gone) => store.settle_letter(account_id, folder, uid)?,
+            Ok(Asked::Missed(e)) => {
+                store.miss_letter(account_id, folder, uid, now())?;
+                missed.note(&[uid], &e);
+                in_a_row += 1;
+                if in_a_row == MISSED_IN_A_ROW {
+                    break;
+                }
+            }
+            Err(e) => {
+                // A lost link counts too: the letter may be what loses it.
+                store.miss_letter(account_id, folder, uid, now())?;
+                missed.note(&[uid], &e);
+                conn.broken |= e.link_lost();
+                break;
+            }
+        }
+    }
+    read_previews(conn, store, folder, &pairs).await?;
+    Ok(pairs.len())
+}
+
+fn insert_headers(
+    store: &Store,
+    account_id: &str,
+    folder: &str,
+    mut headers: Vec<FetchedHeader>,
+) -> Result<Vec<(i64, u32)>> {
     let msgs: Vec<NewMessage<'_>> = headers
         .iter_mut()
         .filter(|f| !f.flags.deleted)
@@ -413,7 +636,7 @@ async fn cache_headers(
 /// the connection out of step marks it broken, so the worker takes a fresh one instead of
 /// reading the tail of the old answer.
 async fn read_previews(conn: &mut Conn, store: &Store, folder: &str, pairs: &[(i64, u32)]) -> Result<()> {
-    if pairs.is_empty() {
+    if pairs.is_empty() || conn.broken {
         return Ok(());
     }
     let uids: Vec<u32> = pairs.iter().map(|(_, uid)| *uid).collect();
@@ -482,7 +705,7 @@ pub async fn search_server(
     }
     let known: HashSet<u32> = store.known_uids(account_id, folder)?.into_iter().collect();
     let missing: Vec<u32> = uids.iter().copied().filter(|u| !known.contains(u)).collect();
-    fetch_headers(conn, store, account_id, folder, &missing).await?;
+    fetch_missing(conn, store, account_id, folder, &missing).await?;
     found_rows(store, account_id, folder, &q, &uids)
 }
 
@@ -573,6 +796,20 @@ mod tests {
             "the letter's text is not in the log: {line}"
         );
         assert!(!line.contains("BODY[1]"), "the answer is not in the log: {line}");
+    }
+
+    #[test]
+    fn letters_not_given_leave_one_line_without_their_text() {
+        let answer = "Error(Error { input: [66], code: Tag }) during parsing of \"* 1 FETCH (Секретное письмо\"";
+        let e = Error::Imap(async_imap::error::Error::Io(std::io::Error::other(answer)));
+        let mut missed = Missed::default();
+        missed.note(&[1, 2], &e);
+        missed.note(&[2, 3], &e);
+        let line = logged(|| missed.warn("INBOX"));
+        assert_eq!(line.matches("WARN").count(), 1, "{line}");
+        assert!(line.contains("INBOX") && line.contains("count=3"), "{line}");
+        assert!(!line.contains("Секретное") && !line.contains("FETCH"), "{line}");
+        assert_eq!(logged(|| Missed::default().warn("INBOX")), "");
     }
 
     fn folder(name: &str) -> Folder {

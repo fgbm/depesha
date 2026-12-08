@@ -711,12 +711,11 @@ async fn a_new_uidvalidity_discards_headers_committed_by_an_interrupted_pass() {
 }
 
 #[tokio::test]
-async fn a_header_fetch_missing_live_data_keeps_the_checkpoint() {
+async fn a_header_fetch_missing_live_data_asks_for_the_letters_again() {
     let fx = Fixture::new("CONDSTORE QRESYNC", &[("INBOX", 2)]).await;
     let mut conn = fx.connect().await;
     let store = store_with(&["INBOX"]);
     sync(&mut conn, &store, "INBOX").await;
-    let before = store.modseq_mark("a", "INBOX").unwrap();
     fx.with("INBOX", |m| {
         m.add(&[]);
         m.add(&[]);
@@ -724,22 +723,18 @@ async fn a_header_fetch_missing_live_data_keeps_the_checkpoint() {
     fx.server.lock().unwrap().fetch_reply =
         Some(("UID FETCH 3:4 ", WireReply::Complete("* 3 FETCH (UID 3 FLAGS ())\r\n")));
 
-    let result = sync::sync_folder(&mut conn, &store, "a", "INBOX", options()).await;
-
-    assert_eq!(store.known_uids("a", "INBOX").unwrap(), [1, 2]);
-    assert_eq!(store.folder_state("a", "INBOX").unwrap(), (7, 2));
-    assert_eq!(store.modseq_mark("a", "INBOX").unwrap(), before);
-    assert!(result.is_err(), "{result:?}");
     assert_eq!(sync(&mut conn, &store, "INBOX").await.added, 2);
+    assert_eq!(store.known_uids("a", "INBOX").unwrap(), [1, 2, 3, 4]);
+    assert_eq!(store.folder_state("a", "INBOX").unwrap(), (7, 4));
+    assert_eq!(store.missed_letters("a", "INBOX").unwrap(), [0; 0]);
 }
 
 #[tokio::test]
-async fn a_partial_header_literal_keeps_the_checkpoint() {
+async fn a_partial_header_literal_is_not_taken_for_the_letter() {
     let fx = Fixture::new("CONDSTORE QRESYNC", &[("INBOX", 1)]).await;
     let mut conn = fx.connect().await;
     let store = store_with(&["INBOX"]);
     sync(&mut conn, &store, "INBOX").await;
-    let before = store.modseq_mark("a", "INBOX").unwrap();
     fx.with("INBOX", |m| {
         m.add(&[]);
     });
@@ -748,12 +743,9 @@ async fn a_partial_header_literal_keeps_the_checkpoint() {
         WireReply::Complete("* 2 FETCH (UID 2 FLAGS () BODY[HEADER]<0> {11}\r\nSubject: Pa)\r\n"),
     ));
 
-    let result = sync::sync_folder(&mut conn, &store, "a", "INBOX", options()).await;
-
+    assert_eq!(sync(&mut conn, &store, "INBOX").await.added, 0);
     assert_eq!(store.known_uids("a", "INBOX").unwrap(), [1]);
-    assert_eq!(store.folder_state("a", "INBOX").unwrap(), (7, 1));
-    assert_eq!(store.modseq_mark("a", "INBOX").unwrap(), before);
-    assert!(result.is_err(), "{result:?}");
+    assert_eq!(store.missed_letters("a", "INBOX").unwrap(), [2]);
     assert_eq!(sync(&mut conn, &store, "INBOX").await.added, 1);
 }
 

@@ -418,6 +418,19 @@ impl Error {
         )
     }
 
+    /// The answer came whole and the parser refused it: not a broken link, though the connection
+    /// is out of step. async-imap gives this error no kind of its own, only words, which quote
+    /// the answer.
+    pub fn is_unreadable_answer(&self) -> bool {
+        let Self::Imap(async_imap::error::Error::Io(io)) = self else {
+            return false;
+        };
+        let words = io.to_string();
+        io.kind() == std::io::ErrorKind::Other
+            && (words.starts_with("Error(") || words.starts_with("Failure("))
+            && words.contains(" during parsing of ")
+    }
+
     /// Worth trying again later rather than giving up on: the errors a return of waiting
     /// letters meets that say "not now" — the mailbox is paused until its settings are
     /// fixed, the login was refused, Exchange is busy, the folder is busy or locked

@@ -1828,22 +1828,24 @@ fn fetched_header(attrs: &[AttributeValue<'_>], uids: &[u32], receiver: &Receive
     })
 }
 
-pub(crate) async fn fetch_headers(conn: &mut Conn, uids: &[u32]) -> Result<Vec<FetchedHeader>> {
+/// The headers that came and how the command ended: a refusal or an unreadable answer may
+/// follow letters that are good.
+pub(crate) async fn fetch_headers(conn: &mut Conn, uids: &[u32]) -> (Vec<FetchedHeader>, Result<()>) {
     let command = format!(
         "UID FETCH {} (UID FLAGS RFC822.SIZE INTERNALDATE BODY.PEEK[HEADER])",
         uid_set(uids)
     );
     let mut headers = Vec::new();
     let receiver = &conn.receiver;
-    run_checked(&mut conn.session, command, |resp| {
+    let end = run_checked(&mut conn.session, command, |resp| {
         if let Response::Fetch(_, attrs) = resp
             && let Some(header) = fetched_header(attrs, uids, receiver)
         {
             headers.push(header);
         }
     })
-    .await?;
-    Ok(headers)
+    .await;
+    (headers, end)
 }
 
 /// How many of the newest letters of a folder are read when the server can search it for
@@ -2192,16 +2194,31 @@ pub(crate) async fn verify_missing_uids(conn: &mut Conn, uids: &[u32]) -> Result
 }
 
 async fn verify_absent(conn: &mut Conn, uids: &[u32], filter: &str) -> Result<()> {
-    const UID_VERIFY_BATCH: usize = 80;
-    for batch in uids.chunks(UID_VERIFY_BATCH) {
-        if !uid_search(conn, &format!("UID {}{filter}", uid_set(batch)))
-            .await?
-            .is_empty()
-        {
-            return Err(Error::Protocol("UID FETCH omitted data for a live message".into()));
-        }
+    if present(conn, uids, filter).await?.is_empty() {
+        Ok(())
+    } else {
+        Err(omitted())
     }
-    Ok(())
+}
+
+/// Those of `uids` the selected folder still holds.
+pub(crate) async fn live_uids(conn: &mut Conn, uids: &[u32]) -> Result<Vec<u32>> {
+    let mut live = present(conn, uids, " UNDELETED").await?;
+    live.retain(|uid| uids.contains(uid));
+    Ok(live)
+}
+
+pub(crate) fn omitted() -> Error {
+    Error::Protocol("UID FETCH omitted data for a live message".into())
+}
+
+async fn present(conn: &mut Conn, uids: &[u32], filter: &str) -> Result<Vec<u32>> {
+    const UID_VERIFY_BATCH: usize = 80;
+    let mut found = Vec::new();
+    for batch in uids.chunks(UID_VERIFY_BATCH) {
+        found.extend(uid_search(conn, &format!("UID {}{filter}", uid_set(batch))).await?);
+    }
+    Ok(found)
 }
 
 /// Server-side search in one folder (IMAP `SEARCH TEXT`): subject, addresses and body,
