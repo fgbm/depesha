@@ -16,8 +16,17 @@ pub trait Host: Send + Sync + 'static {
     fn reader(&self) -> Option<Arc<Reader>>;
     /// The whole letter, downloaded when the cache does not have it; the error is a phrase for the agent.
     fn raw(&self, row: &MessageRow) -> BoxFuture<Result<Vec<u8>, String>>;
-    /// The mailbox's own server vouched for the letter's sender.
-    fn confirmed(&self, row: &MessageRow, raw: &[u8]) -> bool;
+    fn sender(&self, row: &MessageRow, raw: &[u8]) -> Sender;
+}
+
+/// Who stands behind the From address of a letter.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Sender {
+    /// The user: a letter of Sent or Drafts.
+    User,
+    /// The mailbox's own server vouched for the address.
+    Confirmed,
+    Unconfirmed,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

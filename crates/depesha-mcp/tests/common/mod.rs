@@ -13,7 +13,7 @@ use depesha_core::{
     message::{index_text, parse_summary},
     store::{LetterId, MessageRow, NewMessage, Reader, Store},
 };
-use depesha_mcp::{BoxFuture, Call, Client, Host, Level, Mailbox, Server, hash};
+use depesha_mcp::{BoxFuture, Call, Client, Host, Level, Mailbox, Sender, Server, hash};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::TcpStream,
@@ -172,10 +172,12 @@ impl Host for Fake {
         let found = self.downloads.lock().unwrap().get(&row.id).cloned();
         Box::pin(async move { found.unwrap_or_else(|| Err("no such download".into())) })
     }
-    fn confirmed(&self, row: &MessageRow, _raw: &[u8]) -> bool {
-        row.from
-            .as_ref()
-            .is_some_and(|Addr { email, .. }| self.confirmed.lock().unwrap().contains(email))
+    fn sender(&self, row: &MessageRow, _raw: &[u8]) -> Sender {
+        match &row.from {
+            _ if row.folder == "Sent" => Sender::User,
+            Some(Addr { email, .. }) if self.confirmed.lock().unwrap().contains(email) => Sender::Confirmed,
+            _ => Sender::Unconfirmed,
+        }
     }
 }
 

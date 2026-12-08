@@ -19,7 +19,7 @@ use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
 use crate::{
-    host::{Host, Mailbox},
+    host::{Host, Mailbox, Sender},
     letters::{self, PART, THREAD_PART},
 };
 
@@ -123,7 +123,7 @@ async fn blocking<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) 
 struct Seen {
     view: MessageView,
     visible: Visible,
-    confirmed: bool,
+    sender: Sender,
 }
 
 pub struct Env {
@@ -155,10 +155,7 @@ impl Env {
         match blocking(move || cache.body(id, &accounts)).await? {
             Ok(Some(raw)) => Ok(raw),
             Ok(None) => self.host.raw(row).await,
-            Err(error) => {
-                tracing::warn!(%error, "mcp: the cached letter could not be read");
-                self.host.raw(row).await
-            }
+            Err(error) => Err(failed(error)),
         }
     }
 
@@ -168,7 +165,7 @@ impl Env {
             let view = message::parse_view(&raw, false).map_err(|_| "This letter is damaged and cannot be read.")?;
             Ok::<_, &str>(Seen {
                 visible: visible::of_message(&view),
-                confirmed: host.confirmed(&row, &raw),
+                sender: host.sender(&row, &raw),
                 view,
             })
         })
@@ -283,7 +280,7 @@ impl Env {
     }
 
     fn header(&self, row: &MessageRow, seen: &Seen) -> String {
-        let mut out = format!("From: {}\n", sender(row, seen.confirmed));
+        let mut out = format!("{}{}", from_line(row), check_line(seen.sender));
         out.push_str(&format!("To: {}\n", letters::addrs(&row.to)));
         if !row.cc.is_empty() {
             out.push_str(&format!("Cc: {}\n", letters::addrs(&row.cc)));
@@ -367,8 +364,10 @@ impl Env {
                 Ok(raw) => self.look(letter, raw).await,
                 Err(why) => Err(format!("[could not be downloaded: {why}]")),
             };
-            let confirmed = body.as_ref().is_ok_and(|s| s.confirmed);
-            out.push_str(&format!("From: {}\n", sender(letter, confirmed)));
+            out.push_str(&from_line(letter));
+            if let Ok(seen) = &body {
+                out.push_str(check_line(seen.sender));
+            }
             out.push_str(&format!(
                 "To: {}\nDate: {}\n",
                 letters::addrs(&letter.to),
@@ -471,12 +470,17 @@ fn sniff(bytes: &[u8]) -> Option<&'static str> {
     }
 }
 
-fn sender(row: &MessageRow, confirmed: bool) -> String {
+fn from_line(row: &MessageRow) -> String {
     let who = row.from.as_ref().map_or_else(|| "(unknown)".to_owned(), letters::addr);
-    if confirmed {
-        format!("{who} (confirmed by the mailbox's server)")
-    } else {
-        format!("{who} (NOT confirmed: anyone could have written this address)")
+    format!("From: {who}\n")
+}
+
+/// On a line of its own: the sender's name may say anything, but never ends its line.
+fn check_line(sender: Sender) -> &'static str {
+    match sender {
+        Sender::User => "Sender check: written by the user\n",
+        Sender::Confirmed => "Sender check: confirmed by the mailbox's server\n",
+        Sender::Unconfirmed => "Sender check: NOT confirmed, anyone could have written this address\n",
     }
 }
 

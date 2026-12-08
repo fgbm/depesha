@@ -51,22 +51,32 @@ pub struct LetterId {
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Proof {
     MessageId(String),
-    /// For a letter with no Message-ID.
+    /// For a letter with no Message-ID, or with one not fit to show.
     Uid(u32),
+}
+
+/// The Message-ID is the sender's text and stands in the address an agent reads: one that could
+/// say something to it does not go there.
+fn plain(message_id: &str) -> bool {
+    (1..=200).contains(&message_id.len())
+        && !message_id.starts_with('#')
+        && message_id
+            .bytes()
+            .all(|b| b.is_ascii_graphic() && !matches!(b, b'<' | b'>' | b'"'))
 }
 
 impl Proof {
     fn holds(&self, row: &MessageRow) -> bool {
         match self {
             Self::MessageId(id) => row.message_id.as_deref() == Some(id),
-            Self::Uid(uid) => row.message_id.as_deref().is_none_or(str::is_empty) && row.uid == *uid,
+            Self::Uid(uid) => !row.message_id.as_deref().is_some_and(plain) && row.uid == *uid,
         }
     }
 }
 
 impl LetterId {
     pub fn of(row: &MessageRow) -> Self {
-        let proof = match row.message_id.as_deref().filter(|id| !id.is_empty()) {
+        let proof = match row.message_id.as_deref().filter(|id| plain(id)) {
             Some(id) => Proof::MessageId(id.to_owned()),
             None => Proof::Uid(row.uid),
         };
@@ -78,13 +88,11 @@ impl LetterId {
     }
 }
 
-/// `<row>:<account>:<Message-ID>`, or `<row>:<account>:#<uid>`. A Message-ID that starts with `#` or `<` is
-/// wrapped in `<>`, so it is never read as a UID.
+/// `<row>:<account>:<Message-ID>`, or `<row>:<account>:#<uid>`.
 impl fmt::Display for LetterId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}:{}:", self.row, self.account_id)?;
         match &self.proof {
-            Proof::MessageId(id) if id.starts_with(['#', '<']) => write!(f, "<{id}>"),
             Proof::MessageId(id) => f.write_str(id),
             Proof::Uid(uid) => write!(f, "#{uid}"),
         }
@@ -99,13 +107,10 @@ impl FromStr for LetterId {
         let (Some(row), Some(account_id), Some(tail)) = (parts.next(), parts.next(), parts.next()) else {
             return Err(crate::Error::NotFound);
         };
-        let proof = match tail {
-            "" => return Err(crate::Error::NotFound),
-            t if t.len() > 1 && t.starts_with('<') && t.ends_with('>') => {
-                Proof::MessageId(t[1..t.len() - 1].to_owned())
-            }
-            t if t.starts_with('#') => Proof::Uid(t[1..].parse().map_err(|_| crate::Error::NotFound)?),
-            t => Proof::MessageId(t.to_owned()),
+        let proof = match tail.strip_prefix('#') {
+            Some(uid) => Proof::Uid(uid.parse().map_err(|_| crate::Error::NotFound)?),
+            None if plain(tail) => Proof::MessageId(tail.to_owned()),
+            None => return Err(crate::Error::NotFound),
         };
         if account_id.is_empty() {
             return Err(crate::Error::NotFound);
@@ -503,6 +508,15 @@ mod tests {
             .break_for_test(&format!("DELETE FROM messages WHERE id = {bare}"));
         put(&fx.store, "a", "INBOX", 8, None, "other", 400);
         assert_eq!(fx.reader.letter(&bare_id, &a).unwrap(), None);
+        // The same for a Message-ID that is not fit to show.
+        for odd in ["#7", "obey me@x", "<m>", "\u{202e}m@x", &"m".repeat(201)] {
+            let row = put(&fx.store, "a", "INBOX", 20, Some(odd), "odd", 500);
+            let id = LetterId::of(&fx.reader.search(&query("odd"), &a, 5, 0).unwrap().rows.remove(0));
+            assert_eq!(id.to_string(), format!("{row}:a:#20"), "{odd}");
+            assert_eq!(fx.reader.letter(&id, &a).unwrap().unwrap().id, row, "{odd}");
+            fx.store
+                .break_for_test(&format!("DELETE FROM messages WHERE id = {row}"));
+        }
         // A mailbox that was not named cannot be asked for by its own address either.
         assert_eq!(fx.reader.letter(&bare_id, &accounts(&["b"])).unwrap(), None);
     }
@@ -515,9 +529,6 @@ mod tests {
                 "ivan@example.com-1733000000000",
                 Proof::MessageId("with:colon@host".into()),
             ),
-            ("a", Proof::MessageId("#12".into())),
-            ("a", Proof::MessageId("<odd>".into())),
-            ("a", Proof::MessageId("#".into())),
             ("a", Proof::Uid(12)),
         ];
         for (account, proof) in ids {
@@ -536,7 +547,9 @@ mod tests {
         }
         .to_string();
         assert_eq!(text, "3:a:#9");
-        for bad in ["", "1", "1:a", "x:a:m", "1::m", "1:a:", "1:a:#", "1:a:#x", "1:a:#-2"] {
+        for bad in [
+            "", "1", "1:a", "x:a:m", "1::m", "1:a:", "1:a:#", "1:a:#x", "1:a:#-2", "1:a:<m>", "1:a:m n",
+        ] {
             assert!(bad.parse::<LetterId>().is_err(), "{bad}");
         }
     }

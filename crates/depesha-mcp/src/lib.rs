@@ -9,5 +9,5 @@ mod server;
 mod tools;
 
 pub use access::{Client, Grant, Level, hash, issue};
-pub use host::{BoxFuture, Call, Host, Mailbox, Outcome};
+pub use host::{BoxFuture, Call, Host, Mailbox, Outcome, Sender};
 pub use server::Server;
