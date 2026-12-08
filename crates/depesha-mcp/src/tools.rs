@@ -275,7 +275,7 @@ impl Tools {
         context: RequestContext<RoleServer>,
     ) -> (Outcome, Result<CallToolResponse, ErrorData>) {
         let cancelled = context.ct.clone();
-        let writes = level_of(&request.name) == Some(Level::Write);
+        let writes = level_of(&request.name).is_some_and(|level| level > Level::Read);
         let call = self.router.call(ToolCallContext::new(self, request, context));
         // A change is brought to its end, so that the journal tells what happened.
         if writes {

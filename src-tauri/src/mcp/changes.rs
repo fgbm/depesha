@@ -1,6 +1,6 @@
 //! What an agent with the right to write does to the mail: the work of `Host::change` and `Host::undo`.
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
 
 use depesha_core::ErrorKind;
@@ -109,6 +109,19 @@ fn unchanged(old: &MessageRow, fresh: Option<&MessageRow>) -> bool {
     })
 }
 
+fn still_there(state: &AppState, rows: &[MessageRow]) -> bool {
+    let ids: Vec<i64> = rows.iter().map(|r| r.id).collect();
+    match state.store.get_many_at(&ids) {
+        Ok(fresh) => rows
+            .iter()
+            .all(|row| unchanged(row, fresh.iter().map(|(r, _)| r).find(|r| r.id == row.id))),
+        Err(e) => {
+            tracing::debug!(error = %e, "mcp: the letters were not read again");
+            false
+        }
+    }
+}
+
 /// The mailbox works and is not waiting for the user to fix it.
 fn running(state: &AppState, account: &str) -> bool {
     state.worker(account).is_ok_and(|w| !w.is_paused())
@@ -151,26 +164,22 @@ async fn run(app: &AppHandle, client: &Grant, rows: Vec<MessageRow>, change: Cha
     {
         return Err(SNOOZING_OFF.to_owned());
     }
-    let ids: Vec<i64> = rows.iter().map(|r| r.id).collect();
-    let fresh = state.store.get_many_at(&ids).map_err(|e| {
-        tracing::debug!(error = %e, "mcp: the letters were not read again");
-        CHANGED_MEANWHILE.to_owned()
-    })?;
+    // A folder is named only for the letters of one mailbox.
+    let account = rows.first().map(|r| r.account_id.clone());
     let mut groups: BTreeMap<(String, String), Vec<MessageRow>> = BTreeMap::new();
-    let mut stale: BTreeSet<(String, String)> = BTreeSet::new();
     for row in rows {
-        let key = (row.account_id.clone(), row.folder.clone());
-        if !unchanged(&row, fresh.iter().map(|(r, _)| r).find(|r| r.id == row.id)) {
-            stale.insert(key.clone());
-        }
-        groups.entry(key).or_default().push(row);
+        groups
+            .entry((row.account_id.clone(), row.folder.clone()))
+            .or_default()
+            .push(row);
     }
     let (mut letters, mut moved, mut left, mut any) = (0, Vec::new(), None, false);
     for (key, group) in groups {
-        let done = if stale.contains(&key) {
-            Err(CHANGED_MEANWHILE.to_owned())
-        } else {
+        // Looked at anew for each group: the one before may have taken its time at the server.
+        let done = if still_there(&state, &group) {
             do_group(app, &state, &change, &key, &group).await
+        } else {
+            Err(CHANGED_MEANWHILE.to_owned())
         };
         match done {
             Ok(d) => {
@@ -189,19 +198,26 @@ async fn run(app: &AppHandle, client: &Grant, rows: Vec<MessageRow>, change: Cha
     moved.retain(|m| !m.message_ids.is_empty());
     let action = (!moved.is_empty()).then(|| lock(&state.mcp.undos).push(&client.client_id, moved));
     if letters > 0 {
-        tell(&state, client, &change, letters, action);
+        tell(&state, client, &change, account, letters, action);
     }
     Ok(Changed { letters, action, left })
 }
 
-fn tell(state: &AppState, client: &Grant, change: &Change, letters: usize, action: Option<u64>) {
+fn tell(
+    state: &AppState,
+    client: &Grant,
+    change: &Change,
+    account: Option<String>,
+    letters: usize,
+    action: Option<u64>,
+) {
     let (to, folder, until) = match change {
         Change::Mark { .. } => return,
         Change::Move(Target::Archive) => ("archive", None, None),
         Change::Move(Target::Inbox) => ("inbox", None, None),
         Change::Move(Target::Trash) => ("trash", None, None),
         Change::Move(Target::Spam) => ("spam", None, None),
-        Change::Move(Target::Folder(name)) => ("folder", Some(name.clone()), None),
+        Change::Move(Target::Folder(name)) => ("folder", Some(json!({ "account_id": account, "name": name })), None),
         Change::Snooze { until } => ("snoozed", None, Some(*until)),
     };
     state.emit_main(
