@@ -2300,8 +2300,8 @@ struct LeftOut(HashMap<i64, LeftOutLetter>);
 struct LeftOutLetter {
     until: Instant,
     tries: u32,
-    // The server has not answered, and any letter of the batch may be why.
-    unanswered: bool,
+    // Times the server did not answer: any letter of the batch may be why.
+    unanswered: u32,
 }
 
 impl LeftOut {
@@ -2310,11 +2310,11 @@ impl LeftOut {
             let letter = self.0.entry(*id).or_insert(LeftOutLetter {
                 until: now,
                 tries: 0,
-                unanswered: true,
+                unanswered: 0,
             });
             letter.until = now + LEFT_OUT_FOR.saturating_mul(1 << letter.tries.min(5)).min(LEFT_OUT_MAX);
             letter.tries += 1;
-            letter.unanswered = true;
+            letter.unanswered += 1;
         }
     }
 
@@ -2324,7 +2324,7 @@ impl LeftOut {
             if let Some(letter) = self.0.get_mut(id) {
                 letter.until = now;
                 letter.tries -= 1;
-                letter.unanswered = false;
+                letter.unanswered = letter.unanswered.saturating_sub(1);
             }
         }
     }
@@ -2332,7 +2332,7 @@ impl LeftOut {
     fn answered(&mut self, ids: &[i64]) {
         for id in ids {
             if let Some(letter) = self.0.get_mut(id) {
-                letter.unanswered = false;
+                letter.unanswered = 0;
             }
         }
     }
@@ -2345,7 +2345,7 @@ impl LeftOut {
 
     /// A letter of a batch the server did not answer goes alone: the others came to no harm.
     fn narrow(&self, batch: &mut OfflineBatch) {
-        let unanswered = |id| self.0.get(id).is_some_and(|letter| letter.unanswered);
+        let unanswered = |id| self.0.get(id).is_some_and(|letter| letter.unanswered > 0);
         let together = batch.messages.iter().take_while(|(id, ..)| !unanswered(id)).count();
         if together.max(1) < batch.messages.len() {
             batch.messages.truncate(together.max(1));
@@ -3060,6 +3060,26 @@ mod tests {
         assert_eq!(narrowed(&[1, 2, 3, 4]), (vec![1], true));
         assert_eq!(narrowed(&[2, 3, 4]), (vec![2], true));
         assert_eq!(narrowed(&[3]), (vec![3], false));
+    }
+
+    #[test]
+    fn a_lost_link_does_not_put_an_unanswered_letter_back_with_the_others() {
+        let mut left_out = LeftOut::default();
+        let alone = |left_out: &LeftOut| {
+            let mut batch = OfflineBatch {
+                messages: [1, 2, 3].map(|id| (id, "INBOX".into(), 1, 1)).into(),
+                has_more: false,
+            };
+            left_out.narrow(&mut batch);
+            batch.messages.len() == 1
+        };
+        left_out.add(&[1, 2, 3], Instant::now());
+        left_out.undo(&[1, 2, 3], Instant::now());
+        assert!(!alone(&left_out));
+        left_out.add(&[1], Instant::now());
+        left_out.add(&[1], Instant::now());
+        left_out.undo(&[1], Instant::now());
+        assert!(alone(&left_out));
     }
 
     #[test]
