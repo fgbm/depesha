@@ -136,7 +136,7 @@ impl Background {
     pub fn outbox_end(&self) {
         let before = self
             .sending
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| n.checked_sub(1));
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |n| n.checked_sub(1));
         if before == Ok(1) {
             self.sent_idle.notify_waiters();
         }
