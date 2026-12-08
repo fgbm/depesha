@@ -116,7 +116,7 @@
   {/if}
 
   {#if view.clients.length === 0}
-    <div class="empty"><b>{ctx.t(S.emptyTitle)}</b><br />{ctx.t(S.emptyText)}</div>
+    {#if !adding}<div class="empty"><b>{ctx.t(S.emptyTitle)}</b><br />{ctx.t(S.emptyText)}</div>{/if}
   {:else}
     <div class="list" bind:this={list}>
       {#each view.clients as c, i (c.id)}

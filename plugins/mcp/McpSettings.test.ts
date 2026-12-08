@@ -124,6 +124,7 @@ describe("connecting an agent", () => {
     flushSync();
     const submit = button("Подключить");
     expect(submit.disabled).toBe(true);
+    expect(document.body.textContent).not.toContain("Агентов пока нет.");
     expect(document.body.textContent).toContain("Выберите хотя бы один ящик");
     expect((document.querySelector("#mcp-name") as HTMLInputElement).value).toBe("Claude Code");
     const box = document.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
