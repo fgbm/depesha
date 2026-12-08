@@ -19,12 +19,13 @@ use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
 use crate::{
+    access::Grant,
     host::{Host, Mailbox, Sender},
     letters::{self, PART, THREAD_PART},
 };
 
 pub const NO_LETTER: &str = "No such letter, or you may not see it. Search again.";
-const LOCKED: &str = "Depesha is locked or still starting. Try again later.";
+pub(crate) const LOCKED: &str = "Depesha is locked or still starting. Try again later.";
 const NO_MAILBOX: &str = "No such mailbox, or you may not see it. Call list_mailboxes.";
 const NO_ATTACHMENT: &str = "No such attachment.";
 const CANNOT_READ: &str = "This kind of file cannot be read here. Ask the user to open it in Depesha.";
@@ -39,18 +40,24 @@ const IMAGE_MOST: usize = 3 << 20;
 
 /// What a call tells the journal.
 #[derive(Clone, Default)]
-pub struct Note(Arc<Mutex<(Option<String>, u32)>>);
+pub struct Note(Arc<Mutex<Noted>>);
+
+type Noted = (Option<String>, u32, Option<u64>);
 
 impl Note {
-    fn mailbox(&self, id: &str) {
+    pub(crate) fn mailbox(&self, id: &str) {
         self.0.lock().unwrap_or_else(PoisonError::into_inner).0 = Some(id.to_owned());
     }
 
-    fn letters(&self, count: usize) {
+    pub(crate) fn letters(&self, count: usize) {
         self.0.lock().unwrap_or_else(PoisonError::into_inner).1 = u32::try_from(count).unwrap_or(u32::MAX);
     }
 
-    pub fn taken(&self) -> (Option<String>, u32) {
+    pub(crate) fn action(&self, action: Option<u64>) {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).2 = action;
+    }
+
+    pub fn taken(&self) -> (Option<String>, u32, Option<u64>) {
         self.0.lock().unwrap_or_else(PoisonError::into_inner).clone()
     }
 }
@@ -106,16 +113,16 @@ pub fn done(out: Out) -> CallToolResult {
     }
 }
 
-fn text(text: String) -> Out {
+pub(crate) fn text(text: String) -> Out {
     Ok(vec![ContentBlock::text(text)])
 }
 
-fn failed(error: impl Display) -> String {
+pub(crate) fn failed(error: impl Display) -> String {
     tracing::warn!(%error, "mcp: reading the mail failed");
     FAILED.to_owned()
 }
 
-async fn blocking<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> Result<T, String> {
+pub(crate) async fn blocking<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> Result<T, String> {
     tokio::task::spawn_blocking(work).await.map_err(failed)
 }
 
@@ -128,30 +135,30 @@ struct Seen {
 
 pub struct Env {
     pub host: Arc<dyn Host>,
-    pub accounts: Vec<String>,
+    pub grant: Grant,
     pub note: Note,
 }
 
 impl Env {
-    fn reader(&self) -> Result<Arc<Reader>, String> {
+    pub(crate) fn reader(&self) -> Result<Arc<Reader>, String> {
         self.host.reader().ok_or_else(|| LOCKED.to_owned())
     }
 
-    fn mailboxes(&self) -> Vec<Mailbox> {
+    pub(crate) fn mailboxes(&self) -> Vec<Mailbox> {
         let mut seen = self.host.mailboxes();
-        seen.retain(|m| self.accounts.contains(&m.id));
+        seen.retain(|m| self.grant.accounts.contains(&m.id));
         seen
     }
 
-    async fn find(&self, reader: &Arc<Reader>, id: &str) -> Result<MessageRow, String> {
+    pub(crate) async fn find(&self, reader: &Arc<Reader>, id: &str) -> Result<MessageRow, String> {
         let id: LetterId = id.trim().parse().map_err(|_| NO_LETTER.to_owned())?;
-        let (reader, accounts) = (reader.clone(), self.accounts.clone());
+        let (reader, accounts) = (reader.clone(), self.grant.accounts.clone());
         let row = blocking(move || reader.letter(&id, &accounts)).await?.map_err(failed)?;
         row.ok_or_else(|| NO_LETTER.to_owned())
     }
 
     async fn raw(&self, reader: &Arc<Reader>, row: &MessageRow) -> Result<Vec<u8>, String> {
-        let (cache, accounts, id) = (reader.clone(), self.accounts.clone(), row.id);
+        let (cache, accounts, id) = (reader.clone(), self.grant.accounts.clone(), row.id);
         match blocking(move || cache.body(id, &accounts)).await? {
             Ok(Some(raw)) => Ok(raw),
             Ok(None) => {
@@ -185,7 +192,11 @@ impl Env {
 
     pub async fn list_mailboxes(&self) -> Out {
         let reader = self.reader()?;
-        let accounts = self.accounts.clone();
+        let accounts = self.grant.accounts.clone();
+        let labels = {
+            let (reader, accounts) = (reader.clone(), accounts.clone());
+            blocking(move || reader.labels(&accounts)).await?.map_err(failed)?
+        };
         let folders = blocking(move || reader.folders(&accounts)).await?.map_err(failed)?;
         let shown: Vec<Value> = self
             .mailboxes()
@@ -209,12 +220,21 @@ impl Env {
                         one.into()
                     })
                     .collect();
-                json!({
+                let mut one = json!({
                     "id": m.id,
                     "name": visible::line(&m.name),
                     "email": visible::line(&m.email),
                     "folders": own,
-                })
+                });
+                let names: Vec<String> = labels
+                    .iter()
+                    .filter(|(account, label)| *account == m.id && !label.stripping)
+                    .map(|(_, label)| visible::line(&label.name))
+                    .collect();
+                if !names.is_empty() {
+                    one["labels"] = names.into();
+                }
+                one
             })
             .collect();
         text(Value::Array(shown).to_string())
@@ -236,19 +256,28 @@ impl Env {
             Some(wanted) => Some(self.resolve(wanted)?),
             None => None,
         };
-        let accounts = chosen.clone().map_or_else(|| self.accounts.clone(), |id| vec![id]);
+        let accounts = chosen
+            .clone()
+            .map_or_else(|| self.grant.accounts.clone(), |id| vec![id]);
         let limit = args.limit.unwrap_or(SEARCH_LIMIT).clamp(1, SEARCH_MOST);
         let offset = args.offset.unwrap_or(0);
-        let page = blocking(move || reader.search(&query, &accounts, limit, offset))
-            .await?
-            .map_err(failed)?;
+        let (page, labels) = blocking(move || {
+            let page = reader.search(&query, &accounts, limit, offset)?;
+            Ok::<_, depesha_core::Error>((page, reader.labels(&accounts)?))
+        })
+        .await?
+        .map_err(failed)?;
+        let names: HashMap<(&str, &str), &str> = labels
+            .iter()
+            .map(|(account, label)| ((account.as_str(), label.keyword.as_str()), label.name.as_str()))
+            .collect();
         let emails: HashMap<String, String> = self.mailboxes().into_iter().map(|m| (m.id, m.email)).collect();
         let found: Vec<Value> = page
             .rows
             .iter()
             .map(|row| {
                 let email = emails.get(&row.account_id).unwrap_or(&row.account_id);
-                summary(row, email)
+                summary(row, email, &names)
             })
             .collect();
         if let Some(id) = chosen {
@@ -262,7 +291,7 @@ impl Env {
         text(answer.to_string())
     }
 
-    fn email_of(&self, account_id: &str) -> String {
+    pub(crate) fn email_of(&self, account_id: &str) -> String {
         let found = self.mailboxes().into_iter().find(|m| m.id == account_id);
         visible::line(&found.map_or_else(|| account_id.to_owned(), |m| m.email))
     }
@@ -340,7 +369,7 @@ impl Env {
     pub async fn read_thread(&self, args: ThreadArgs) -> Out {
         let reader = self.reader()?;
         let row = self.find(&reader, &args.id).await?;
-        let (cache, accounts, from) = (reader.clone(), self.accounts.clone(), row.clone());
+        let (cache, accounts, from) = (reader.clone(), self.grant.accounts.clone(), row.clone());
         let found = blocking(move || cache.thread(&from, &accounts))
             .await?
             .map_err(failed)?;
@@ -517,7 +546,7 @@ fn thread_text(text: &str) -> String {
 }
 
 /// A row of a search; what is false or empty is left out to save the agent's tokens.
-fn summary(row: &MessageRow, email: &str) -> Value {
+fn summary(row: &MessageRow, email: &str, names: &HashMap<(&str, &str), &str>) -> Value {
     let mut one = Map::new();
     one.insert("id".into(), LetterId::of(row).to_string().into());
     one.insert("mailbox".into(), visible::line(email).into());
@@ -551,8 +580,10 @@ fn summary(row: &MessageRow, email: &str) -> Value {
     let labels: Vec<String> = row
         .keywords
         .iter()
-        .filter(|k| !k.starts_with(['$', '\\']))
-        .map(|k| visible::line(k))
+        .filter_map(|k| match names.get(&(row.account_id.as_str(), k.as_str())) {
+            Some(name) => Some(visible::line(name)),
+            None => (!k.starts_with(['$', '\\'])).then(|| visible::line(k)),
+        })
         .collect();
     if !labels.is_empty() {
         one.insert("labels".into(), labels.into());

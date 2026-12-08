@@ -674,6 +674,10 @@ impl Worker {
         offer(&self.background, &self.queued, work);
     }
 
+    pub fn is_paused(&self) -> bool {
+        self.paused.load(Ordering::Relaxed)
+    }
+
     /// Runs work on the operations connection and waits for the result.
     pub async fn run(&self, work: Work) -> Result<Output> {
         // A user action is a reason to try again even after a fatal error.

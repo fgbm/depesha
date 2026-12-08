@@ -1316,10 +1316,10 @@ fn group_rows(state: &AppState, ids: &[i64]) -> CmdResult<BTreeMap<(String, Stri
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub struct Moved {
-    account_id: String,
+    pub(crate) account_id: String,
     from: String,
     to: String,
-    message_ids: Vec<String>,
+    pub(crate) message_ids: Vec<String>,
     /// The waits the move touched: their Message-IDs, so an undo parks them again.
     #[serde(default)]
     waits: Vec<String>,

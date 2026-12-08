@@ -2,7 +2,7 @@ use std::{future::Future, pin::Pin, sync::Arc, time::Duration};
 
 use depesha_core::store::{MessageRow, Reader};
 
-use crate::access::Client;
+use crate::access::{Client, Grant};
 
 pub type BoxFuture<T> = Pin<Box<dyn Future<Output = T> + Send + 'static>>;
 
@@ -17,6 +17,45 @@ pub trait Host: Send + Sync + 'static {
     /// The whole letter, downloaded from the server; the error is a phrase for the agent.
     fn raw(&self, row: &MessageRow) -> BoxFuture<Result<Vec<u8>, String>>;
     fn sender(&self, row: &MessageRow, raw: &[u8]) -> Sender;
+    /// Changes the letters, which the server has already checked belong to the client; the error is a phrase for the agent.
+    fn change(&self, client: &Grant, rows: Vec<MessageRow>, change: Change) -> BoxFuture<Result<Changed, String>>;
+    /// Takes back an action of this client.
+    fn undo(&self, client: &Grant, action: u64) -> BoxFuture<Result<(), String>>;
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Change {
+    Mark {
+        seen: Option<bool>,
+        flagged: Option<bool>,
+        /// Spelled as the mailbox keeps it.
+        add_label: Option<String>,
+        remove_label: Option<String>,
+    },
+    Move(Target),
+    /// Unix seconds.
+    Snooze {
+        until: i64,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Target {
+    Archive,
+    Inbox,
+    Trash,
+    Spam,
+    /// The name of a folder as `list_mailboxes` gives it.
+    Folder(String),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Changed {
+    pub letters: usize,
+    /// What `undo` takes back, when it can be.
+    pub action: Option<u64>,
+    /// Why the other letters were left as they were: a phrase for the agent.
+    pub left: Option<String>,
 }
 
 /// Who stands behind the From address of a letter.
@@ -47,6 +86,8 @@ pub struct Call {
     pub mailbox: Option<String>,
     /// How many letters the call found or read.
     pub letters: u32,
+    /// The action of the call that `undo` takes back.
+    pub action: Option<u64>,
     /// Unix seconds.
     pub at: i64,
     pub took: Duration,

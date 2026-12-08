@@ -13,6 +13,7 @@ use super::{
     COLUMNS, FolderInfo, MIGRATIONS, MessageRow, SearchSql, message_row, prepare_read, search_sql, user_version,
 };
 use crate::Result;
+use crate::acl::Label;
 use crate::domain::{Folder, FolderRole};
 use crate::lock::lock;
 use crate::query::SearchQuery;
@@ -175,6 +176,31 @@ impl Reader {
                 total: r.get(7)?,
                 unread: r.get(8)?,
             })
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// The labels of the mailboxes, as (mailbox, label), by mailbox and name.
+    pub fn labels(&self, accounts: &[String]) -> Result<Vec<(String, Label)>> {
+        if accounts.is_empty() {
+            return Ok(Vec::new());
+        }
+        let conn = lock(&self.conn);
+        let mut stmt = conn.prepare(
+            "SELECT account_id, name, keyword, color, stripping FROM labels
+             WHERE account_id IN (SELECT value FROM json_each(?1))
+             ORDER BY account_id, name COLLATE NOCASE",
+        )?;
+        let rows = stmt.query_map([json(accounts)], |r| {
+            Ok((
+                r.get(0)?,
+                Label {
+                    name: r.get(1)?,
+                    keyword: r.get(2)?,
+                    color: r.get(3)?,
+                    stripping: r.get::<_, i64>(4)? != 0,
+                },
+            ))
         })?;
         Ok(rows.collect::<Result<_, _>>()?)
     }
@@ -401,6 +427,28 @@ mod tests {
         // Both mailboxes named: both seen.
         let both = accounts(&["a", "b"]);
         assert_eq!(fx.reader.search(&query(""), &both, 10, 0).unwrap().rows.len(), 2);
+    }
+
+    #[test]
+    fn labels_are_those_of_the_named_mailboxes_only() {
+        let fx = fixture();
+        let label = |name: &str| Label {
+            name: name.into(),
+            keyword: format!("k-{name}"),
+            color: String::new(),
+            stripping: false,
+        };
+        fx.store.save_label("a", &label("Work")).unwrap();
+        fx.store.save_label("a", &label("alpha")).unwrap();
+        fx.store.save_label("b", &label("Secret")).unwrap();
+        fx.store.set_label_stripping("a", "alpha", true).unwrap();
+        let found = fx.reader.labels(&accounts(&["a"])).unwrap();
+        let shown: Vec<(&str, &str, bool)> = found
+            .iter()
+            .map(|(a, l)| (a.as_str(), l.name.as_str(), l.stripping))
+            .collect();
+        assert_eq!(shown, [("a", "alpha", true), ("a", "Work", false)]);
+        assert!(fx.reader.labels(&[]).unwrap().is_empty());
     }
 
     #[test]

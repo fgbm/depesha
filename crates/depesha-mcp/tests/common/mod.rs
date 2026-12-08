@@ -13,7 +13,7 @@ use depesha_core::{
     message::{index_text, parse_summary},
     store::{LetterId, MessageRow, NewMessage, Reader, Store},
 };
-use depesha_mcp::{BoxFuture, Call, Client, Host, Level, Mailbox, Sender, Server, hash};
+use depesha_mcp::{BoxFuture, Call, Change, Changed, Client, Grant, Host, Level, Mailbox, Sender, Server, hash};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::TcpStream,
@@ -30,6 +30,13 @@ pub struct Fake {
     confirmed: Mutex<HashSet<String>>,
     /// UIDs of «INBOX» of mailbox `a` that the server loses while a letter is being downloaded.
     pub vanishing: Mutex<Vec<u32>>,
+    /// What `change` was asked: the client, the rows' numbers, the change.
+    pub changes: Mutex<Vec<(String, Vec<i64>, Change)>>,
+    /// What `undo` was asked: the client, the action.
+    pub undos: Mutex<Vec<(String, u64)>>,
+    /// The answer of `change`; `None`: every letter changed, as action 1.
+    pub answer: Mutex<Option<Result<Changed, String>>>,
+    pub delay: Mutex<std::time::Duration>,
     _dir: tempfile::TempDir,
 }
 
@@ -47,6 +54,16 @@ fn folder(name: &str, role: Option<FolderRole>) -> Folder {
 impl Fake {
     /// Mailboxes `a` and `b` both exist; the client may see `accounts`.
     pub fn new(accounts: &[&str]) -> Arc<Self> {
+        Self::with(accounts, Level::Read)
+    }
+
+    /// A client that may write, and mailboxes that have Drafts and Snoozed too.
+    pub fn writer(accounts: &[&str]) -> Arc<Self> {
+        Self::with(accounts, Level::Write)
+    }
+
+    fn with(accounts: &[&str], level: Level) -> Arc<Self> {
+        let writing = level == Level::Write;
         let dir = tempfile::tempdir().unwrap();
         let path: PathBuf = dir.path().join("cache.db");
         let store = Store::open(&path).unwrap();
@@ -64,6 +81,10 @@ impl Fake {
             folders[5].hidden = true;
             folders[6].selectable = false;
             folders[7].name = "Work".into();
+            if writing {
+                folders.push(folder("Drafts", Some(FolderRole::Drafts)));
+                folders.push(folder("Snoozed", Some(FolderRole::Snoozed)));
+            }
             store.replace_folders(id, &folders).unwrap();
         }
         let reader = Arc::new(Reader::open(&path).unwrap());
@@ -71,7 +92,7 @@ impl Fake {
             clients: Mutex::new(vec![Client {
                 id: "c1".into(),
                 name: "Agent".into(),
-                level: Level::Read,
+                level,
                 accounts: accounts.iter().map(|a| (*a).to_owned()).collect(),
                 token_hash: hash(TOKEN),
                 created_at: 0,
@@ -82,6 +103,10 @@ impl Fake {
             downloads: Mutex::new(HashMap::new()),
             confirmed: Mutex::new(HashSet::new()),
             vanishing: Mutex::new(Vec::new()),
+            changes: Mutex::new(Vec::new()),
+            undos: Mutex::new(Vec::new()),
+            answer: Mutex::new(None),
+            delay: Mutex::new(std::time::Duration::ZERO),
             _dir: dir,
         })
     }
@@ -177,6 +202,28 @@ impl Host for Fake {
             .remove_uids("a", "INBOX", &self.vanishing.lock().unwrap())
             .unwrap();
         Box::pin(async move { found.unwrap_or_else(|| Err("no such download".into())) })
+    }
+    fn change(&self, client: &Grant, rows: Vec<MessageRow>, change: Change) -> BoxFuture<Result<Changed, String>> {
+        self.changes
+            .lock()
+            .unwrap()
+            .push((client.client_id.clone(), rows.iter().map(|r| r.id).collect(), change));
+        let answer = self.answer.lock().unwrap().clone().unwrap_or({
+            Ok(Changed {
+                letters: rows.len(),
+                action: Some(1),
+                left: None,
+            })
+        });
+        let delay = *self.delay.lock().unwrap();
+        Box::pin(async move {
+            tokio::time::sleep(delay).await;
+            answer
+        })
+    }
+    fn undo(&self, client: &Grant, action: u64) -> BoxFuture<Result<(), String>> {
+        self.undos.lock().unwrap().push((client.client_id.clone(), action));
+        Box::pin(async { Ok(()) })
     }
     fn sender(&self, row: &MessageRow, _raw: &[u8]) -> Sender {
         match &row.from {

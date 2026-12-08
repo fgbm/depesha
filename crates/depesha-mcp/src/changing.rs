@@ -1,0 +1,331 @@
+use std::sync::Arc;
+
+use chrono::{Local, LocalResult, NaiveDateTime, TimeZone, Utc};
+use depesha_core::{
+    domain::FolderRole,
+    store::{FolderInfo, MessageRow, Reader},
+    visible,
+};
+use rmcp::schemars::JsonSchema;
+use serde::Deserialize;
+
+use crate::{
+    host::{Change, Changed, Target},
+    letters,
+    reading::{Env, Out, blocking, failed, text},
+};
+
+const MOST_LETTERS: usize = 50;
+const SOONEST: i64 = 60;
+const LATEST: i64 = 365 * 24 * 3600;
+const NO_FOLDER: &str =
+    "No such folder in this mailbox to move letters to. Call list_mailboxes, or use archive, inbox, trash or spam.";
+
+#[derive(Deserialize, JsonSchema)]
+#[schemars(crate = "rmcp::schemars")]
+pub struct MarkArgs {
+    /// 1 to 50 letter ids, as the answers of search_letters or read_thread gave them.
+    pub ids: Vec<String>,
+    /// True marks the letters read, false unread.
+    pub read: Option<bool>,
+    /// True flags the letters, false takes the flag off.
+    pub flagged: Option<bool>,
+    /// A label that exists in the letters' mailboxes (see list_mailboxes). Labels cannot be made here.
+    pub add_label: Option<String>,
+    /// A label to take off the letters.
+    pub remove_label: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[schemars(crate = "rmcp::schemars")]
+pub struct MoveArgs {
+    /// 1 to 50 letter ids, as the answers of search_letters or read_thread gave them.
+    pub ids: Vec<String>,
+    /// archive, inbox, trash or spam, or the name of a folder of list_mailboxes when all letters are of one mailbox.
+    pub to: String,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[schemars(crate = "rmcp::schemars")]
+pub struct SnoozeArgs {
+    /// 1 to 50 letter ids, as the answers of search_letters or read_thread gave them.
+    pub ids: Vec<String>,
+    /// The user's local time as YYYY-MM-DD HH:MM: from a minute to a year ahead.
+    pub until: String,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[schemars(crate = "rmcp::schemars")]
+pub struct UndoArgs {
+    /// The action number an earlier answer of this connection gave.
+    pub action: u64,
+}
+
+fn single(rows: &[MessageRow]) -> Option<&str> {
+    let first = rows.first()?.account_id.as_str();
+    rows.iter().all(|r| r.account_id == first).then_some(first)
+}
+
+fn accounts_of(rows: &[MessageRow]) -> Vec<String> {
+    let mut accounts: Vec<String> = Vec::new();
+    for row in rows {
+        if !accounts.contains(&row.account_id) {
+            accounts.push(row.account_id.clone());
+        }
+    }
+    accounts
+}
+
+fn count(n: usize) -> String {
+    if n == 1 {
+        "1 letter".to_owned()
+    } else {
+        format!("{n} letters")
+    }
+}
+
+fn report(verb: &str, total: usize, changed: &Changed, until: Option<&str>) -> String {
+    let when = until.map_or_else(String::new, |t| format!(" until {t}"));
+    let mut out = match (changed.letters, &changed.left) {
+        (0, None) => "The letters are already there.".to_owned(),
+        (0, Some(why)) => format!("Nothing was done. {why}"),
+        (n, _) if n >= total => format!("{verb} {}{when}.", count(n)),
+        (n, Some(why)) => format!("{verb} {n} of {}{when}. The rest stayed: {why}", count(total)),
+        (n, None) => format!("{verb} {n} of {}{when}. The rest were already there.", count(total)),
+    };
+    if let Some(action) = changed.action {
+        out.push_str(&format!(" To take it back, call undo with action {action}."));
+    }
+    out
+}
+
+/// Local time, to the minute, as unix seconds.
+fn parse_until(wanted: &str, now: i64) -> Result<i64, String> {
+    let bad = || "until must be local time like 2026-12-12 09:00.".to_owned();
+    let naive =
+        NaiveDateTime::parse_from_str(&wanted.trim().replacen('T', " ", 1), "%Y-%m-%d %H:%M").map_err(|_| bad())?;
+    let at = match Local.from_local_datetime(&naive) {
+        LocalResult::Single(at) | LocalResult::Ambiguous(at, _) => at.timestamp(),
+        LocalResult::None => return Err("That time does not exist on the user's clock. Choose another.".to_owned()),
+    };
+    if at < now + SOONEST {
+        return Err("until must be at least a minute ahead.".to_owned());
+    }
+    if at > now + LATEST {
+        return Err("until must be within a year.".to_owned());
+    }
+    Ok(at)
+}
+
+impl Env {
+    async fn folders_of(&self, reader: &Arc<Reader>, accounts: Vec<String>) -> Result<Vec<FolderInfo>, String> {
+        let reader = reader.clone();
+        blocking(move || reader.folders(&accounts)).await?.map_err(failed)
+    }
+
+    /// The letters of `ids`, each once; one that cannot be had refuses the whole call.
+    async fn rows_of(&self, reader: &Arc<Reader>, ids: &[String], moving: bool) -> Result<Vec<MessageRow>, String> {
+        if ids.is_empty() || ids.len() > MOST_LETTERS {
+            return Err(format!("Give from 1 to {MOST_LETTERS} letter ids in one call."));
+        }
+        let mut rows: Vec<MessageRow> = Vec::new();
+        for (n, id) in ids.iter().enumerate() {
+            let row = self
+                .find(reader, id)
+                .await
+                .map_err(|why| format!("Letter number {} of ids: {why} Nothing was changed.", n + 1))?;
+            if !rows.iter().any(|r| r.id == row.id) {
+                rows.push(row);
+            }
+        }
+        if moving {
+            let folders = self.folders_of(reader, accounts_of(&rows)).await?;
+            let draft = rows.iter().any(|r| {
+                folders.iter().any(|f| {
+                    f.account_id == r.account_id
+                        && f.folder.name == r.folder
+                        && f.folder.role == Some(FolderRole::Drafts)
+                })
+            });
+            if draft {
+                return Err("A draft cannot be moved or snoozed. Nothing was changed.".to_owned());
+            }
+        }
+        Ok(rows)
+    }
+
+    /// `wanted` as every mailbox of `rows` spells it.
+    async fn spelled(
+        &self,
+        reader: &Arc<Reader>,
+        rows: &[MessageRow],
+        wanted: Option<&str>,
+    ) -> Result<Option<String>, String> {
+        let Some(wanted) = wanted.map(str::trim) else {
+            return Ok(None);
+        };
+        if wanted.is_empty() {
+            return Err("A label name is empty.".to_owned());
+        }
+        let accounts = accounts_of(rows);
+        let labels = {
+            let (reader, accounts) = (reader.clone(), accounts.clone());
+            blocking(move || reader.labels(&accounts)).await?.map_err(failed)?
+        };
+        let mut found: Option<&str> = None;
+        for account in &accounts {
+            let own = labels
+                .iter()
+                .find(|(a, l)| a == account && !l.stripping && l.name.to_lowercase() == wanted.to_lowercase())
+                .map(|(_, l)| l.name.as_str())
+                .ok_or_else(|| {
+                    format!(
+                        "Mailbox {} has no such label. Call list_mailboxes to see its labels. Nothing was changed.",
+                        self.email_of(account)
+                    )
+                })?;
+            if found.is_some_and(|f| f != own) {
+                return Err(
+                    "The label is spelled differently in these mailboxes. Change them one mailbox at a time."
+                        .to_owned(),
+                );
+            }
+            found = Some(own);
+        }
+        Ok(found.map(str::to_owned))
+    }
+
+    async fn target(&self, reader: &Arc<Reader>, rows: &[MessageRow], to: &str) -> Result<Target, String> {
+        let to = to.trim();
+        match to.to_lowercase().as_str() {
+            "archive" => return Ok(Target::Archive),
+            "inbox" => return Ok(Target::Inbox),
+            "trash" => return Ok(Target::Trash),
+            "spam" => return Ok(Target::Spam),
+            _ => {}
+        }
+        let Some(account) = single(rows) else {
+            return Err("A folder name works for the letters of one mailbox. Use archive, inbox, trash or spam, or move one mailbox at a time.".to_owned());
+        };
+        let folders = self.folders_of(reader, vec![account.to_owned()]).await?;
+        let open: Vec<_> = folders
+            .iter()
+            .map(|f| &f.folder)
+            .filter(|f| {
+                f.selectable && !f.hidden && matches!(f.role, None | Some(FolderRole::Inbox | FolderRole::Archive))
+            })
+            .collect();
+        if let Some(f) = open.iter().find(|f| f.name == to) {
+            return Ok(Target::Folder(f.name.clone()));
+        }
+        let titled: Vec<_> = open
+            .iter()
+            .filter(|f| f.display_name.to_lowercase() == to.to_lowercase())
+            .collect();
+        match titled.as_slice() {
+            [one] => Ok(Target::Folder(one.name.clone())),
+            _ => Err(NO_FOLDER.to_owned()),
+        }
+    }
+
+    async fn apply(&self, rows: Vec<MessageRow>, change: Change, verb: &str, until: Option<&str>) -> Out {
+        let (total, mailbox) = (rows.len(), single(&rows).map(str::to_owned));
+        if let Some(id) = &mailbox {
+            self.note.mailbox(id);
+        }
+        let changed = self.host.change(&self.grant, rows, change).await?;
+        self.note.letters(changed.letters);
+        self.note.action(changed.action);
+        text(report(verb, total, &changed, until))
+    }
+
+    pub async fn mark_letters(&self, args: MarkArgs) -> Out {
+        if args.read.is_none() && args.flagged.is_none() && args.add_label.is_none() && args.remove_label.is_none() {
+            return Err("Say what to change: read, flagged, add_label or remove_label.".to_owned());
+        }
+        let reader = self.reader()?;
+        let rows = self.rows_of(&reader, &args.ids, false).await?;
+        let add_label = self.spelled(&reader, &rows, args.add_label.as_deref()).await?;
+        let remove_label = self.spelled(&reader, &rows, args.remove_label.as_deref()).await?;
+        let change = Change::Mark {
+            seen: args.read,
+            flagged: args.flagged,
+            add_label,
+            remove_label,
+        };
+        self.apply(rows, change, "Changed", None).await
+    }
+
+    pub async fn move_letters(&self, args: MoveArgs) -> Out {
+        let reader = self.reader()?;
+        let rows = self.rows_of(&reader, &args.ids, true).await?;
+        let target = self.target(&reader, &rows, &args.to).await?;
+        self.apply(rows, Change::Move(target), "Moved", None).await
+    }
+
+    pub async fn snooze_letters(&self, args: SnoozeArgs) -> Out {
+        let until = parse_until(&args.until, Utc::now().timestamp())?;
+        let reader = self.reader()?;
+        let rows = self.rows_of(&reader, &args.ids, true).await?;
+        let shown = visible::line(&letters::date(until));
+        self.apply(rows, Change::Snooze { until }, "Snoozed", Some(&shown))
+            .await
+    }
+
+    pub async fn undo(&self, args: UndoArgs) -> Out {
+        self.host.undo(&self.grant, args.action).await?;
+        text("Taken back.".to_owned())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn changed(letters: usize, action: Option<u64>, left: Option<&str>) -> Changed {
+        Changed {
+            letters,
+            action,
+            left: left.map(str::to_owned),
+        }
+    }
+
+    #[test]
+    fn the_report_counts_and_names_the_undo() {
+        assert_eq!(
+            report("Moved", 12, &changed(12, Some(7), None), None),
+            "Moved 12 letters. To take it back, call undo with action 7."
+        );
+        assert_eq!(report("Changed", 1, &changed(1, None, None), None), "Changed 1 letter.");
+        assert_eq!(
+            report("Moved", 12, &changed(7, Some(7), Some("It failed.")), None),
+            "Moved 7 of 12 letters. The rest stayed: It failed. To take it back, call undo with action 7."
+        );
+        assert_eq!(
+            report("Moved", 3, &changed(0, None, None), None),
+            "The letters are already there."
+        );
+        assert_eq!(
+            report("Snoozed", 3, &changed(3, None, None), Some("2026-12-12 09:00 +03:00")),
+            "Snoozed 3 letters until 2026-12-12 09:00 +03:00."
+        );
+    }
+
+    #[test]
+    fn a_time_is_checked_against_now() {
+        let now = Utc::now().timestamp();
+        let local = |secs: i64| {
+            Local
+                .timestamp_opt(now + secs, 0)
+                .unwrap()
+                .format("%Y-%m-%d %H:%M")
+                .to_string()
+        };
+        assert!(parse_until(&local(-86400), now).is_err());
+        assert!(parse_until(&local(30), now).is_err());
+        assert!(parse_until(&local(2 * 365 * 86400), now).is_err());
+        assert!(parse_until("tomorrow", now).is_err());
+        assert!(parse_until(&local(86400), now).is_ok());
+        assert!(parse_until(&local(86400).replacen(' ', "T", 1), now).is_ok());
+    }
+}

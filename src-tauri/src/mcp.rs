@@ -9,7 +9,7 @@ use depesha_core::avatar::Receiver;
 use depesha_core::domain::FolderRole;
 use depesha_core::store::{MessageRow, Reader};
 use depesha_core::{Error, ErrorKind, message};
-use depesha_mcp::{BoxFuture, Call, Client, Host, Level, Mailbox, Outcome, Sender, Server};
+use depesha_mcp::{BoxFuture, Call, Change, Changed, Client, Grant, Host, Level, Mailbox, Outcome, Sender, Server};
 use serde::Serialize;
 use tauri::{AppHandle, Manager};
 
@@ -18,6 +18,8 @@ use crate::error::{CmdError, CmdResult};
 use crate::state::{AppState, lock};
 use crate::tr;
 use crate::worker::{Output, Work};
+
+mod changes;
 
 /// The id of the built-in plugin that turns the server on.
 pub const PLUGIN: &str = "mcp";
@@ -33,6 +35,7 @@ pub struct Service {
     reader: Mutex<Option<Arc<Reader>>>,
     journal: Mutex<VecDeque<McpEntry>>,
     seen: Mutex<HashMap<String, i64>>,
+    undos: Mutex<changes::Undos>,
 }
 
 struct Running {
@@ -85,6 +88,7 @@ pub enum McpOutcome {
     Done,
     Refused,
     Failed,
+    Undone,
 }
 
 #[derive(Serialize, Clone)]
@@ -95,6 +99,8 @@ pub struct McpEntry {
     pub mailbox: Option<String>,
     pub letters: u32,
     pub outcome: McpOutcome,
+    /// The number `undo` takes this call back by, while that is still possible.
+    pub undo: Option<u64>,
 }
 
 /// The token is shown to the user once; it has no `Debug` so it cannot reach a log.
@@ -123,7 +129,17 @@ pub fn state(app_state: &AppState) -> McpState {
         port,
         url: format!("http://127.0.0.1:{port}/mcp"),
         clients: clients.into_iter().map(|c| view_of(c, &seen)).collect(),
-        journal: lock(&service.journal).iter().cloned().collect(),
+        journal: {
+            let undos = lock(&service.undos);
+            lock(&service.journal)
+                .iter()
+                .cloned()
+                .map(|mut entry| {
+                    entry.undo = entry.undo.filter(|id| undos.has(*id));
+                    entry
+                })
+                .collect()
+        },
     }
 }
 
@@ -262,6 +278,7 @@ impl Host for AppHost {
                     Outcome::Refused => McpOutcome::Refused,
                     Outcome::Failed => McpOutcome::Failed,
                 },
+                undo: call.action,
             },
         );
         state.emit_main("mcp-changed", serde_json::json!({}));
@@ -294,6 +311,15 @@ impl Host for AppHost {
                 }
             }
         })
+    }
+
+    fn change(&self, client: &Grant, rows: Vec<MessageRow>, change: Change) -> BoxFuture<Result<Changed, String>> {
+        Box::pin(changes::change(self.app.clone(), client.clone(), rows, change))
+    }
+
+    fn undo(&self, client: &Grant, action: u64) -> BoxFuture<Result<(), String>> {
+        let (app, client) = (self.app.clone(), client.client_id.clone());
+        Box::pin(async move { changes::take_back(&app, action, Some(&client)).await })
     }
 
     fn sender(&self, row: &MessageRow, raw: &[u8]) -> Sender {
@@ -468,6 +494,7 @@ mod tests {
             mailbox: None,
             letters: 0,
             outcome: McpOutcome::Done,
+            undo: None,
         }
     }
 

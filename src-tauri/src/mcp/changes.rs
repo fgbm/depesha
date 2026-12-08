@@ -1,0 +1,465 @@
+//! What an agent with the right to write does to the mail: the work of `Host::change` and `Host::undo`.
+
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::sync::Arc;
+
+use depesha_core::ErrorKind;
+use depesha_core::domain::{FlagChange, FolderRole};
+use depesha_core::snooze;
+use depesha_core::store::MessageRow;
+use depesha_mcp::{Change, Changed, Grant, Target};
+use serde_json::json;
+use tauri::{AppHandle, Manager};
+
+use super::{McpEntry, McpOutcome, PAUSED};
+use crate::commands::{self, Moved};
+use crate::error::CmdError;
+use crate::state::{AppState, lock};
+
+const UNDOS_MAX: usize = 50;
+const CHANGED_MEANWHILE: &str = "The mailbox changed meanwhile. Search again.";
+const INTERRUPTED: &str = "The change was interrupted.";
+const NOTHING_TO_TAKE_BACK: &str = "There is nothing to take back under that number.";
+const MOVED_AGAIN: &str = "The letters are no longer where the move put them. Nothing was taken back.";
+const SNOOZING_OFF: &str = "The user has snoozing switched off.";
+
+/// What an agent's move did, kept so the agent or the user can take it back.
+pub(super) struct Undo {
+    id: u64,
+    client_id: String,
+    moved: Vec<Moved>,
+}
+
+#[derive(Default)]
+pub struct Undos {
+    last: u64,
+    /// By number, the oldest first.
+    list: VecDeque<Undo>,
+}
+
+impl Undos {
+    fn push(&mut self, client_id: &str, moved: Vec<Moved>) -> u64 {
+        self.last += 1;
+        self.list.push_back(Undo {
+            id: self.last,
+            client_id: client_id.to_owned(),
+            moved,
+        });
+        self.trim();
+        self.last
+    }
+
+    /// Takes the action out; with `client`, only one of that client's.
+    fn take(&mut self, id: u64, client: Option<&str>) -> Option<Undo> {
+        let at = self
+            .list
+            .iter()
+            .position(|u| u.id == id && client.is_none_or(|c| c == u.client_id))?;
+        self.list.remove(at)
+    }
+
+    fn put_back(&mut self, undo: Undo) {
+        let at = self.list.iter().position(|u| u.id > undo.id).unwrap_or(self.list.len());
+        self.list.insert(at, undo);
+        self.trim();
+    }
+
+    pub(super) fn has(&self, id: u64) -> bool {
+        self.list.iter().any(|u| u.id == id)
+    }
+
+    fn trim(&mut self) {
+        while self.list.len() > UNDOS_MAX {
+            self.list.pop_front();
+        }
+    }
+}
+
+/// The journal entry of the call that made `id` becomes an undone one.
+fn mark_undone(journal: &mut VecDeque<McpEntry>, id: u64) {
+    for entry in journal.iter_mut().filter(|e| e.undo == Some(id)) {
+        entry.outcome = McpOutcome::Undone;
+        entry.undo = None;
+    }
+}
+
+/// The phrase for the agent; the text of the error itself stays out of its reach.
+fn reason(error: &CmdError) -> String {
+    tracing::debug!(kind = error.kind.as_str(), "mcp: a change was refused");
+    match error.kind {
+        ErrorKind::NotFound | ErrorKind::FolderChanged => CHANGED_MEANWHILE,
+        ErrorKind::NoRights => "The server does not allow this in that folder.",
+        ErrorKind::Network | ErrorKind::ImapUnavailable | ErrorKind::RateLimited => {
+            "The mail server cannot be reached now."
+        }
+        ErrorKind::Paused | ErrorKind::Auth => PAUSED,
+        _ => "The mail server refused.",
+    }
+    .to_owned()
+}
+
+/// Whether the row in the cache is still the letter the agent was shown.
+fn unchanged(old: &MessageRow, fresh: Option<&MessageRow>) -> bool {
+    fresh.is_some_and(|f| {
+        f.id == old.id
+            && f.account_id == old.account_id
+            && f.folder == old.folder
+            && f.uid == old.uid
+            && f.message_id == old.message_id
+    })
+}
+
+/// The mailbox works and is not waiting for the user to fix it.
+fn running(state: &AppState, account: &str) -> bool {
+    state.worker(account).is_ok_and(|w| !w.is_paused())
+}
+
+fn app_state(app: &AppHandle) -> Result<Arc<AppState>, String> {
+    app.try_state::<Arc<AppState>>()
+        .map(|s| s.inner().clone())
+        .ok_or_else(|| INTERRUPTED.to_owned())
+}
+
+/// Runs to its end even when the call that asked for it is dropped: the work, its undo and its event are one.
+pub(super) async fn change(
+    app: AppHandle,
+    client: Grant,
+    rows: Vec<MessageRow>,
+    change: Change,
+) -> Result<Changed, String> {
+    tauri::async_runtime::spawn(async move { run(&app, &client, rows, change).await })
+        .await
+        .map_err(|_| INTERRUPTED.to_owned())?
+}
+
+struct Done {
+    letters: usize,
+    moved: Vec<Moved>,
+}
+
+async fn run(app: &AppHandle, client: &Grant, rows: Vec<MessageRow>, change: Change) -> Result<Changed, String> {
+    let state = app_state(app)?;
+    if !rows.iter().all(|r| running(&state, &r.account_id)) {
+        return Err(PAUSED.to_owned());
+    }
+    if matches!(change, Change::Snooze { .. })
+        && lock(&state.config)
+            .settings
+            .disabled_plugins
+            .iter()
+            .any(|p| p == "snooze")
+    {
+        return Err(SNOOZING_OFF.to_owned());
+    }
+    let ids: Vec<i64> = rows.iter().map(|r| r.id).collect();
+    let fresh = state.store.get_many_at(&ids).map_err(|e| {
+        tracing::debug!(error = %e, "mcp: the letters were not read again");
+        CHANGED_MEANWHILE.to_owned()
+    })?;
+    let mut groups: BTreeMap<(String, String), Vec<MessageRow>> = BTreeMap::new();
+    let mut stale: BTreeSet<(String, String)> = BTreeSet::new();
+    for row in rows {
+        let key = (row.account_id.clone(), row.folder.clone());
+        if !unchanged(&row, fresh.iter().map(|(r, _)| r).find(|r| r.id == row.id)) {
+            stale.insert(key.clone());
+        }
+        groups.entry(key).or_default().push(row);
+    }
+    let (mut letters, mut moved, mut left, mut any) = (0, Vec::new(), None, false);
+    for (key, group) in groups {
+        let done = if stale.contains(&key) {
+            Err(CHANGED_MEANWHILE.to_owned())
+        } else {
+            do_group(app, &state, &change, &key, &group).await
+        };
+        match done {
+            Ok(d) => {
+                any = true;
+                letters += d.letters;
+                moved.extend(d.moved);
+            }
+            Err(why) => {
+                left.get_or_insert(why);
+            }
+        }
+    }
+    if !any {
+        return Err(left.unwrap_or_else(|| INTERRUPTED.to_owned()));
+    }
+    moved.retain(|m| !m.message_ids.is_empty());
+    let action = (!moved.is_empty()).then(|| lock(&state.mcp.undos).push(&client.client_id, moved));
+    if letters > 0 {
+        tell(&state, client, &change, letters, action);
+    }
+    Ok(Changed { letters, action, left })
+}
+
+fn tell(state: &AppState, client: &Grant, change: &Change, letters: usize, action: Option<u64>) {
+    let (to, folder, until) = match change {
+        Change::Mark { .. } => return,
+        Change::Move(Target::Archive) => ("archive", None, None),
+        Change::Move(Target::Inbox) => ("inbox", None, None),
+        Change::Move(Target::Trash) => ("trash", None, None),
+        Change::Move(Target::Spam) => ("spam", None, None),
+        Change::Move(Target::Folder(name)) => ("folder", Some(name.clone()), None),
+        Change::Snooze { until } => ("snoozed", None, Some(*until)),
+    };
+    state.emit_main(
+        "mcp-moved",
+        json!({ "action": action, "client": client.client_name, "letters": letters, "to": to, "folder": folder, "until": until }),
+    );
+}
+
+async fn do_group(
+    app: &AppHandle,
+    state: &AppState,
+    change: &Change,
+    (account, folder): &(String, String),
+    rows: &[MessageRow],
+) -> Result<Done, String> {
+    let ids: Vec<i64> = rows.iter().map(|r| r.id).collect();
+    let by = |e: CmdError| reason(&e);
+    let moved_rows = |moved: Vec<Moved>| Done {
+        letters: if moved.is_empty() { 0 } else { rows.len() },
+        moved,
+    };
+    let current = || app.state::<Arc<AppState>>();
+    match change {
+        // An empty `own`: nothing is marked read, as unread is a sign to the user.
+        Change::Move(Target::Archive) => commands::archive(current(), ids, Some(Vec::new()))
+            .await
+            .map(moved_rows)
+            .map_err(by),
+        Change::Move(Target::Spam) => commands::mark_spam(current(), ids, Some(Vec::new()))
+            .await
+            .map(moved_rows)
+            .map_err(by),
+        Change::Move(Target::Inbox) => {
+            let to = role_folder(state, account, FolderRole::Inbox, "Inbox")?;
+            commands::move_messages(current(), ids, to)
+                .await
+                .map(moved_rows)
+                .map_err(by)
+        }
+        // Never `delete_messages`: from the Trash it deletes for good.
+        Change::Move(Target::Trash) => {
+            let to = role_folder(state, account, FolderRole::Trash, "Trash")?;
+            commands::move_messages(current(), ids, to)
+                .await
+                .map(moved_rows)
+                .map_err(by)
+        }
+        Change::Move(Target::Folder(name)) => commands::move_messages(current(), ids, name.clone())
+            .await
+            .map(moved_rows)
+            .map_err(by),
+        Change::Snooze { until } => {
+            if snooze::trackable(rows.to_vec()).is_none() {
+                return Err("A letter without a Message-ID cannot be snoozed.".to_owned());
+            }
+            let moved = commands::snooze(current(), ids, *until).await.map_err(by)?;
+            // Letters already in the Snoozed folder only got a new time.
+            let letters = if moved.is_empty() {
+                rows.len()
+            } else {
+                moved.iter().map(|m| m.message_ids.len()).sum()
+            };
+            Ok(Done { letters, moved })
+        }
+        Change::Mark {
+            seen,
+            flagged,
+            add_label,
+            remove_label,
+        } => {
+            if let Some(on) = seen {
+                commands::set_flag(current(), ids.clone(), FlagChange::Seen(*on))
+                    .await
+                    .map_err(by)?;
+            }
+            if let Some(on) = flagged {
+                commands::set_flag(current(), ids.clone(), FlagChange::Flagged(*on))
+                    .await
+                    .map_err(by)?;
+            }
+            for (name, on) in [(add_label, true), (remove_label, false)] {
+                if let Some(name) = name {
+                    commands::set_label(current(), ids.clone(), name.clone(), on)
+                        .await
+                        .map_err(by)?;
+                }
+            }
+            if add_label.is_some() || remove_label.is_some() {
+                // `set_label` does not tell the window.
+                state.emit("mail-changed", json!({ "account_id": account, "folder": folder }));
+            }
+            Ok(Done {
+                letters: rows.len(),
+                moved: Vec::new(),
+            })
+        }
+    }
+}
+
+fn role_folder(state: &AppState, account: &str, role: FolderRole, name: &str) -> Result<String, String> {
+    match state.store.folder_by_role(account, role) {
+        Ok(Some(folder)) => Ok(folder),
+        Ok(None) => Err(format!("This mailbox has no {name} folder.")),
+        Err(e) => {
+            tracing::debug!(error = %e, "mcp: a folder was not looked up");
+            Err(CHANGED_MEANWHILE.to_owned())
+        }
+    }
+}
+
+/// Takes an action back: `client` is the agent that asks, or none for the user.
+pub(super) async fn take_back(app: &AppHandle, id: u64, client: Option<&str>) -> Result<(), String> {
+    let (app, client) = (app.clone(), client.map(str::to_owned));
+    tauri::async_runtime::spawn(async move { undo_now(&app, id, client.as_deref()).await })
+        .await
+        .map_err(|_| INTERRUPTED.to_owned())?
+}
+
+async fn undo_now(app: &AppHandle, id: u64, client: Option<&str>) -> Result<(), String> {
+    let state = app_state(app)?;
+    let undo = lock(&state.mcp.undos)
+        .take(id, client)
+        .ok_or_else(|| NOTHING_TO_TAKE_BACK.to_owned())?;
+    if client.is_some() && !undo.moved.iter().all(|m| running(&state, &m.account_id)) {
+        lock(&state.mcp.undos).put_back(undo);
+        return Err(PAUSED.to_owned());
+    }
+    match commands::undo(app.state::<Arc<AppState>>(), undo.moved.clone()).await {
+        Ok(()) => {
+            mark_undone(&mut lock(&state.mcp.journal), id);
+            state.emit_main("mcp-changed", json!({}));
+            Ok(())
+        }
+        // Nothing is left where the action put it: the action is not kept.
+        Err(e) if e.kind == ErrorKind::NotFound => Err(MOVED_AGAIN.to_owned()),
+        Err(e) => {
+            let why = reason(&e);
+            lock(&state.mcp.undos).put_back(undo);
+            Err(why)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn moved(mid: &str) -> Vec<Moved> {
+        vec![
+            serde_json::from_value(json!({
+                "account_id": "a", "from": "INBOX", "to": "Archive", "message_ids": [mid]
+            }))
+            .unwrap(),
+        ]
+    }
+
+    fn row(id: i64, uid: u32, mid: Option<&str>) -> MessageRow {
+        let mut row: MessageRow = serde_json::from_value(json!({
+            "id": id, "account_id": "a", "folder": "INBOX", "uid": uid, "message_id": mid,
+            "in_reply_to": null, "references": [], "subject": "", "from": null, "to": [], "cc": [],
+            "reply_to": [], "date": 0, "size": 0,
+            "flags": {"seen": false, "flagged": false, "answered": false, "forwarded": false, "draft": false, "deleted": false},
+            "has_attachments": false, "thread": "", "bulk": false, "thread_count": 1,
+            "snoozed_until": null, "followup_due": null
+        }))
+        .unwrap();
+        row.id = id;
+        row
+    }
+
+    #[test]
+    fn an_action_is_taken_by_its_own_client_only() {
+        let mut undos = Undos::default();
+        let first = undos.push("c1", moved("m1"));
+        let second = undos.push("c2", moved("m2"));
+        assert_eq!((first, second), (1, 2));
+        assert!(undos.take(first, Some("c2")).is_none());
+        assert!(undos.has(first));
+        assert!(undos.take(first, Some("c1")).is_some());
+        assert!(undos.take(first, Some("c1")).is_none());
+        assert!(undos.take(second, None).is_some());
+    }
+
+    #[test]
+    fn only_the_last_fifty_actions_are_kept() {
+        let mut undos = Undos::default();
+        for _ in 0..60 {
+            undos.push("c", moved("m"));
+        }
+        assert!(!undos.has(10) && undos.has(11) && undos.has(60));
+        assert_eq!(undos.list.len(), UNDOS_MAX);
+    }
+
+    #[test]
+    fn an_action_put_back_keeps_its_place_and_the_limit() {
+        let mut undos = Undos::default();
+        for _ in 0..3 {
+            undos.push("c", moved("m"));
+        }
+        let two = undos.take(2, None).unwrap();
+        undos.put_back(two);
+        let ids: Vec<u64> = undos.list.iter().map(|u| u.id).collect();
+        assert_eq!(ids, [1, 2, 3]);
+        let one = undos.take(1, None).unwrap();
+        for _ in 0..UNDOS_MAX {
+            undos.push("c", moved("m"));
+        }
+        undos.put_back(one);
+        assert!(!undos.has(1));
+        assert_eq!(undos.list.len(), UNDOS_MAX);
+    }
+
+    #[test]
+    fn an_undone_call_shows_as_undone_and_loses_its_number() {
+        let entry = |undo| McpEntry {
+            at: 0,
+            client: "c".into(),
+            tool: "move_letters".into(),
+            mailbox: None,
+            letters: 1,
+            outcome: McpOutcome::Done,
+            undo,
+        };
+        let mut journal = VecDeque::from([entry(Some(7)), entry(Some(8)), entry(None)]);
+        mark_undone(&mut journal, 7);
+        assert_eq!((journal[0].outcome, journal[0].undo), (McpOutcome::Undone, None));
+        assert_eq!((journal[1].outcome, journal[1].undo), (McpOutcome::Done, Some(8)));
+        assert_eq!(journal[2].outcome, McpOutcome::Done);
+    }
+
+    #[test]
+    fn a_row_is_the_same_letter_only_when_everything_matches() {
+        let old = row(1, 5, Some("m"));
+        assert!(unchanged(&old, Some(&row(1, 5, Some("m")))));
+        assert!(!unchanged(&old, None));
+        assert!(!unchanged(&old, Some(&row(2, 5, Some("m")))));
+        assert!(!unchanged(&old, Some(&row(1, 6, Some("m")))));
+        assert!(!unchanged(&old, Some(&row(1, 5, Some("other")))));
+        assert!(!unchanged(&old, Some(&row(1, 5, None))));
+        let mut moved_away = row(1, 5, Some("m"));
+        moved_away.folder = "Archive".into();
+        assert!(!unchanged(&old, Some(&moved_away)));
+    }
+
+    #[test]
+    fn a_failure_is_told_in_a_phrase_of_ours() {
+        let phrase = |kind| reason(&CmdError::new(kind, "secret imap text"));
+        assert_eq!(phrase(ErrorKind::NotFound), CHANGED_MEANWHILE);
+        assert_eq!(phrase(ErrorKind::FolderChanged), CHANGED_MEANWHILE);
+        assert_eq!(
+            phrase(ErrorKind::NoRights),
+            "The server does not allow this in that folder."
+        );
+        for kind in [ErrorKind::Network, ErrorKind::ImapUnavailable, ErrorKind::RateLimited] {
+            assert_eq!(phrase(kind), "The mail server cannot be reached now.");
+        }
+        assert_eq!(phrase(ErrorKind::Paused), PAUSED);
+        assert_eq!(phrase(ErrorKind::Auth), PAUSED);
+        assert_eq!(phrase(ErrorKind::Other), "The mail server refused.");
+    }
+}
