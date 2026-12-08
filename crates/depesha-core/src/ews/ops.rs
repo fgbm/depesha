@@ -1,4 +1,5 @@
 use crate::best_effort;
+use crate::calendar::Answer;
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
@@ -2015,9 +2016,16 @@ pub async fn send(s: &mut Session, message: &lettre::Message) -> Result<Vec<u8>>
         r#"<m:CreateItem MessageDisposition="SendAndSaveCopy"><m:SavedItemFolderId><t:DistinguishedFolderId Id="sentitems"/></m:SavedItemFolderId><m:Items><t:Message><t:MimeContent CharacterSet="UTF-8">{}</t:MimeContent>{bcc_xml}</t:Message></m:Items></m:CreateItem>"#,
         BASE64.encode(&raw)
     );
-    let Failure { error, unsettled } = match s.exchange(&body).await {
+    sent(s.exchange(&body).await)?;
+    Ok(raw)
+}
+
+/// Settles the answer to a request that is not safe to repeat: a refusal the server gave
+/// leaves things as they were, anything else may have gone through.
+fn sent(answer: std::result::Result<String, Failure>) -> Result<()> {
+    let Failure { error, unsettled } = match answer {
         Ok(answer) => match parse(&answer).and_then(|doc| single(&doc).map(drop)) {
-            Ok(()) => return Ok(raw),
+            Ok(()) => return Ok(()),
             Err(error) => Failure {
                 unsettled: !matches!(error, Error::Ews { .. }),
                 error,
@@ -2033,6 +2041,52 @@ pub async fn send(s: &mut Session, message: &lettre::Message) -> Result<Vec<u8>>
     } else {
         error
     })
+}
+
+/// Answers a meeting invitation; the server mails the organizer and updates the calendar.
+/// `Error::Unconfirmed`: the server may have sent the answer.
+pub async fn answer_meeting(
+    s: &mut Session,
+    store: &Store,
+    account_id: &str,
+    folder: &str,
+    uid: u32,
+    answer: Answer,
+) -> Result<()> {
+    let id = store
+        .ews_item_ids(account_id, folder, &[uid])?
+        .pop()
+        .ok_or(Error::NotFound)?;
+    let body = format!(
+        "<m:GetItem><m:ItemShape><t:BaseShape>IdOnly</t:BaseShape></m:ItemShape><m:ItemIds>{}</m:ItemIds></m:GetItem>",
+        item_ids(&[id])
+    );
+    let text_ = s.call(&body).await?;
+    let doc = parse(&text_)?;
+    let resp = single(&doc).map_err(|e| match e {
+        Error::Ews { code, .. } if code == "ErrorItemNotFound" => Error::NotFound,
+        e => e,
+    })?;
+    let item = items(resp).into_iter().next().ok_or(Error::NotFound)?;
+    if item.tag_name().name() != "MeetingRequest" {
+        return Err(Error::MeetingNotAnswerable);
+    }
+    let (Some(id), Some(key)) = (item_id(item), change_key_of(item)) else {
+        return Err(Error::Parse);
+    };
+    let element = match answer {
+        Answer::Accepted => "AcceptItem",
+        Answer::Tentative => "TentativelyAcceptItem",
+        Answer::Declined => "DeclineItem",
+    };
+    // What Exchange does with the invitation letter after the answer is not verified on a live
+    // server, so nothing here depends on it.
+    let body = format!(
+        r#"<m:CreateItem MessageDisposition="SendAndSaveCopy"><m:Items><t:{element}><t:ReferenceItemId Id="{}" ChangeKey="{}"/></t:{element}></m:Items></m:CreateItem>"#,
+        escape(&id),
+        escape(&key)
+    );
+    sent(s.exchange(&body).await)
 }
 
 /// Whether the letter is in Sent Items, by its Message-ID.

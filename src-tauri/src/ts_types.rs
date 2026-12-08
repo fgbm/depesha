@@ -67,6 +67,7 @@ fn all(cfg: &Config) -> Decls {
     decl::<depesha_core::message::BodyView>(cfg, &mut out);
     decl::<depesha_core::calendar::Notice>(cfg, &mut out);
     decl::<depesha_core::calendar::Method>(cfg, &mut out);
+    decl::<depesha_core::calendar::Answer>(cfg, &mut out);
     decl::<depesha_core::calendar::Problem>(cfg, &mut out);
     decl::<depesha_core::calendar::Meeting>(cfg, &mut out);
     decl::<depesha_core::calendar::Wall>(cfg, &mut out);
@@ -124,6 +125,7 @@ fn all(cfg: &Config) -> Decls {
     decl::<crate::config::Template>(cfg, &mut out);
     decl::<crate::empty::FolderCount>(cfg, &mut out);
     decl::<crate::error::CmdError>(cfg, &mut out);
+    decl::<crate::meeting_answers::UnsentAnswer>(cfg, &mut out);
     decl::<crate::server::ServerView>(cfg, &mut out);
     decl::<crate::server::QuotaView>(cfg, &mut out);
     decl::<crate::server::Estimate>(cfg, &mut out);

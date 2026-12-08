@@ -4,6 +4,8 @@
   // own zone and language, with the actions of the file it came as. A file the core could not
   // read keeps its place among the files and says why here, so nothing of the letter is lost.
   import CalendarPlus from "@lucide/svelte/icons/calendar-plus";
+  import Check from "@lucide/svelte/icons/check";
+  import CircleQuestionMark from "@lucide/svelte/icons/circle-question-mark";
   import Clock from "@lucide/svelte/icons/clock";
   import Copy from "@lucide/svelte/icons/copy";
   import Download from "@lucide/svelte/icons/download";
@@ -13,6 +15,8 @@
   import TriangleAlert from "@lucide/svelte/icons/triangle-alert";
   import Users from "@lucide/svelte/icons/users";
   import Video from "@lucide/svelte/icons/video";
+  import X from "@lucide/svelte/icons/x";
+  import { tick } from "svelte";
   import Popover from "../Popover.svelte";
   import { app } from "../../lib/store.svelte";
   import { t, tn } from "../../lib/i18n.svelte";
@@ -31,17 +35,21 @@
     whenLabel,
   } from "../../lib/meeting";
   import { copyMeetingLink } from "../../lib/meetingActions";
+  import { meetingAnswers } from "../../lib/meetingAnswers.svelte";
   import type { Key } from "../../lib/i18n.svelte";
-  import type { AttachmentInfo, Notice } from "../../lib/types";
+  import type { Answer, AttachmentInfo, MessageRow, Notice } from "../../lib/types";
 
   let {
     notice,
+    row,
     attachment,
     onAdd,
     onSave,
     onOpenAsText,
   }: {
     notice: Notice;
+    /** The letter the card is in: its answer is told by the backend under the letter's Message-ID. */
+    row: Pick<MessageRow, "account_id" | "message_id">;
     /** The `.ics` of the card, when the calendar came as a file; none for the letter's other form. */
     attachment: AttachmentInfo | undefined;
     /** Hands the file to the calendar of the system. */
@@ -85,6 +93,36 @@
   /** The answer of the one who wrote a `REPLY`: the pill of the card. */
   const answer = $derived(answerLabel(meeting?.attendees.find((a) => a.status && a.status !== "needs_action")?.status ?? null));
 
+  /** The answers the card offers: this mailbox answers for the letter and the meeting is on. */
+  const answerable = $derived(notice.answerable && !cancelled);
+  /** The file's actions move into «⋯» to make room for the answers, or alone for a meeting called off in Exchange. */
+  const compact = $derived(notice.answerable || (cancelled && !!app.mailboxes.account(row.account_id)?.ews));
+  const standing = $derived(meetingAnswers.answerOf(row, notice));
+  const letter = $derived(`${row.account_id}\u0000${row.message_id ?? ""}`);
+  /** «Изменить» was pressed for this letter while this answer stood; another letter or answer ends it. */
+  let changing = $state<{ letter: string; was: Answer | null } | null>(null);
+  const picking = $derived(answerable && (!standing || (changing?.letter === letter && changing.was === standing)));
+  const menuItems = $derived(!!attachment || (!!link && !cancelled));
+  let changeButton = $state<HTMLButtonElement | null>(null);
+  let acceptButton = $state<HTMLButtonElement | null>(null);
+  let answersRow = $state<HTMLDivElement | null>(null);
+
+  /** The pressed button goes away: the focus it had passes to «Изменить». */
+  async function give(a: Answer) {
+    const mine = letter;
+    const focused = !!answersRow?.contains(document.activeElement);
+    changing = null;
+    await meetingAnswers.give(row, a);
+    await tick();
+    if (focused && letter === mine) changeButton?.focus();
+  }
+
+  async function change() {
+    changing = { letter, was: standing };
+    await tick();
+    acceptButton?.focus();
+  }
+
   let attendeesOpen = $state(false);
   let descriptionOpen = $state(false);
   let menu = $state(false);
@@ -123,6 +161,9 @@
         <div class="cr sub">
           <span>{t("cal.organizerTime", { range: organizerZone.range })} <span class="tz">{organizerZone.caption}</span></span>
         </div>
+      {/if}
+      {#if startsChanged && notice.previous_answer}
+        <div class="cr sub">{@render mark(notice.previous_answer)}<span>{t(`cal.before.${notice.previous_answer}` as Key)}</span></div>
       {/if}
       {#if where}
         <div class="cr" class:struck={cancelled}>
@@ -180,30 +221,68 @@
       {/if}
     {/if}
 
-    <div class="cal-a">
-      {#if attachment && !cancelled && !reply && !notice.problem}
-        <button class="btn primary" onclick={() => onAdd(attachment)}><CalendarPlus size={14} /> {t("cal.addToCalendar")}</button>
+    {#if compact}
+      {#if answerable || menuItems}
+        <div class="cal-a" data-meeting-answers bind:this={answersRow}>
+          {#if picking}
+            <button class="btn primary" bind:this={acceptButton} onclick={() => void give("accepted")}>{t("cal.accept")}</button>
+            <button class="btn" onclick={() => void give("tentative")}>{t("cal.tentative")}</button>
+            <button class="btn" onclick={() => void give("declined")}>{t("cal.decline")}</button>
+          {:else if answerable && standing}
+            <span class="you" class:yes={standing === "accepted"}>{@render mark(standing)}{t(`cal.you.${standing}` as Key)}</span>
+            <button class="link" bind:this={changeButton} onclick={() => void change()}>{t("cal.change")}</button>
+          {/if}
+          {#if menuItems}
+            <span class="anchor" class:end={!picking && answerable}>
+              <button class="btn ghost icon" title={t("act.more")} aria-label={t("act.more")} onclick={() => (menu = !menu)}><Ellipsis size={14} /></button>
+              <Popover bind:open={menu} align={!picking && answerable ? "right" : "left"}>
+                {#if attachment && !cancelled && !reply && !notice.problem}
+                  <button class="mi" onclick={() => { menu = false; onAdd(attachment); }}>{t("cal.addToCalendar")}</button>
+                {/if}
+                {#if attachment}
+                  <button class="mi" onclick={() => { menu = false; onSave(attachment); }}>{t("cal.saveIcs")}</button>
+                {/if}
+                {#if link && !cancelled}
+                  <button class="mi" onclick={() => { menu = false; void copyMeetingLink(link); }}>{t("cal.copyLink")}</button>
+                {/if}
+                {#if attachment && onOpenAsText}
+                  <button class="mi" onclick={() => { menu = false; onOpenAsText(attachment); }}>{t("cal.openAsText")}</button>
+                {/if}
+              </Popover>
+            </span>
+          {/if}
+        </div>
       {/if}
-      {#if attachment}
-        <button class="btn ghost save" title={t("cal.saveIcs")} aria-label={t("cal.saveIcs")} onclick={() => onSave(attachment)}><Download size={14} /><span class="lbl">{t("cal.saveIcs")}</span></button>
-      {/if}
-      {#if attachment && onOpenAsText && (cancelled || reply || notice.problem)}
-        <button class="btn ghost" onclick={() => onOpenAsText(attachment)}>{t("cal.openAsText")}</button>
-      {/if}
-      {#if link && !cancelled}
-        <button class="btn ghost icon" title={t("cal.copyLink")} aria-label={t("cal.copyLink")} onclick={() => void copyMeetingLink(link)}><Copy size={14} /></button>
-      {/if}
-      {#if attachment && onOpenAsText && !notice.problem}
-        <span class="anchor">
-          <button class="btn ghost icon" title={t("act.more")} aria-label={t("act.more")} onclick={() => (menu = !menu)}><Ellipsis size={14} /></button>
-          <Popover bind:open={menu} align="left">
-            <button class="mi" onclick={() => { menu = false; onOpenAsText(attachment); }}>{t("cal.openAsText")}</button>
-          </Popover>
-        </span>
-      {/if}
-    </div>
+    {:else}
+      <div class="cal-a">
+        {#if attachment && !cancelled && !reply && !notice.problem}
+          <button class="btn primary" onclick={() => onAdd(attachment)}><CalendarPlus size={14} /> {t("cal.addToCalendar")}</button>
+        {/if}
+        {#if attachment}
+          <button class="btn ghost save" title={t("cal.saveIcs")} aria-label={t("cal.saveIcs")} onclick={() => onSave(attachment)}><Download size={14} /><span class="lbl">{t("cal.saveIcs")}</span></button>
+        {/if}
+        {#if attachment && onOpenAsText && (cancelled || reply || notice.problem)}
+          <button class="btn ghost" onclick={() => onOpenAsText(attachment)}>{t("cal.openAsText")}</button>
+        {/if}
+        {#if link && !cancelled}
+          <button class="btn ghost icon" title={t("cal.copyLink")} aria-label={t("cal.copyLink")} onclick={() => void copyMeetingLink(link)}><Copy size={14} /></button>
+        {/if}
+        {#if attachment && onOpenAsText && !notice.problem}
+          <span class="anchor">
+            <button class="btn ghost icon" title={t("act.more")} aria-label={t("act.more")} onclick={() => (menu = !menu)}><Ellipsis size={14} /></button>
+            <Popover bind:open={menu} align="left">
+              <button class="mi" onclick={() => { menu = false; onOpenAsText(attachment); }}>{t("cal.openAsText")}</button>
+            </Popover>
+          </span>
+        {/if}
+      </div>
+    {/if}
   </div>
 {/if}
+
+{#snippet mark(a: Answer)}
+  {#if a === "accepted"}<Check size={14} />{:else if a === "tentative"}<CircleQuestionMark size={14} />{:else}<X size={14} />{/if}
+{/snippet}
 
 <style>
   /* The meeting stands in the letter's flow where its file's chip would be: a pale fill and a
@@ -385,6 +464,41 @@
   .anchor {
     position: relative;
     display: inline-flex;
+  }
+
+  .anchor.end {
+    margin-left: auto;
+  }
+
+  .you {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 13px;
+    font-weight: 600;
+  }
+
+  .you :global(svg) {
+    flex: none;
+    color: var(--muted);
+  }
+
+  .you.yes :global(svg) {
+    color: var(--ok);
+  }
+
+  .cal-a .link {
+    border: none;
+    background: none;
+    padding: 0;
+    font: inherit;
+    font-size: 12px;
+    color: var(--link);
+  }
+
+  .cal-a .link:hover,
+  .cal-a .link:focus-visible {
+    text-decoration: underline;
   }
 
   .pill {

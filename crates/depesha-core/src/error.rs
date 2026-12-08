@@ -116,6 +116,9 @@ pub enum Error {
     /// expunged by UID, so it would stay behind. Depesha does not run it.
     #[error("this server has no UIDPLUS: the label check cannot remove its test letter, so it is not run")]
     LabelCheckUnsupported,
+    /// The server does not hold the letter as an invitation, so no answer can be sent for it.
+    #[error("the server does not hold this letter as an invitation, so it cannot be answered from here")]
+    MeetingNotAnswerable,
     /// The server refuses to file the copy of a sent letter in «Sent» (see `append_refused`); the text is the refusal as it was worded.
     #[error("{0}")]
     CopyRefused(String),
@@ -208,6 +211,7 @@ impl Clone for Error {
             Self::FolderChanged => Self::FolderChanged,
             Self::LabelStripping => Self::LabelStripping,
             Self::LabelCheckUnsupported => Self::LabelCheckUnsupported,
+            Self::MeetingNotAnswerable => Self::MeetingNotAnswerable,
             Self::CopyRefused(m) => Self::CopyRefused(m.clone()),
             Self::CopyUnchecked(e) => Self::CopyUnchecked(e.clone()),
             Self::Said(s) => Self::Said(s.clone()),
@@ -566,6 +570,7 @@ impl Error {
             Self::Paused => ErrorKind::Paused,
             Self::CacheTooNew { .. } => ErrorKind::CacheTooNew,
             Self::FolderChanged => ErrorKind::FolderChanged,
+            Self::MeetingNotAnswerable => ErrorKind::Unsupported,
             // A refusal for lack of rights, not an error: the folder remembers it (#42).
             e if e.no_rights() => ErrorKind::NoRights,
             e if e.is_transient() => ErrorKind::Network,
@@ -617,6 +622,7 @@ impl Error {
             Self::FolderChanged => "folder-changed",
             Self::LabelStripping => "label-stripping",
             Self::LabelCheckUnsupported => "label-check-unsupported",
+            Self::MeetingNotAnswerable => "meeting-not-answerable",
             Self::CopyRefused(_) => "copy-refused",
             Self::CopyUnchecked(_) => "copy-unchecked",
             Self::Said(say) => say.tag(),

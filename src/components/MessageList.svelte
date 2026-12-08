@@ -25,7 +25,7 @@
   import { addrName, listDate, size } from "../lib/format";
   import { layout } from "../lib/layout.svelte";
   import { viewTitle } from "../lib/titles";
-  import { i18n, locale, t, tn } from "../lib/i18n.svelte";
+  import { i18n, locale, t, tn, type Key } from "../lib/i18n.svelte";
   import { recentSearches } from "../lib/recentSearches.svelte";
   import { OPERATOR_SAMPLES } from "../lib/searchSuggest";
   import { rowMarks } from "../lib/marks";
@@ -453,6 +453,7 @@
               <span class="date">{listDate(m.thread_date || m.date)}</span>
             </div>
             <div class="line2">
+              {#if m.meeting_answer}<span class="answer" class:yes={m.meeting_answer === "accepted"}>{t(`cal.${m.meeting_answer}` as Key)}</span>{/if}
               <span class="subject">{m.subject || t("noSubject")}</span>
               <!-- The beginning of the letter's text (#177): grey, one line, cut to the row. -->
               {#if m.snippet}<span class="preview">{m.snippet}</span>{/if}
@@ -813,6 +814,22 @@
 
   .unread .line2 {
     color: var(--ink);
+  }
+
+  /* The answer given to the invitation the letter holds. */
+  .answer {
+    flex: none;
+    padding: 0 6px;
+    border-radius: 4px;
+    font-size: 11px;
+    line-height: 17px;
+    color: var(--muted);
+    background: color-mix(in srgb, var(--muted) 14%, var(--paper));
+  }
+
+  .answer.yes {
+    color: var(--ok);
+    background: color-mix(in srgb, var(--ok) 14%, var(--paper));
   }
 
   .subject {

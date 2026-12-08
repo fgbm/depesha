@@ -128,6 +128,7 @@ export const rowDefaults = {
   my_answer: null,
   outgoing: null,
   answer_came: false,
+  meeting_answer: null,
   dmarc: false,
   importance: "normal" as const,
   thread_voices: [],

@@ -3,6 +3,7 @@ import type {
   Account,
   AccountSync,
   AccountView,
+  Answer,
   CmdError,
   ComposeDraft,
   Draft,
@@ -42,6 +43,7 @@ import type {
   Label,
   LabelCheck,
   LabelCount,
+  UnsentAnswer,
 } from "./types";
 import type { Added, Forgotten, Merge, Merged, Person, Snapshot, Split, Suggestion } from "./people";
 import type { HintCount, HintState } from "./hints";
@@ -215,6 +217,9 @@ export const api = {
   /** Into the folder from the settings; returns the path. */
   attachmentSaveIn: (id: number, index: number) => call<string>("attachment_save_in", { id, index }),
   attachmentOpen: (id: number, index: number) => call<void>("attachment_open", { id, index }),
+  /** Queues the answer to an invitation; returns the undo delay in seconds. */
+  meetingAnswer: (accountId: string, messageId: string, answer: Answer) => call<number>("meeting_answer", { accountId, messageId, answer }),
+  meetingAnswerCancel: (accountId: string, messageId: string) => call<void>("meeting_answer_cancel", { accountId, messageId }),
   messageWindow: (id: number, title: string) => call<void>("message_window", { id, title }),
   /** Arrives as binary, not as JSON. */
   attachmentBytes: (id: number, index: number) => call<ArrayBuffer>("attachment_bytes", { id, index }),
@@ -241,6 +246,7 @@ export const api = {
   /** Throws away a letter of the outbox that waits for the user, a damaged one among them. */
   outboxDiscard: (id: number) => call<void>("outbox_discard", { id }),
   /** Letters held back since the last call: they missed their time. */
+  meetingAnswersUnsent: () => call<UnsentAnswer[]>("meeting_answers_unsent"),
   outboxMissed: () => call<number[]>("outbox_missed"),
   /** A letter's window says whether it holds a letter being written: a quit asks it first. */
   composeUnsaved: (unsaved: boolean) => call<void>("compose_unsaved", { unsaved }),

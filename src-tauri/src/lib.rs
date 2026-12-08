@@ -16,6 +16,7 @@ mod lang;
 mod localize;
 #[cfg(test)]
 mod log_sink;
+mod meeting_answers;
 mod outbox;
 mod paths;
 mod place;
@@ -204,6 +205,8 @@ pub fn run() {
                 workers: Mutex::new(HashMap::new()),
                 statuses: Mutex::new(HashMap::new()),
                 outbox_notify: Notify::new(),
+                meeting_notify: Notify::new(),
+                unsent_answers: Mutex::default(),
                 copying: Default::default(),
                 scheduler_notify: Notify::new(),
                 updates: updater::Updates::new(app.package_info().version.to_string()),
@@ -275,6 +278,7 @@ pub fn run() {
                 // A label left half-taken-off by a restart is resumed.
                 label_strip::resume_all(&state);
                 tauri::async_runtime::spawn(scheduler::run(state.clone()));
+                tauri::async_runtime::spawn(meeting_answers::run(state.clone()));
                 tauri::async_runtime::spawn(updater::run(state.clone()));
                 tauri::async_runtime::spawn(read_importance_of_cached(state.clone()));
                 outbox::run(state).await;
@@ -326,6 +330,9 @@ pub fn run() {
             commands::message_open,
             commands::message_check_sender,
             commands::set_flag,
+            commands::meeting_answer,
+            commands::meeting_answer_cancel,
+            commands::meeting_answers_unsent,
             commands::set_label,
             commands::labels,
             commands::label_counts,
@@ -595,6 +602,7 @@ mod tests {
             "window_hide",
             "app_quit",
             "outbox_missed",
+            "meeting_answers_unsent",
             "label_rename",
             "label_strip",
             "draft_cache_list",

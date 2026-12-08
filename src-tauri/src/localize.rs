@@ -80,6 +80,7 @@ fn error_ru(err: &Error) -> String {
             "на этом сервере нет UIDPLUS: проверка меток не сможет удалить тестовое письмо, поэтому она не выполняется"
                 .into()
         }
+        Error::MeetingNotAnswerable => "на сервере это письмо не приглашение, ответить на него отсюда нельзя".into(),
         Error::CopyRefused(text) => text.clone(),
         Error::CopyUnchecked(e) => format!("не удалось проверить, есть ли копия в «Отправленных»: {}", error_ru(e)),
         Error::Parse => "не удалось разобрать письмо".into(),

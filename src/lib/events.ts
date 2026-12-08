@@ -15,8 +15,9 @@ import { rooms } from "./room.svelte";
 import type { Undoable } from "./actions.svelte";
 import type { View } from "./list.svelte";
 import type { AppStore } from "./store.svelte";
-import type { AccountStatus, CmdError, Moved, Task, UpdateStatus } from "./types";
+import type { AccountStatus, Answer, CmdError, Moved, Task, UpdateStatus } from "./types";
 import { labels } from "./labels.svelte";
+import { meetingAnswers } from "./meetingAnswers.svelte";
 
 interface MailChanged {
   account_id: string;
@@ -54,6 +55,11 @@ function common(app: AppStore) {
     // A label taken off every letter finishes in the background: the list follows.
     listen<{ account_id: string }>("labels-changed", (e) => {
       if (e.payload.account_id) void labels.refresh(e.payload.account_id);
+    }),
+    // The answer that stands for an invitation changed: queued, taken back, sent or failed. The row's mark is the main window's.
+    listen<{ account_id: string; message_id: string; answer: Answer | null }>("meeting-answered", (e) => {
+      meetingAnswers.heard(e.payload);
+      if (app.windowOf === null) app.selection.scheduleReload();
     }),
   ];
 }

@@ -246,6 +246,7 @@ export type MessageRow = {
     importance: Importance;
     thread_voices: Array<Voice>;
     snippet?: string;
+    meeting_answer: Answer | null;
 };
 
 export type Moved = {
@@ -574,6 +575,8 @@ type Addr = {
     email: string;
 };
 
+type Answer = "accepted" | "tentative" | "declined";
+
 type AttachmentInfo = {
     index: number;
     name: string;
@@ -681,6 +684,9 @@ type Notice = {
     problem: Problem | null;
     events: Array<Meeting>;
     previous: Meeting | null;
+    answer: Answer | null;
+    previous_answer: Answer | null;
+    answerable: boolean;
 };
 
 type Outgoing = {

@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 
 use crate::account::{Account, Credentials};
 use crate::avatar::Receiver;
+use crate::calendar::Answer;
 use crate::clear::{self, Clearing, EMPTY_BATCH, Emptied, Emptying, Forgot, Performed};
 use crate::domain::{FlagChange, Folder};
 use crate::idle_pace::{DropCause, DropInfo, Dropped, IdlePace};
@@ -341,6 +342,26 @@ pub async fn set_flag(
         Conn::Ews(s) => {
             ews_check(store, account_id, folder, validity)?;
             ews::set_flag(s, store, account_id, folder, uids, change).await
+        }
+    }
+}
+
+/// Answers a meeting invitation of an Exchange mailbox; the server mails the organizer.
+/// `Error::Unconfirmed`: the server may have sent the answer, so it is not sent again.
+pub async fn answer_meeting(
+    conn: &mut Conn,
+    store: &Store,
+    account_id: &str,
+    folder: &str,
+    validity: u32,
+    uid: u32,
+    answer: Answer,
+) -> Result<()> {
+    match conn {
+        Conn::Imap(_) => Err(Error::MeetingNotAnswerable),
+        Conn::Ews(s) => {
+            ews_check(store, account_id, folder, validity)?;
+            ews::answer_meeting(s, store, account_id, folder, uid, answer).await
         }
     }
 }

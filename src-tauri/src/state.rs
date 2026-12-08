@@ -45,6 +45,10 @@ pub struct AppState {
     pub workers: Mutex<HashMap<String, Worker>>,
     pub statuses: Mutex<HashMap<String, AccountStatus>>,
     pub outbox_notify: Notify,
+    /// Wakes the loop that sends answers to invitations when one is queued.
+    pub meeting_notify: Notify,
+    /// Answers to invitations that did not go and that the reader was not told of.
+    pub unsent_answers: Mutex<Vec<crate::meeting_answers::UnsentAnswer>>,
     /// Copies in «Sent» being filed right now (ids in `sent_copies`): one try at a time.
     pub copying: Mutex<HashSet<i64>>,
     /// Wakes the scheduler (snoozed mail, follow-up reminders) early.

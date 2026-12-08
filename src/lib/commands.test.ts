@@ -50,6 +50,9 @@ const invite = (over: Partial<Notice> = {}, link: string | null = "https://meet.
   file: 4,
   problem: null,
   previous: null,
+  answer: null,
+  previous_answer: null,
+  answerable: false,
   events: [
     {
       uid: "u1@example.org",
@@ -98,6 +101,17 @@ describe("the card's actions in the palette (0.8.13, 1.1 А)", () => {
     expect(ids).not.toContain("core.meeting-add");
     expect(ids).not.toContain("core.meeting-link");
     expect(ids).toContain("core.meeting-save");
+  });
+
+  it("offers the three answers only for an invitation this mailbox can answer", () => {
+    const answers = ["core.meeting-accept", "core.meeting-tentative", "core.meeting-decline"];
+    meetingLetter(invite());
+    expect(coreCommands().map((c) => c.id)).not.toEqual(expect.arrayContaining(answers));
+    meetingLetter(invite({ answerable: true }));
+    const found = coreCommands();
+    expect(found.map((c) => c.id)).toEqual(expect.arrayContaining(answers));
+    found.find((c) => c.id === "core.meeting-decline")!.run();
+    expect(api.meetingAnswer).toHaveBeenCalledWith("a", "<7@example.com>", "declined");
   });
 
   it("says nothing of a meeting when the letter holds none", () => {

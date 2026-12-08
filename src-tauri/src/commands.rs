@@ -14,7 +14,7 @@ use base64::engine::general_purpose::STANDARD as BASE64;
 use depesha_core::account::{self, Account, AuthMethod, Credentials, OAuthProvider, ServerConfig};
 use depesha_core::autodetect::{self, Detection};
 use depesha_core::avatar::Receiver;
-use depesha_core::calendar::{Meeting, Method, Notice};
+use depesha_core::calendar::{Answer, Meeting, Method, Notice};
 use depesha_core::domain::Addr;
 use depesha_core::domain::{Act, ActsOn, BodyFormat, Draft, FlagChange, FolderRole, OutgoingAttachment};
 use depesha_core::ews::{self, EwsDetection};
@@ -1138,8 +1138,20 @@ async fn open_message(
     if let Some(notice) = view.calendar.as_mut()
         && notice.sequence > 0
         && notice.method == Method::Request
+        && let Some((meeting, message_id)) = previous_meeting(&state.store, &row, notice)
     {
-        notice.previous = previous_meeting(&state.store, &row, notice).map(Box::new);
+        notice.previous = Some(Box::new(meeting));
+        notice.previous_answer = match message_id {
+            Some(mid) => state.store.meeting_answer(&row.account_id, &mid)?,
+            None => None,
+        };
+    }
+    if let Some(notice) = view.calendar.as_mut() {
+        notice.answerable = row.message_id.is_some() && notice.can_answer(account.is_ews(), &mailboxes);
+        notice.answer = match &row.message_id {
+            Some(mid) => state.store.meeting_answer(&row.account_id, mid)?,
+            None => None,
+        };
     }
     // The list shows a brand logo by this verdict (#108): a letter cached before it was kept
     // learns it here, and its row in any list follows at once instead of at the next reload.
@@ -1182,10 +1194,14 @@ async fn open_message(
 /// The same meeting in an earlier letter of the conversation, with a smaller `SEQUENCE`: what
 /// the meeting card shows as «was → is». Only letters already downloaded are read, and the
 /// newest of them wins: an update may follow several others.
-fn previous_meeting(store: &depesha_core::store::Store, row: &MessageRow, notice: &Notice) -> Option<Meeting> {
+fn previous_meeting(
+    store: &depesha_core::store::Store,
+    row: &MessageRow,
+    notice: &Notice,
+) -> Option<(Meeting, Option<String>)> {
     let uid = notice.events.first()?.uid.as_deref()?;
     let sequence = notice.sequence;
-    let mut found: Option<(i64, Meeting)> = None;
+    let mut found: Option<(i64, Meeting, Option<String>)> = None;
     // A conversation may be long: reading all of it to compare one meeting is not worth it.
     let mut read = 0;
     for earlier in store.thread(&row.account_id, &row.thread).ok()? {
@@ -1201,12 +1217,12 @@ fn previous_meeting(store: &depesha_core::store::Store, row: &MessageRow, notice
         };
         for meeting in previous.events {
             let same = meeting.uid.as_deref() == Some(uid) && meeting.sequence < sequence;
-            if same && found.as_ref().is_none_or(|(date, _)| earlier.date > *date) {
-                found = Some((earlier.date, meeting));
+            if same && found.as_ref().is_none_or(|(date, ..)| earlier.date > *date) {
+                found = Some((earlier.date, meeting, earlier.message_id.clone()));
             }
         }
     }
-    found.map(|(_, meeting)| meeting)
+    found.map(|(_, meeting, message_id)| (meeting, message_id))
 }
 
 /// How many earlier letters of a conversation the card reads looking for the version it
@@ -1434,6 +1450,59 @@ async fn role_folder(state: &AppState, account_id: &str, role: FolderRole, name:
             ),
         )
     })
+}
+
+/// Queues the answer to leave after the undo delay; returns that delay in seconds.
+#[tauri::command]
+pub async fn meeting_answer(state: St<'_>, account_id: String, message_id: String, answer: Answer) -> CmdResult<u32> {
+    let message_id = message_id.trim_matches(['<', '>']).to_owned();
+    state
+        .store
+        .find_by_message_id_any(&account_id, &message_id, None)?
+        .ok_or_else(gone)?;
+    let delay = state.settings().undo_send_secs;
+    let due = chrono::Utc::now().timestamp() + i64::from(delay);
+    if !state
+        .store
+        .queue_meeting_answer(&account_id, &message_id, answer, due)?
+    {
+        return Err(CmdError::new(
+            depesha_core::ErrorKind::Other,
+            tr!("the answer is being sent just now", "ответ отправляется прямо сейчас"),
+        ));
+    }
+    state.emit(
+        "meeting-answered",
+        crate::meeting_answers::answered(&state, &account_id, &message_id),
+    );
+    state.meeting_notify.notify_one();
+    Ok(delay)
+}
+
+/// The answers that did not go, for the main window to tell of; each is given once.
+#[tauri::command]
+pub fn meeting_answers_unsent(state: St<'_>) -> Vec<crate::meeting_answers::UnsentAnswer> {
+    crate::meeting_answers::take_unsent(&state)
+}
+
+/// Takes back an answer that has not left yet.
+#[tauri::command]
+pub async fn meeting_answer_cancel(state: St<'_>, account_id: String, message_id: String) -> CmdResult<()> {
+    let message_id = message_id.trim_matches(['<', '>']).to_owned();
+    if !state.store.cancel_meeting_answer(&account_id, &message_id)? {
+        return Err(CmdError::new(
+            depesha_core::ErrorKind::Other,
+            tr!(
+                "the answer has already been sent or taken back",
+                "ответ уже отправлен или отменён"
+            ),
+        ));
+    }
+    state.emit(
+        "meeting-answered",
+        crate::meeting_answers::answered(&state, &account_id, &message_id),
+    );
+    Ok(())
 }
 
 #[tauri::command]
@@ -4648,7 +4717,12 @@ mod tests {
         let rows = store.thread("a", "root@example.org").unwrap();
         let now = rows.last().unwrap().clone();
         let notice = depesha_core::calendar::from_message(&store.body(now.id).unwrap().unwrap()).unwrap();
-        let previous = previous_meeting(&store, &now, &notice).expect("the version before");
+        let (previous, found_in) = previous_meeting(&store, &now, &notice).expect("the version before");
+        assert_eq!(
+            found_in.as_deref(),
+            Some("<m2@example.org>"),
+            "the letter it was found in"
+        );
         // The newest of the earlier letters, not the first one sent.
         assert_eq!(previous.sequence, 1);
         assert_eq!(previous.start.hour, 15);

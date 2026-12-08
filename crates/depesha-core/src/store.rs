@@ -35,6 +35,8 @@ mod sent_copies;
 pub use sent_copies::{NewSentCopy, SentCopy, StuckCopy};
 mod server;
 pub use server::{EnableAnswer, FolderSizes, QuotaSeen, ServerCaps, ServerInfo};
+mod meeting_answers;
+pub use meeting_answers::PendingAnswer;
 mod snippets;
 mod waiting;
 
@@ -798,6 +800,9 @@ pub struct MessageRow {
     /// when none was read yet.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub snippet: String,
+    /// What the reader answered to the invitation this letter is, sent or about to be.
+    #[serde(default)]
+    pub meeting_answer: Option<crate::calendar::Answer>,
 }
 
 /// A writer of a conversation and whether the receiving server vouched for them (#108).
@@ -1391,6 +1396,7 @@ impl Store {
         // counted as a migration: `user_version` does not move, so a cache with it opens
         // in 0.8.2, which never reads it.
         snippets::schema(&conn)?;
+        meeting_answers::schema(&conn)?;
         Ok(Self {
             conn: Mutex::new(conn),
             read: None,
@@ -2221,6 +2227,64 @@ impl Store {
             .optional()?)
     }
 
+    /// Queues an answer to the invitation with this Message-ID, to leave at `due`; false when
+    /// the one queued is being sent just now.
+    pub fn queue_meeting_answer(
+        &self,
+        account_id: &str,
+        message_id: &str,
+        answer: crate::calendar::Answer,
+        due: i64,
+    ) -> Result<bool> {
+        meeting_answers::queue(&self.conn(), account_id, message_id, answer, due)
+    }
+
+    /// Takes a queued answer back; false when none waits, or it is being sent.
+    pub fn cancel_meeting_answer(&self, account_id: &str, message_id: &str) -> Result<bool> {
+        meeting_answers::cancel(&self.conn(), account_id, message_id)
+    }
+
+    /// Queued answers that are not being sent, the earliest due first.
+    pub fn waiting_meeting_answers(&self) -> Result<Vec<PendingAnswer>> {
+        meeting_answers::waiting(&self.conn())
+    }
+
+    /// Answers that have not left, also those being sent.
+    pub fn unsent_meeting_answers(&self) -> Result<Vec<PendingAnswer>> {
+        meeting_answers::unsent(&self.conn())
+    }
+
+    /// Takes a queued answer to send it; false when it was cancelled or taken meanwhile.
+    pub fn claim_meeting_answer(&self, account_id: &str, message_id: &str) -> Result<bool> {
+        meeting_answers::claim(&self.conn(), account_id, message_id)
+    }
+
+    /// The answer left at `at`: it is what the reader answered now, and it no longer waits.
+    pub fn meeting_answer_sent(
+        &self,
+        account_id: &str,
+        message_id: &str,
+        answer: crate::calendar::Answer,
+        at: i64,
+    ) -> Result<()> {
+        meeting_answers::sent(&mut self.conn(), account_id, message_id, answer, at)
+    }
+
+    /// The answer did not leave: the previous one stands again.
+    pub fn meeting_answer_failed(&self, account_id: &str, message_id: &str) -> Result<()> {
+        meeting_answers::failed(&self.conn(), account_id, message_id)
+    }
+
+    /// Takes out the answers a quit cut short; whether they left is not known.
+    pub fn take_interrupted_meeting_answers(&self) -> Result<Vec<PendingAnswer>> {
+        meeting_answers::take_interrupted(&self.conn())
+    }
+
+    /// What the reader answered to the invitation with this Message-ID, queued or sent.
+    pub fn meeting_answer(&self, account_id: &str, message_id: &str) -> Result<Option<crate::calendar::Answer>> {
+        meeting_answers::of(&self.conn(), account_id, message_id)
+    }
+
     /// The letter's text for the list (#177), or none when it was never read.
     pub fn snippet(&self, id: i64) -> Result<Option<String>> {
         snippets::of(&self.read(), id)
@@ -2630,6 +2694,7 @@ impl Store {
         tx.execute("DELETE FROM local_seen WHERE account_id = ?1", [account_id])?;
         tx.execute("DELETE FROM local_labels WHERE account_id = ?1", [account_id])?;
         tx.execute("DELETE FROM archived_by_answer WHERE account_id = ?1", [account_id])?;
+        meeting_answers::forget(&tx, account_id)?;
         Self::forget_server(&tx, account_id)?;
         tx.execute(
             "DELETE FROM avatars WHERE substr(key, 1, length(?1) + 7) = 'photo:' || ?1 || ':'",
@@ -3759,8 +3824,11 @@ const COLUMNS: &str = "m.id, m.account_id, m.folder, m.uid, m.message_id, m.in_r
     EXISTS (SELECT 1 FROM followups fu WHERE fu.account_id = m.account_id AND fu.anchor = m.message_id
         AND fu.park = 'returned' AND fu.noticed = 0),
     m.dmarc, COALESCE(m.importance, 0),
-    (SELECT sn.text FROM snippets sn WHERE sn.message_id = m.id)";
-const COLUMN_COUNT: usize = 32;
+    (SELECT sn.text FROM snippets sn WHERE sn.message_id = m.id),
+    COALESCE(
+        (SELECT p.answer FROM meeting_pending p WHERE p.account_id = m.account_id AND p.message_id = m.message_id),
+        (SELECT a.answer FROM meeting_answers a WHERE a.account_id = m.account_id AND a.message_id = m.message_id))";
+const COLUMN_COUNT: usize = 33;
 
 fn snooze_row(r: &Row<'_>) -> rusqlite::Result<Snooze> {
     Ok(Snooze {
@@ -3840,6 +3908,9 @@ fn message_row(r: &Row<'_>) -> rusqlite::Result<MessageRow> {
         importance: Importance::from_db(r.get(30)?),
         thread_voices: Vec::new(),
         snippet: r.get::<_, Option<String>>(31)?.unwrap_or_default(),
+        meeting_answer: r
+            .get::<_, Option<String>>(32)?
+            .and_then(|w| meeting_answers::answer_of(&w)),
     })
 }
 
@@ -3912,6 +3983,35 @@ mod tests {
         assert_eq!(store.ews_received("b", "INBOX", 7).unwrap(), None);
         assert_eq!(store.ews_received("a", "Archive", 7).unwrap(), None);
         assert_eq!(store.ews_received("a", "INBOX", 8).unwrap(), None);
+    }
+
+    #[test]
+    fn a_row_of_the_list_shows_the_meeting_answer_that_stands() {
+        use crate::calendar::Answer;
+        let store = Store::open_in_memory().unwrap();
+        store
+            .replace_folders("a", &[folder("INBOX", Some(FolderRole::Inbox))])
+            .unwrap();
+        let mail = Summary {
+            message_id: Some("m@x".into()),
+            ..summary("Встреча", 100)
+        };
+        let msg = NewMessage {
+            uid: 1,
+            summary: &mail,
+            fallback_date: 0,
+            size: 10,
+            flags: Flags::default(),
+            keywords: Vec::new(),
+        };
+        let id = store.insert_message("a", "INBOX", &msg).unwrap();
+        assert_eq!(store.get(id).unwrap().unwrap().meeting_answer, None);
+        store.meeting_answer_sent("a", "m@x", Answer::Accepted, 1).unwrap();
+        assert_eq!(store.get(id).unwrap().unwrap().meeting_answer, Some(Answer::Accepted));
+        store.queue_meeting_answer("a", "m@x", Answer::Declined, 5).unwrap();
+        assert_eq!(store.get(id).unwrap().unwrap().meeting_answer, Some(Answer::Declined));
+        store.cancel_meeting_answer("a", "m@x").unwrap();
+        assert_eq!(store.get(id).unwrap().unwrap().meeting_answer, Some(Answer::Accepted));
     }
 
     #[test]
@@ -5775,15 +5875,15 @@ mod tests {
 
     /// Columns of every table, indexes and triggers: what makes the cache's shape.
     /// The cache's shape as the numbered migrations leave it: every table, column, index and
-    /// trigger. The preview table (#177) is made at open, outside the migrations, so it is
-    /// not part of the shape a step is judged by.
+    /// trigger. The preview and meeting-answer tables are made at open, outside the migrations, so
+    /// they are not part of the shape a step is judged by.
     fn shape(conn: &Connection) -> Vec<String> {
         let mut out: Vec<String> = conn
             .prepare(
                 "SELECT t.name || '.' || c.name || ' ' || c.type || ' ' || c.\"notnull\" || ' '
                         || COALESCE(c.dflt_value, 'NULL') || ' ' || c.pk
                  FROM sqlite_schema t JOIN pragma_table_info(t.name) c
-                 WHERE t.type = 'table' AND t.name != 'snippets' ORDER BY t.name, c.name",
+                 WHERE t.type = 'table' AND t.name NOT IN ('snippets', 'meeting_answers', 'meeting_pending') ORDER BY t.name, c.name",
             )
             .unwrap()
             .query_map([], |r| r.get(0))
@@ -5791,7 +5891,7 @@ mod tests {
             .collect::<rusqlite::Result<_>>()
             .unwrap();
         let objects: Vec<String> = conn
-            .prepare("SELECT type || ' ' || name FROM sqlite_schema WHERE type IN ('index', 'trigger') ORDER BY name")
+            .prepare("SELECT type || ' ' || name FROM sqlite_schema WHERE type IN ('index', 'trigger') AND tbl_name NOT IN ('meeting_answers', 'meeting_pending') ORDER BY name")
             .unwrap()
             .query_map([], |r| r.get(0))
             .unwrap()
@@ -6159,6 +6259,12 @@ mod tests {
                 .set_avatar(&format!("photo:{account}:boss@x"), Some("data:"), 1)
                 .unwrap();
             store.archived_mark(account, &["q@x".to_owned()], 1).unwrap();
+            store
+                .meeting_answer_sent(account, "<m@x>", crate::calendar::Answer::Accepted, 1)
+                .unwrap();
+            store
+                .queue_meeting_answer(account, "<n@x>", crate::calendar::Answer::Declined, 1)
+                .unwrap();
             store
                 .outbox_add(account, &Draft::default(), 1, 1, 0, &FollowupPlan::default())
                 .unwrap();

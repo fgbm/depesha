@@ -13,6 +13,7 @@ use std::time::Duration;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use depesha_core::account::{Account, Credentials, EwsConfig};
+use depesha_core::calendar::Answer;
 use depesha_core::domain::Addr;
 use depesha_core::domain::{Draft, FlagChange, FolderRole};
 use depesha_core::imap::IdleOutcome;
@@ -42,6 +43,8 @@ struct Item {
     /// The block `0x007D` the server hands over, when it is not the plain [`headers_of`]: some
     /// servers put a line of their own above it, and the signature is below (0.8.13, ступень 4).
     transport: Option<String>,
+    /// The server holds it as an invitation: GetItem names the element `MeetingRequest`.
+    meeting: bool,
 }
 
 struct Mailbox {
@@ -71,6 +74,8 @@ struct Mailbox {
     /// The addresses the mailbox has on the server, the primary one first: what `ResolveNames`
     /// gives of it. Empty: the server names none.
     addresses: Vec<String>,
+    /// CreateItem is read and then the connection is cut with no answer.
+    hang_up_on_create: bool,
 }
 
 fn busy_fault(back_off: Option<u64>) -> String {
@@ -305,7 +310,8 @@ fn handle(mb: &mut Mailbox, body: &str) -> String {
                             m = it.message_id.replace('<', "&lt;").replace('>', "&gt;"),
                         )
                     };
-                    ok("GetItem", &format!(r#"<m:Items><t:Message><t:ItemId Id="{id}" ChangeKey="CQ"/>{inner}</t:Message></m:Items>"#))
+                    let tag = if it.meeting { "MeetingRequest" } else { "Message" };
+                    ok("GetItem", &format!(r#"<m:Items><t:{tag}><t:ItemId Id="{id}" ChangeKey="CQ"/>{inner}</t:{tag}></m:Items>"#))
                 })
                 .collect();
             wrap("GetItem", &msgs)
@@ -390,6 +396,9 @@ fn handle(mb: &mut Mailbox, body: &str) -> String {
         }
         "CreateItem" => {
             mb.created.push(body.to_owned());
+            if mb.hang_up_on_create {
+                return String::new();
+            }
             if mb.rewrite_message_ids
                 && let Some(b64) = body.split("<t:MimeContent CharacterSet=\"UTF-8\">").nth(1)
                 && let Some(b64) = b64.split("</t:MimeContent>").next()
@@ -546,6 +555,10 @@ async fn fake_exchange(mailbox: Shared) -> u16 {
                         let reply = handle(&mut mailbox.lock().unwrap(), &text);
                         ("200 OK", String::new(), reply)
                     };
+                    // An empty answer of a good request is the server's way to say it hung up.
+                    if reply.is_empty() && status == "200 OK" {
+                        return;
+                    }
                     let head = format!(
                         "HTTP/1.1 {status}\r\n{extra}Content-Type: text/xml; charset=utf-8\r\nContent-Length: {}\r\n\r\n",
                         reply.len()
@@ -569,6 +582,7 @@ fn item(id: &str, folder: &str, received: i64, subject: &str) -> Item {
         subject: subject.into(),
         message_id: format!("<{id}@corp.ru>"),
         transport: None,
+        meeting: false,
     }
 }
 
@@ -646,6 +660,7 @@ async fn ews_mailbox_round_trip() {
         stored: Vec::new(),
         login: "me".into(),
         addresses: vec!["me@corp.ru".into()],
+        hang_up_on_create: false,
     }));
     let port = fake_exchange(mailbox.clone()).await;
     let config = EwsConfig {
@@ -884,6 +899,7 @@ async fn a_busy_exchange_names_its_pause_and_keeps_the_connection() {
         stored: Vec::new(),
         login: "me".into(),
         addresses: vec!["me@corp.ru".into()],
+        hang_up_on_create: false,
     }));
     let port = fake_exchange(mailbox.clone()).await;
     let config = EwsConfig {
@@ -926,6 +942,7 @@ async fn letters_move_between_the_inbox_and_a_folder_the_user_named_inbox() {
         stored: Vec::new(),
         login: "me".into(),
         addresses: vec!["me@corp.ru".into()],
+        hang_up_on_create: false,
     }));
     let port = fake_exchange(mailbox.clone()).await;
     let config = EwsConfig {
@@ -978,6 +995,7 @@ async fn an_item_exchange_cannot_give_does_not_stop_the_offline_download() {
         stored: Vec::new(),
         login: "me".into(),
         addresses: vec!["me@corp.ru".into()],
+        hang_up_on_create: false,
     }));
     let port = fake_exchange(mailbox.clone()).await;
     let config = EwsConfig {
@@ -1052,6 +1070,7 @@ async fn clearing_exchange_folders() {
         stored: Vec::new(),
         login: "me".into(),
         addresses: vec!["me@corp.ru".into()],
+        hang_up_on_create: false,
     }));
     let port = fake_exchange(mailbox.clone()).await;
     let config = EwsConfig {
@@ -1340,6 +1359,7 @@ async fn an_exchange_draft_carries_the_kind_of_its_action_inside_the_mark() {
         stored: Vec::new(),
         login: "me".into(),
         addresses: vec!["me@corp.ru".into()],
+        hang_up_on_create: false,
     }));
     let port = fake_exchange(mailbox.clone()).await;
     let config = EwsConfig {
@@ -1398,6 +1418,7 @@ async fn an_exchange_draft_keeps_its_hidden_recipients() {
         stored: Vec::new(),
         login: "me".into(),
         addresses: vec!["me@corp.ru".into()],
+        hang_up_on_create: false,
     }));
     let received = chrono::Utc::now().timestamp();
     // A letter whose MIME has the header already.
@@ -1501,6 +1522,7 @@ async fn a_folder_made_under_a_parent_names_the_parent_by_its_id() {
         stored: Vec::new(),
         login: "me".into(),
         addresses: vec!["me@corp.ru".into()],
+        hang_up_on_create: false,
     }));
     let port = fake_exchange(mailbox.clone()).await;
     let config = EwsConfig {
@@ -1562,6 +1584,7 @@ async fn an_exchange_draft_keeps_its_mark_when_the_server_gives_it_another_messa
         stored: Vec::new(),
         login: "me".into(),
         addresses: vec!["me@corp.ru".into()],
+        hang_up_on_create: false,
     }));
     let port = fake_exchange(mailbox.clone()).await;
     let config = EwsConfig {
@@ -1623,6 +1646,7 @@ async fn a_line_above_the_original_headers_does_not_take_the_signature_of_the_le
             stored: Vec::new(),
             login: "me".into(),
             addresses: vec!["me@corp.ru".into()],
+            hang_up_on_create: false,
         }));
         let port = fake_exchange(mailbox).await;
         let config = EwsConfig {
@@ -1720,6 +1744,7 @@ async fn a_mailbox_of_the_firms_own_network_is_known_by_the_addresses_exchange_n
         stored: Vec::new(),
         login: "carol".into(),
         addresses: vec!["carol@example.org".into(), "c.ivanova@example.org".into()],
+        hang_up_on_create: false,
     }));
     let port = fake_exchange(mailbox).await;
     let config = EwsConfig {
@@ -1808,4 +1833,94 @@ async fn a_mailbox_of_the_firms_own_network_is_known_by_the_addresses_exchange_n
             "the letter {selector}"
         );
     }
+}
+
+/// An Exchange mailbox with one letter in the inbox, an invitation or an ordinary one, and the
+/// uid the cache gave it.
+async fn invitation_mailbox(meeting: bool) -> (Shared, ews::Session, Store, u32) {
+    let mut letter = item("m1", "I", 1_790_000_000, "Совещание");
+    letter.meeting = meeting;
+    let mailbox: Shared = Arc::new(Mutex::new(Mailbox {
+        items: vec![letter],
+        next_id: 100,
+        created: Vec::new(),
+        folders_made: Vec::new(),
+        windows_only: false,
+        busy: Vec::new(),
+        connections: 0,
+        find_items: 0,
+        rewrite_message_ids: false,
+        stored: Vec::new(),
+        login: "me".into(),
+        addresses: vec!["me@corp.ru".into()],
+        hang_up_on_create: false,
+    }));
+    let port = fake_exchange(mailbox.clone()).await;
+    let config = EwsConfig {
+        url: format!("http://127.0.0.1:{port}/EWS/Exchange.asmx"),
+        trusted_cert: None,
+    };
+    let mut s = ews::connect(&config, &Credentials::new("CORP\\me", "secret"), "me@corp.ru")
+        .await
+        .unwrap();
+    let store = Store::open_in_memory().unwrap();
+    ews::sync_folder_list(&mut s, &store, ACCOUNT).await.unwrap();
+    ews::sync_folder(&mut s, &store, ACCOUNT, "INBOX", SyncOptions::default())
+        .await
+        .unwrap();
+    let uid = store
+        .list(&ListQuery {
+            account_id: Some(ACCOUNT.into()),
+            folder: Some("INBOX".into()),
+            limit: 10,
+            ..Default::default()
+        })
+        .unwrap()[0]
+        .uid;
+    (mailbox, s, store, uid)
+}
+
+#[tokio::test]
+async fn each_answer_to_an_invitation_is_the_element_of_its_own_with_the_key_of_the_item() {
+    for (answer, element) in [
+        (Answer::Accepted, "AcceptItem"),
+        (Answer::Tentative, "TentativelyAcceptItem"),
+        (Answer::Declined, "DeclineItem"),
+    ] {
+        let (mailbox, mut s, store, uid) = invitation_mailbox(true).await;
+        ews::answer_meeting(&mut s, &store, ACCOUNT, "INBOX", uid, answer)
+            .await
+            .unwrap();
+        let created = mailbox.lock().unwrap().created.clone();
+        assert_eq!(created.len(), 1, "{element}");
+        let body = &created[0];
+        assert!(body.contains(r#"MessageDisposition="SendAndSaveCopy""#), "{body}");
+        assert!(
+            body.contains(&format!(
+                r#"<t:{element}><t:ReferenceItemId Id="m1" ChangeKey="CQ"/></t:{element}>"#
+            )),
+            "{body}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn an_ordinary_letter_is_not_answered_and_nothing_is_sent() {
+    let (mailbox, mut s, store, uid) = invitation_mailbox(false).await;
+    let e = ews::answer_meeting(&mut s, &store, ACCOUNT, "INBOX", uid, Answer::Accepted)
+        .await
+        .unwrap_err();
+    assert!(matches!(e, depesha_core::Error::MeetingNotAnswerable), "{e:?}");
+    assert!(mailbox.lock().unwrap().created.is_empty());
+}
+
+#[tokio::test]
+async fn a_connection_cut_after_the_answer_went_out_is_unconfirmed() {
+    let (mailbox, mut s, store, uid) = invitation_mailbox(true).await;
+    mailbox.lock().unwrap().hang_up_on_create = true;
+    let e = ews::answer_meeting(&mut s, &store, ACCOUNT, "INBOX", uid, Answer::Declined)
+        .await
+        .unwrap_err();
+    assert!(matches!(e, depesha_core::Error::Unconfirmed(_)), "{e:?}");
+    assert_eq!(mailbox.lock().unwrap().created.len(), 1, "sent once, not repeated");
 }

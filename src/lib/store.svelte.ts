@@ -10,6 +10,7 @@ import { Reader } from "./reader.svelte";
 import { ComposeManager } from "./composes.svelte";
 import { rooms } from "./room.svelte";
 import { labels } from "./labels.svelte";
+import { meetingAnswers } from "./meetingAnswers.svelte";
 import { SettingsController } from "./settings.svelte";
 import { hints } from "./hints.svelte";
 import { peopleBook } from "./peopleBook.svelte";
@@ -93,6 +94,7 @@ export class AppStore {
     void Promise.all(this.mailboxes.accounts.map((a) => labels.load(a.id)));
     await this.selection.reload();
     void tellMissed(this);
+    void meetingAnswers.tellUnsent();
     // Drafts kept locally when the app last stopped: offered for restore (#71).
     void this.offerLocalDrafts();
     void this.tellStuckCopies();

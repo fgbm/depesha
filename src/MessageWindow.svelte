@@ -15,6 +15,9 @@
   import Dock from "./components/Dock.svelte";
   import Popover from "./components/Popover.svelte";
   import LabelPicker from "./components/LabelPicker.svelte";
+  import MeetingMenu from "./components/MeetingMenu.svelte";
+  import { meetingAnswers } from "./lib/meetingAnswers.svelte";
+  import { anchorOf } from "./lib/anchor";
   import WindowControls from "./components/WindowControls.svelte";
   import Confirm from "./components/Confirm.svelte";
   import MergeDialog from "./components/people/MergeDialog.svelte";
@@ -96,6 +99,11 @@
       // The card of the sender, and the way back from a merge made in its card (#104).
       "core.sender-card": () => app.openSenderCard(),
       "core.undo": () => app.actions.undo(),
+      // Hangs on the card's answer row: this window has no list row to hang on.
+      "core.meeting-answer": () => {
+        const row = document.querySelector("[data-meeting-answers]");
+        if (row) meetingAnswers.openMenu(anchorOf(row.getBoundingClientRect()));
+      },
     };
     // Nothing being written: Esc closes the window, as a viewer of one letter.
     const plain = !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey;
@@ -123,6 +131,7 @@
     <LabelPicker rows={labels.pickRows()} />
   </Popover>
 {/if}
+<MeetingMenu />
 <!-- Dialogs plugins open from their banners, e.g. a new date for a reminder. -->
 {#each registry.lists.overlays as o (o)}
   <o.item.component {...o.item.props ?? {}} />

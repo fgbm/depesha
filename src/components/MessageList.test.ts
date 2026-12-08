@@ -1011,3 +1011,20 @@ describe("the second line of a row (А1)", () => {
     expect(preview.style.getPropertyValue("flex")).toBe("1 1 0");
   });
 });
+
+describe("the answer to an invitation", () => {
+  afterEach(() => {
+    if (view) unmount(view);
+    view = null;
+    document.body.innerHTML = "";
+  });
+
+  it("is a mark before the subject, and a letter without an answer has none", () => {
+    i18n.lang = "ru";
+    const t = draw([row(1, "ann@x.example", { meeting_answer: "accepted" }), row(2, "bob@x.example", { meeting_answer: "declined" }), row(3, "eve@x.example")]);
+    const marks = [...t.querySelectorAll<HTMLElement>(".line2 .answer")];
+    expect(marks.map((m) => m.textContent)).toEqual(["Принято", "Отклонено"]);
+    expect(marks[0]!.classList.contains("yes")).toBe(true);
+    expect(marks[1]!.classList.contains("yes")).toBe(false);
+  });
+});

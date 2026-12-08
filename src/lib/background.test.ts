@@ -94,7 +94,7 @@ describe("quitting with letters waiting for their time", () => {
   it("lists them and quits or stays in the background", async () => {
     const s = await started();
     const at = Math.floor(new Date(2026, 9, 7, 18, 0).getTime() / 1000);
-    emit("quit-asked", { letters: [{ subject: "Reconciliation", at }, { subject: "", at }] });
+    emit("quit-asked", { letters: [{ subject: "Reconciliation", at }, { subject: "", at }], answers: [] });
     const q = s.ui.confirmation!;
     expect(q.title).toBe("Quit Depesha?");
     expect(q.text).toBe("2 letters wait to be sent on schedule. While Depesha is closed they will not go: at the next start Depesha will offer to send them.");
@@ -107,11 +107,20 @@ describe("quitting with letters waiting for their time", () => {
     await flush();
     expect(api.appQuit).toHaveBeenCalledWith(true);
 
-    emit("quit-asked", { letters: [{ subject: "Reconciliation", at }] });
+    emit("quit-asked", { letters: [{ subject: "Reconciliation", at }], answers: [] });
     s.ui.confirmation!.resolve(false);
     await flush();
     expect(api.windowHide).toHaveBeenCalled();
     expect(api.appQuit).toHaveBeenCalledTimes(1);
+  });
+
+  it("says of answers to invitations that they go by themselves at the next start", async () => {
+    const s = await started();
+    emit("quit-asked", { letters: [], answers: ["Planning", ""] });
+    const q = s.ui.confirmation!;
+    expect(q.text).toBe("2 answers to invitations have not gone yet: they will go at the next start of Depesha.");
+    expect(q.items).toEqual(["The answer to «Planning»", "The answer to «(no subject)»"]);
+    q.resolve(null);
   });
 
   it("Ctrl+Q asks the backend, which knows the outbox", async () => {

@@ -199,6 +199,8 @@ waiting: boolean, };
 
 export type Addr = { name: string | null, email: string, };
 
+export type Answer = "accepted" | "tentative" | "declined";
+
 export type AttachmentInfo = { index: number, name: string, mime: string, size: number, content_id: string | null, inline: boolean, };
 
 export type AttachmentSource = { "kind": "file", path: string, 
@@ -697,7 +699,11 @@ thread_voices: Array<Voice>,
  * The beginning of the letter's text, shown grey after the subject (#177); empty
  * when none was read yet.
  */
-snippet?: string, };
+snippet?: string, 
+/**
+ * What the reader answered to the invitation this letter is, sent or about to be.
+ */
+meeting_answer: Answer | null, };
 
 export type MessageView = { summary: Summary, text: string | null, 
 /**
@@ -784,7 +790,20 @@ file: number | null, problem: Problem | null, events: Array<Meeting>,
  * The same meeting in an earlier letter of the conversation, with a smaller `SEQUENCE`:
  * what the card shows as «was → is». Filled by the caller that can read earlier letters.
  */
-previous: Meeting | null, };
+previous: Meeting | null, 
+/**
+ * What the reader answered to this letter. Filled by the caller that keeps the answers.
+ */
+answer: Answer | null, 
+/**
+ * What the reader answered to the version in `previous`; filled by the caller.
+ */
+previous_answer: Answer | null, 
+/**
+ * The mailbox can send an answer to this invitation. Filled by the caller that knows the
+ * mailbox; see `can_answer`.
+ */
+answerable: boolean, };
 
 export type OAuthClient = { client_id: string, client_secret?: string | null, };
 
@@ -1213,6 +1232,20 @@ export type TaskKind = "sync" | "prefetch" | "older" | "search" | "send" | "size
 export type TaskState = "running" | "failed";
 
 export type Template = { name: string, text: string, };
+
+export type UnsentAnswer = { account_id: string, message_id: string, subject: string, answer: Answer, 
+/**
+ * Empty when a quit cut the answer short.
+ */
+error: string, 
+/**
+ * The organizer may have got it all the same.
+ */
+unsure: boolean, 
+/**
+ * Another try makes sense.
+ */
+retry: boolean, };
 
 export type Unsubscribe = { 
 /**

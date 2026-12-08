@@ -70,6 +70,7 @@ export function letter(f: FollowupInfo | null): MessageRow {
     my_answer: null,
     outgoing: null,
     answer_came: false,
+    meeting_answer: null,
     dmarc: false,
     importance: "normal",
     thread_voices: [],

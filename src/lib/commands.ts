@@ -12,6 +12,7 @@ import { t } from "./i18n.svelte";
 import { readyQueries } from "./largeMail";
 import { isCancelled } from "./meeting";
 import { addMeeting, copyMeetingLink, meetingFile, saveMeeting } from "./meetingActions";
+import { meetingAnswers } from "./meetingAnswers.svelte";
 import { recentSearches } from "./recentSearches.svelte";
 import { printOpened } from "./print";
 import { PRESETS, RELEVANCE, reversed } from "./sort";
@@ -50,6 +51,13 @@ function meetingCommands(msg: OpenedMessage): Command[] {
     }
     const dir = app.mailboxes.account(msg.row.account_id)?.attachments_dir?.trim() || app.settingsCtl.settings.attachments_dir?.trim() || "";
     list.push({ id: "core.meeting-save", title: () => t("cal.saveIcs"), run: () => void saveMeeting(msg.row.id, ics, dir) });
+  }
+  if (cal.answerable && !off) {
+    list.push(
+      { id: "core.meeting-accept", title: () => t("cmd.meetingAccept"), run: () => void meetingAnswers.give(msg.row, "accepted") },
+      { id: "core.meeting-tentative", title: () => t("cmd.meetingTentative"), run: () => void meetingAnswers.give(msg.row, "tentative") },
+      { id: "core.meeting-decline", title: () => t("cmd.meetingDecline"), run: () => void meetingAnswers.give(msg.row, "declined") },
+    );
   }
   const link = off ? null : cal.events[0]?.link;
   if (link) list.push({ id: "core.meeting-link", title: () => t("cal.copyLink"), run: () => void copyMeetingLink(link) });

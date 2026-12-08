@@ -4,7 +4,7 @@
 
 use depesha_core::best_effort;
 use std::collections::HashSet;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -113,8 +113,8 @@ pub fn due_soon(items: &[OutboxItem], now: i64) -> Vec<&OutboxItem> {
 pub struct Background {
     blurred: Mutex<Option<Instant>>,
     missed: Mutex<Vec<i64>>,
-    /// A round of sending is under way: a quit waits for it to end.
-    sending: AtomicBool,
+    /// Rounds of sending and answers to invitations under way: a quit waits for them to end.
+    sending: AtomicUsize,
     /// Notified when a round of sending ends.
     sent_idle: Notify,
     /// Message windows with letters being written that are saved nowhere.
@@ -129,16 +129,20 @@ pub struct Background {
 impl Background {
     /// A round of sending has begun.
     pub fn outbox_begin(&self) {
-        self.sending.store(true, Ordering::Release);
+        self.sending.fetch_add(1, Ordering::AcqRel);
     }
 
-    /// A round of sending has ended: a quit waiting for it goes on.
+    /// A round of sending has ended: a quit waiting for the last one goes on.
     pub fn outbox_end(&self) {
-        self.sending.store(false, Ordering::Release);
-        self.sent_idle.notify_waiters();
+        let before = self
+            .sending
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| n.checked_sub(1));
+        if before == Ok(1) {
+            self.sent_idle.notify_waiters();
+        }
     }
 
-    /// Waits for a round of sending to end, at most `limit`.
+    /// Waits for every round of sending to end, at most `limit`.
     pub async fn wait_sending(&self, limit: Duration) {
         best_effort(
             "the wait for sending to end",
@@ -147,7 +151,7 @@ impl Background {
                     let notified = self.sent_idle.notified();
                     tokio::pin!(notified);
                     notified.as_mut().enable();
-                    if !self.sending.load(Ordering::Acquire) {
+                    if self.sending.load(Ordering::Acquire) == 0 {
                         return;
                     }
                     notified.await;
@@ -201,8 +205,9 @@ pub fn show_main(app: &AppHandle) {
     }
     if let Some(state) = state {
         crate::tray::refresh_soon(&state);
-        // Letters held back while the window was away are told now that it is back.
+        // What the window could not tell while it was away is told now that it is back.
         report_missed(&state);
+        crate::meeting_answers::report(&state);
     }
 }
 
@@ -239,6 +244,7 @@ pub fn focused(app: &AppHandle, focused: bool) {
         // Back on screen: letters held back while the window was hidden are told.
         if focused {
             report_missed(&state);
+            crate::meeting_answers::report(&state);
         }
     }
 }
@@ -287,13 +293,18 @@ pub fn quit(app: &AppHandle, force: bool) {
     if !force && let Some(state) = app.try_state::<Arc<AppState>>() {
         let items = state.store.outbox().unwrap_or_default();
         let due = due_soon(&items, chrono::Utc::now().timestamp());
-        if !due.is_empty() {
+        let answers = state.store.unsent_meeting_answers().unwrap_or_default();
+        if !due.is_empty() || !answers.is_empty() {
             let letters: Vec<_> = due
                 .iter()
                 .map(|i| json!({ "subject": i.draft.subject, "at": i.next_attempt }))
                 .collect();
+            let answers: Vec<_> = answers
+                .iter()
+                .map(|p| crate::meeting_answers::subject(&state.store, p))
+                .collect();
             show_main(app);
-            state.emit_main("quit-asked", json!({ "letters": letters }));
+            state.emit_main("quit-asked", json!({ "letters": letters, "answers": answers }));
             return;
         }
     }
@@ -624,6 +635,25 @@ mod tests {
         let started = Instant::now();
         bg.wait_sending(Duration::from_secs(30)).await;
         assert!(started.elapsed() >= Duration::from_millis(15), "waited for the round");
+    }
+
+    #[tokio::test]
+    async fn a_quit_waits_for_the_last_of_several_rounds() {
+        let bg = Arc::new(Background::default());
+        bg.outbox_begin();
+        bg.outbox_begin();
+        bg.outbox_end();
+        // One is still under way: the wait runs to its limit.
+        let started = Instant::now();
+        bg.wait_sending(Duration::from_millis(30)).await;
+        assert!(started.elapsed() >= Duration::from_millis(25));
+        bg.outbox_end();
+        let started = Instant::now();
+        bg.wait_sending(Duration::from_secs(30)).await;
+        assert!(started.elapsed() < Duration::from_secs(2));
+        // An end with no begin does not wrap the counter around.
+        bg.outbox_end();
+        bg.wait_sending(Duration::from_secs(30)).await;
     }
 
     #[tokio::test]

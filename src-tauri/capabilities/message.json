@@ -24,6 +24,8 @@
     "allow-message-check-sender",
     "allow-thread",
     "allow-set-flag",
+    "allow-meeting-answer",
+    "allow-meeting-answer-cancel",
     "allow-set-label",
     "allow-labels",
     "allow-label-save",

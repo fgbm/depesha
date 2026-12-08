@@ -216,6 +216,7 @@
       {#if meeting && !viewing}
         <MeetingCard
           notice={meeting}
+          row={msg.row}
           attachment={meetingFile}
           onAdd={(a) => viewer.openAttachment(a)}
           onSave={(a) => viewer.saveAttachment(a)}

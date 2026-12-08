@@ -50,6 +50,8 @@ export const CORE_KEYS: CoreKey[] = [
   row("core.row-menu", "cmd.rowMenu", ["ContextMenu", "Shift+F10"], "list"),
   // Labels (#42, frame 10): l is free; the Russian д sits on the same key.
   row("core.labels", "act.labels", ["l"], "list"),
+  // The answer to the open invitation: y is free; the Russian н sits on the same key.
+  row("core.meeting-answer", "cmd.meetingAnswer", ["y"], "list"),
   // The card of the open letter's sender (#104, 2.4 А): p is free; the Russian з sits on the same key.
   row("core.sender-card", "cmd.senderCard", ["p"], "list"),
   // One key for "Stop waiting" and "Bring back now": the plugins that own the letter's state run it.

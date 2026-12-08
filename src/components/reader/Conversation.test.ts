@@ -38,6 +38,9 @@ const invite: Notice = {
   file: 3,
   problem: null,
   previous: null,
+  answer: null,
+  previous_answer: null,
+  answerable: false,
   events: [
     {
       uid: "u1@example.org",

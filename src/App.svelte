@@ -29,6 +29,8 @@
   import Popover from "./components/Popover.svelte";
   import { keyAnchor } from "./lib/anchor";
   import LabelPicker from "./components/LabelPicker.svelte";
+  import MeetingMenu from "./components/MeetingMenu.svelte";
+  import { meetingAnswers } from "./lib/meetingAnswers.svelte";
   import { allCommands, host, keybindingRun } from "./plugin-host/host.svelte";
   import FolderPropsCard from "./components/prefs/FolderProps.svelte";
   import { registry } from "./plugin-host/registry.svelte";
@@ -139,6 +141,7 @@
     "core.flag": () => app.selection.toggleFlagged(),
     "core.labels": () => labels.openPick(labelTarget()),
     "core.row-menu": () => bus.emit("list.row-menu"),
+    "core.meeting-answer": () => meetingAnswers.openMenu(keyAnchor()),
   };
 
   /** The rows the labels command acts on: the selection, or the open letter (#42, frame 10). */
@@ -324,6 +327,8 @@
     <LabelPicker rows={labels.pickRows()} />
   </Popover>
 {/if}
+
+<MeetingMenu />
 
 <WindowControls />
 

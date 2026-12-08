@@ -70,6 +70,7 @@ En|cache-too-new|the local mail cache was saved by a newer version of Depesha (f
 En|folder-changed|the folder changed on the server before the action ran; nothing was done, try again
 En|label-stripping|The label is still being removed, try again in a minute
 En|label-check|this server has no UIDPLUS: the label check cannot remove its test letter, so it is not run
+En|meeting-not-answerable|the server does not hold this letter as an invitation, so it cannot be answered from here
 En|copy-refused|quota says no
 En|copy-unchecked|could not check whether the copy is already in Sent: IMAP: refused: UID SEARCH Backend error
 En|folder-name|a folder name cannot contain ".": it is the separator of folders here
@@ -146,6 +147,7 @@ Ru|cache-too-new|локальный кэш почты сохранён боле�
 Ru|folder-changed|папка изменилась на сервере, пока действие ждало очереди; ничего не сделано, повторите действие
 Ru|label-stripping|Метка ещё удаляется, попробуйте через минуту
 Ru|label-check|на этом сервере нет UIDPLUS: проверка меток не сможет удалить тестовое письмо, поэтому она не выполняется
+Ru|meeting-not-answerable|на сервере это письмо не приглашение, ответить на него отсюда нельзя
 Ru|copy-refused|quota says no
 Ru|copy-unchecked|не удалось проверить, есть ли копия в «Отправленных»: IMAP: сервер отказал: UID SEARCH Backend error
 Ru|folder-name|в имени папки нельзя писать «.»: здесь это разделитель папок

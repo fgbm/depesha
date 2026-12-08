@@ -12,6 +12,7 @@ import { listen } from "@tauri-apps/api/event";
 import { api } from "./api";
 import { t, tn } from "./i18n.svelte";
 import { when } from "./later";
+import { meetingAnswers } from "./meetingAnswers.svelte";
 import { arrivals, type ArrivalsHost, type NotificationOpen } from "./arrivals.svelte";
 import type { View } from "./list.svelte";
 
@@ -36,9 +37,10 @@ interface Due {
 export function listenBackground(host: BackgroundHost) {
   const subscribed = [
     listen<{ no_tray: boolean }>("close-asked", (e) => void askClose(host, e.payload.no_tray)),
-    listen<{ letters: Due[] }>("quit-asked", (e) => void askQuit(host, e.payload.letters)),
+    listen<{ letters: Due[]; answers: string[] }>("quit-asked", (e) => void askQuit(host, e.payload.letters, e.payload.answers)),
     listen<{ action: string; account_id?: string | null }>("tray-action", (e) => trayAction(host, e.payload.action, e.payload.account_id)),
     listen("outbox-missed", () => void tellMissed(host)),
+    listen("meeting-answers-unsent", () => void meetingAnswers.tellUnsent()),
     listen<NotificationOpen>("notification-open", (e) => void arrivals.open(host, e.payload)),
   ];
   return subscribed;
@@ -89,12 +91,18 @@ async function askClose(host: BackgroundHost, noTray: boolean) {
   else await api.appQuit(false).catch((e) => host.ui.fail(e));
 }
 
-/** Quitting would hold back letters due within a day: say which, quit or stay in the background. */
-async function askQuit(host: BackgroundHost, letters: Due[]) {
+/** Quitting would hold back letters due within a day and answers to invitations (their subjects): say which, quit or stay in the background. */
+async function askQuit(host: BackgroundHost, letters: Due[], answers: string[]) {
+  const why: string[] = [];
+  if (letters.length) why.push(tn("bg.quitAsk.text", letters.length, { n: letters.length }));
+  if (answers.length) why.push(tn("bg.quitAsk.answers", answers.length, { n: answers.length }));
   const { answer } = await host.ui.choose({
     title: t("bg.quitAsk.title"),
-    text: tn("bg.quitAsk.text", letters.length, { n: letters.length }),
-    items: letters.map((l) => t("bg.quitAsk.item", { subject: l.subject || t("noSubject"), when: when(l.at) })),
+    text: why.join(" "),
+    items: [
+      ...letters.map((l) => t("bg.quitAsk.item", { subject: l.subject || t("noSubject"), when: when(l.at) })),
+      ...answers.map((subject) => t("bg.quitAsk.answer", { subject: subject || t("noSubject") })),
+    ],
     okLabel: t("bg.quit"),
     cancelLabel: t("bg.close.ok"),
   });

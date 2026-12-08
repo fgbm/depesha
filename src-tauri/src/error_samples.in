@@ -137,6 +137,7 @@ fn samples() -> Vec<(String, Error)> {
     add("folder-changed", Error::FolderChanged);
     add("label-stripping", Error::LabelStripping);
     add("label-check", Error::LabelCheckUnsupported);
+    add("meeting-not-answerable", Error::MeetingNotAnswerable);
     add("copy-refused", Error::CopyRefused("quota says no".into()));
     add("copy-unchecked", Error::CopyUnchecked(Box::new(Error::Imap(I::No("code: Some(UNAVAILABLE), info: Some(\"UID SEARCH Backend error\")".into())))));
     add("folder-name", Error::FolderName(".".into()));

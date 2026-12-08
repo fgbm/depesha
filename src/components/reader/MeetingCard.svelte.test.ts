@@ -22,9 +22,11 @@ vi.mock("../../lib/theme", async (orig) => ({ ...(await orig<object>()), applyTh
 import { flushSync, mount, tick, unmount } from "svelte";
 import MeetingCard from "./MeetingCard.svelte";
 import { i18n } from "../../lib/i18n.svelte";
-import { settings } from "../../lib/testing";
+import { settings, resetFakes } from "../../lib/testing";
 import { app } from "../../lib/store.svelte";
-import type { AttachmentInfo, Meeting, Notice, Wall } from "../../lib/types";
+import { listenWindow } from "../../lib/events";
+import { api, emit, flush, row as letterRow } from "../../lib/testing";
+import type { AccountView, AttachmentInfo, Meeting, Notice, Wall } from "../../lib/types";
 
 const wall = (over: Partial<Wall> = {}): Wall => ({
   year: 2026,
@@ -67,6 +69,9 @@ const notice = (over: Partial<Notice> = {}): Notice => ({
   problem: null,
   events: [meeting()],
   previous: null,
+  answer: null,
+  previous_answer: null,
+  answerable: false,
   ...over,
 });
 
@@ -74,6 +79,9 @@ const ics: AttachmentInfo = { index: 0, name: "invite.ics", mime: "text/calendar
 
 let view: ReturnType<typeof mount> | null = null;
 let asked: string[] = [];
+
+let letter = letterRow(7);
+let seq = 100;
 
 /** Draws the card; `null` for a calendar that came as no file of the letter at all. */
 function draw(n: Notice, attachment: AttachmentInfo | null = ics): HTMLElement {
@@ -85,6 +93,7 @@ function draw(n: Notice, attachment: AttachmentInfo | null = ics): HTMLElement {
     target,
     props: {
       notice: n,
+      row: letter,
       attachment: attachment ?? undefined,
       onAdd: () => asked.push("add"),
       onSave: () => asked.push("save"),
@@ -105,6 +114,12 @@ function press(t: HTMLElement, label: string) {
   if (!button) throw new Error(`no button «${label}»`);
   button.click();
   flushSync();
+}
+
+/** A letter no earlier test told an answer for: the answers are kept by the Message-ID, across tests. */
+function resetAnswers() {
+  resetFakes();
+  letter = letterRow(++seq);
 }
 
 beforeEach(() => {
@@ -272,5 +287,120 @@ describe("the whole day, several meetings and a file that did not read", () => {
     expect(buttons(t)).toEqual(["Сохранить .ics", "Открыть как текст"]);
     press(t, "Открыть как текст");
     expect(asked).toEqual(["text"]);
+  });
+});
+
+/** «⋯» of the answer row; «Ещё» alone would be the card's description first. */
+function openMore(t: HTMLElement) {
+  t.querySelector<HTMLElement>(".cal-a button[aria-label='Ещё']")!.click();
+  flushSync();
+}
+
+describe("an invitation to answer", () => {
+  const answerable = (over: Partial<Notice> = {}) => notice({ answerable: true, ...over });
+  const labels = (t: HTMLElement) => buttons(t);
+
+  beforeEach(async () => {
+    resetAnswers();
+    await listenWindow(app);
+  });
+
+  it("offers the three answers, and the file's actions go into «⋯»", () => {
+    const t = draw(answerable(), ics);
+    expect(labels(t)).toEqual(["Принять", "Под вопросом", "Отклонить", "Ещё"]);
+    expect(t.querySelector(".cal-a")!.hasAttribute("data-meeting-answers")).toBe(true);
+    openMore(t);
+    const items = [...t.querySelectorAll(".mi")].map((b) => b.textContent);
+    expect(items).toEqual(["Добавить в календарь", "Сохранить .ics", "Открыть как текст"]);
+  });
+
+  it("gives the answer with the letter's account and Message-ID", () => {
+    api.meetingAnswer.mockResolvedValue(0);
+    const t = draw(answerable());
+    press(t, "Принять");
+    expect(api.meetingAnswer).toHaveBeenCalledWith("a", `<${seq}@example.com>`, "accepted");
+  });
+
+  it("says the answer once the backend tells it, and «Изменить» brings the buttons back", async () => {
+    const t = draw(answerable());
+    emit("meeting-answered", { account_id: "a", message_id: `<${seq}@example.com>`, answer: "accepted" });
+    await flush();
+    flushSync();
+    expect(t.querySelector(".you")?.textContent).toContain("Вы приняли");
+    expect(labels(t)).toEqual(["Ещё"]);
+    press(t, "Изменить");
+    await tick();
+    expect(labels(t)).toEqual(["Принять", "Под вопросом", "Отклонить", "Ещё"]);
+    expect(document.activeElement?.textContent).toBe("Принять");
+  });
+
+  it("follows an answer that stands when the letter was read", () => {
+    const t = draw(answerable({ answer: "declined" }));
+    expect(t.querySelector(".you")?.textContent).toContain("Вы отклонили");
+  });
+
+  it("does not leave the next letter in the state of «Изменить»", async () => {
+    const t = document.body.appendChild(document.createElement("div"));
+    // The reader keeps one card and gives it another letter.
+    const props = $state({ notice: answerable({ answer: "accepted" }), row: letterRow(++seq), attachment: ics, onAdd: () => {}, onSave: () => {} });
+    view = mount(MeetingCard, { target: t, props });
+    flushSync();
+    press(t, "Изменить");
+    await tick();
+    expect(labels(t)).toContain("Принять");
+    props.row = letterRow(++seq);
+    flushSync();
+    expect(t.querySelector(".you")?.textContent).toContain("Вы приняли");
+  });
+
+});
+
+describe("the row of an invitation to answer, by what the letter holds", () => {
+  const answerable = (over: Partial<Notice> = {}) => notice({ answerable: true, ...over });
+  const labels = (t: HTMLElement) => buttons(t);
+
+  beforeEach(() => resetAnswers());
+
+  it("has no «⋯» when there is neither a file nor a link", () => {
+    const t = draw(answerable(), null);
+    expect(labels(t)).toEqual(["Принять", "Под вопросом", "Отклонить"]);
+  });
+
+  it("offers the answers without a file: the letter's own form is enough", () => {
+    const t = draw(answerable({ file: null as unknown as number }), null);
+    expect(labels(t)).toContain("Принять");
+  });
+
+  it("keeps the copy of the link in «⋯» when there is a link", () => {
+    const t = draw(answerable({ events: [meeting({ link: "https://meet.example.org/x" })] }), null);
+    openMore(t);
+    expect([...t.querySelectorAll(".mi")].map((b) => b.textContent)).toEqual(["Скопировать ссылку встречи"]);
+  });
+
+  it("asks again about a meeting moved after the answer, and says what was answered before", () => {
+    const was = meeting();
+    const now = meeting({ start: wall({ hour: 17 }), end: wall({ hour: 18 }) });
+    const t = draw(answerable({ sequence: 2, previous: was, previous_answer: "accepted", events: [now] }));
+    expect(t.textContent).toContain("Прежнее время вы приняли");
+    expect(labels(t)).toContain("Принять");
+  });
+
+  it("is the old card in a mailbox that cannot answer", () => {
+    const t = draw(notice());
+    expect(labels(t)).toEqual(["Добавить в календарь", "Сохранить .ics", "Ещё"]);
+  });
+});
+
+describe("a meeting called off in an Exchange mailbox", () => {
+  it("has no answers and keeps the file's actions in «⋯»", () => {
+    app.mailboxes.accounts = [{ id: "a", ews: {} } as unknown as AccountView];
+    try {
+      const t = draw(notice({ method: "cancel", cancelled: true, events: [meeting({ cancelled: true })] }));
+      expect(buttons(t)).toEqual(["Ещё"]);
+      openMore(t);
+      expect([...t.querySelectorAll(".mi")].map((b) => b.textContent)).toEqual(["Сохранить .ics", "Открыть как текст"]);
+    } finally {
+      app.mailboxes.accounts = [];
+    }
   });
 });

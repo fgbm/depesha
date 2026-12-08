@@ -37,6 +37,16 @@ pub enum Problem {
     NoEvent,
 }
 
+/// What the reader answers to an invitation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub enum Answer {
+    Accepted,
+    Tentative,
+    Declined,
+}
+
 /// How often a meeting comes back (`FREQ`), and what a week's `BYDAY` names.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -170,6 +180,37 @@ pub struct Notice {
     /// what the card shows as «was → is». Filled by the caller that can read earlier letters.
     #[serde(default)]
     pub previous: Option<Box<Meeting>>,
+    /// What the reader answered to this letter. Filled by the caller that keeps the answers.
+    #[serde(default)]
+    pub answer: Option<Answer>,
+    /// What the reader answered to the version in `previous`; filled by the caller.
+    #[serde(default)]
+    pub previous_answer: Option<Answer>,
+    /// The mailbox can send an answer to this invitation. Filled by the caller that knows the
+    /// mailbox; see `can_answer`.
+    #[serde(default)]
+    pub answerable: bool,
+}
+
+impl Notice {
+    /// Whether an answer can be sent from this mailbox: an Exchange one, the letter an
+    /// invitation of a single meeting that is still on, and the organizer someone else.
+    pub fn can_answer(&self, exchange: bool, own_addresses: &[String]) -> bool {
+        let Some(first) = self.events.first() else {
+            return false;
+        };
+        let own = |email: &str| {
+            own_addresses
+                .iter()
+                .any(|a| a.trim().eq_ignore_ascii_case(email.trim()))
+        };
+        exchange
+            && self.method == Method::Request
+            && !self.cancelled
+            && self.problem.is_none()
+            && self.events.iter().all(|m| m.uid == first.uid)
+            && !first.organizer.as_ref().is_some_and(|o| own(&o.email))
+    }
 }
 
 /// How many meetings of one file the card carries: a file with more is shown by its first and a
@@ -188,6 +229,9 @@ pub fn read(text: &[u8], file: Option<u32>) -> Notice {
         problem: None,
         events: Vec::new(),
         previous: None,
+        answer: None,
+        previous_answer: None,
+        answerable: false,
     };
     let mut zones: Vec<Zone> = Vec::new();
     let mut calendar = false;
@@ -933,6 +977,74 @@ mod tests {
         "DTSTART;TZID=Europe/Moscow:20261106T150000",
         "DTEND;TZID=Europe/Moscow:20261106T160000",
     ];
+
+    fn invite(method: &str, uid: &str, organizer: &str) -> Notice {
+        let uid = format!("UID:{uid}");
+        let organizer = format!("ORGANIZER;CN=Boss:mailto:{organizer}");
+        let mut body = vec![uid.as_str(), organizer.as_str()];
+        body.extend(WHEN);
+        read(&calendar(method, &body), None)
+    }
+
+    fn own() -> Vec<String> {
+        vec!["Me@Example.org".to_owned()]
+    }
+
+    #[test]
+    fn an_invitation_of_an_exchange_mailbox_from_someone_else_can_be_answered() {
+        let notice = invite("REQUEST", "u1", "boss@example.org");
+        assert!(notice.can_answer(true, &own()));
+    }
+
+    #[test]
+    fn nothing_can_be_answered_outside_exchange() {
+        let notice = invite("REQUEST", "u1", "boss@example.org");
+        assert!(!notice.can_answer(false, &own()));
+    }
+
+    #[test]
+    fn only_a_request_can_be_answered() {
+        for method in ["REPLY", "CANCEL", "PUBLISH"] {
+            let notice = invite(method, "u1", "boss@example.org");
+            assert!(!notice.can_answer(true, &own()), "{method}");
+        }
+    }
+
+    #[test]
+    fn a_cancelled_meeting_cannot_be_answered() {
+        let mut body = vec!["UID:u1", "STATUS:CANCELLED"];
+        body.extend(WHEN);
+        let notice = read(&calendar("REQUEST", &body), None);
+        assert!(notice.cancelled);
+        assert!(!notice.can_answer(true, &own()));
+    }
+
+    #[test]
+    fn a_calendar_with_a_problem_or_no_meeting_cannot_be_answered() {
+        let notice = read(b"just text", None);
+        assert!(notice.problem.is_some());
+        assert!(!notice.can_answer(true, &own()));
+        let mut empty = invite("REQUEST", "u1", "boss@example.org");
+        empty.events.clear();
+        assert!(!empty.can_answer(true, &own()));
+    }
+
+    #[test]
+    fn a_file_of_different_meetings_cannot_be_answered() {
+        let mut notice = invite("REQUEST", "u1", "boss@example.org");
+        let mut other = notice.events[0].clone();
+        notice.events.push(other.clone());
+        assert!(notice.can_answer(true, &own()), "one meeting twice");
+        other.uid = Some("u2".into());
+        notice.events.push(other);
+        assert!(!notice.can_answer(true, &own()));
+    }
+
+    #[test]
+    fn an_invitation_of_the_mailbox_s_own_address_cannot_be_answered() {
+        let notice = invite("REQUEST", "u1", "ME@example.ORG");
+        assert!(!notice.can_answer(true, &own()));
+    }
 
     #[test]
     fn a_cancellation_is_told_by_the_method_and_by_the_status() {

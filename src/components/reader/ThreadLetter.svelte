@@ -150,7 +150,7 @@
       />
       {#if notice}
         <div class="letter-card">
-          <MeetingCard {notice} attachment={ics} onAdd={(a) => void addMeeting(m.id, a)} onSave={saveAttachment} />
+          <MeetingCard {notice} row={m} attachment={ics} onAdd={(a) => void addMeeting(m.id, a)} onSave={saveAttachment} />
         </div>
       {/if}
       <div class="letter-body"><ReaderBody msg={body} viewing={false} fit /></div>

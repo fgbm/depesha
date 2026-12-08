@@ -12,6 +12,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
 use depesha_core::account::Account;
+use depesha_core::calendar::Answer;
 use depesha_core::domain::{FlagChange, FolderRole};
 use depesha_core::idle_pace::{Dropped, IdlePace};
 use depesha_core::imap::IdleOutcome;
@@ -94,6 +95,11 @@ pub enum Work {
         validity: u32,
         uids: Vec<u32>,
         change: FlagChange,
+    },
+    /// Not repeated when its outcome is unknown: the organizer would get the answer twice.
+    AnswerMeeting {
+        message_id: String,
+        answer: Answer,
     },
     Move {
         from: String,
@@ -195,6 +201,7 @@ impl Work {
             Self::SyncFolder(_) => "sync_folder",
             Self::LoadBody { .. } => "load_body",
             Self::SetFlag { .. } => "set_flag",
+            Self::AnswerMeeting { .. } => "answer_meeting",
             Self::Move { .. } => "move",
             Self::Delete { .. } => "delete",
             Self::Append { .. } => "append",
@@ -1876,10 +1883,14 @@ fn move_stops_on_seen(e: &Error) -> bool {
 
 /// Whether `e` ends the work here instead of the worker's one fresh retry: a body read whose
 /// answer timed out would sit out the same window again on a new connection, with the letters
-/// opened meanwhile behind it (#71). Every other trouble, and every other kind of work, keeps
-/// the retry.
+/// opened meanwhile behind it (#71). A meeting answer the server may have sent is not sent
+/// again either. Every other trouble, and every other kind of work, keeps the retry.
 fn no_second_attempt(op: &Op<'_>, e: &Error) -> bool {
-    matches!(op, Op::Work(Work::LoadBody { .. })) && e.is_answer_timeout()
+    match op {
+        Op::Work(Work::LoadBody { .. }) => e.is_answer_timeout(),
+        Op::Work(Work::AnswerMeeting { .. }) => matches!(e, Error::Unconfirmed(_)),
+        _ => false,
+    }
 }
 
 /// The longest one try of `op` may run, or none when the work has no total deadline: a body read
@@ -1903,6 +1914,20 @@ async fn within(
         Some(limit) => tokio::time::timeout(limit, work).await.ok(),
         None => Some(work.await),
     }
+}
+
+/// The cached letter an answer is for, with its folder's UIDVALIDITY. Looked up when the work
+/// runs: the worker does one thing after another, so a move of the letter queued during the undo
+/// delay is over by now and the cache holds its new place.
+fn cached_invitation(
+    store: &depesha_core::store::Store,
+    account_id: &str,
+    message_id: &str,
+) -> Result<(MessageRow, u32)> {
+    let (row_id, _) = store
+        .find_by_message_id_any(account_id, message_id, None)?
+        .ok_or(Error::NotFound)?;
+    store.get_at(row_id)?.ok_or(Error::NotFound)
 }
 
 #[allow(
@@ -1994,6 +2019,11 @@ async fn perform(
             change,
         } => {
             mail::set_flag(conn, store, id, folder, *validity, uids, *change).await?;
+            Ok(Output::None)
+        }
+        Work::AnswerMeeting { message_id, answer } => {
+            let (row, validity) = cached_invitation(store, id, message_id)?;
+            mail::answer_meeting(conn, store, id, &row.folder, validity, row.uid, *answer).await?;
             Ok(Output::None)
         }
         Work::SetLabels {
@@ -4703,6 +4733,66 @@ mod tests {
         // And no other work cares: a folder sync waits out the same window once more.
         let sync = Work::SyncFolder("INBOX".into());
         assert!(!no_second_attempt(&Op::Work(&sync), &timed_out()));
+    }
+
+    #[test]
+    fn an_answer_finds_the_letter_where_the_cache_holds_it_now() {
+        let store = Store::open_in_memory().unwrap();
+        let folders: Vec<_> = ["INBOX", "Archive"]
+            .iter()
+            .map(|name| Folder {
+                name: (*name).into(),
+                display_name: (*name).into(),
+                delimiter: Some("/".into()),
+                role: None,
+                selectable: true,
+                hidden: false,
+            })
+            .collect();
+        store.replace_folders("a", &folders).unwrap();
+        let summary = Summary {
+            message_id: Some("m@x".into()),
+            ..Default::default()
+        };
+        let put = |folder: &str, uid: u32| {
+            store.set_folder_state("a", folder, 7, 1).unwrap();
+            let msg = NewMessage {
+                uid,
+                summary: &summary,
+                fallback_date: 1,
+                size: 1,
+                flags: Flags::default(),
+                keywords: Vec::new(),
+            };
+            store.insert_message("a", folder, &msg).unwrap();
+        };
+        put("INBOX", 3);
+        let (row, validity) = cached_invitation(&store, "a", "<m@x>").unwrap();
+        assert_eq!((row.folder.as_str(), row.uid, validity), ("INBOX", 3, 7));
+        // A move: the old copy is gone, the letter has a new UID in the new folder.
+        store.remove_uids("a", "INBOX", &[3]).unwrap();
+        put("Archive", 40);
+        let (row, _) = cached_invitation(&store, "a", "m@x").unwrap();
+        assert_eq!((row.folder.as_str(), row.uid), ("Archive", 40));
+        store.remove_uids("a", "Archive", &[40]).unwrap();
+        assert!(matches!(cached_invitation(&store, "a", "m@x"), Err(Error::NotFound)));
+    }
+
+    /// An answer to an invitation that the server may have sent is never sent again by the
+    /// worker's fresh retry: the organizer would get two.
+    #[test]
+    fn an_unconfirmed_meeting_answer_is_not_retried() {
+        let answer = Work::AnswerMeeting {
+            message_id: "m@x".into(),
+            answer: Answer::Accepted,
+        };
+        let unconfirmed = Error::Unconfirmed(Box::new(Error::Closed));
+        assert!(no_second_attempt(&Op::Work(&answer), &unconfirmed));
+        // Before the request went out, nothing was sent: the retry stays.
+        assert!(!no_second_attempt(&Op::Work(&answer), &Error::Closed));
+        // The same error of another work is not the worker's business here.
+        let sync = Work::SyncFolder("INBOX".into());
+        assert!(!no_second_attempt(&Op::Work(&sync), &unconfirmed));
     }
 
     /// A letter whose body keeps coming finishes with no overall limit at all: the read of an
