@@ -13,7 +13,7 @@ workspace = true
 base64 = "0.23.1"
 bytes = "1.12.1"
 chrono = "0.4.45"
-depesha-core = { version = "0.8.23", path = "../depesha-core" }
+depesha-core = { path = "../depesha-core" }
 http = "1.5.0"
 http-body-util = "0.1.5"
 hyper = { version = "1.11.1", features = ["server", "http1"] }
