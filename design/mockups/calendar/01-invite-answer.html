@@ -1,0 +1,930 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ответ на приглашение (макет)</title>
+<style>
+.theme {
+  --paper: #f6f8fb; --paper-2: #edf1f6; --ink: #141a23; --muted: #5a6473; --line: #dce2ea; --hover: #e8eef6; --selected: #d7e3f2;
+  --accent: #1c4f8f; --accent-ink: #fff; --accent-text: #1c4f8f; --link: #1a5aa8; --bad: #a62a24; --ok: #1a6b45; --warn: #8a5300;
+  --side: #17222e; --side-2: #1e2b39; --side-ink: #d3dde8; --side-muted: #93a2b3;
+  color: var(--ink); font-size: 14px; line-height: 1.4; text-align: left;
+}
+body.night .theme {
+  --paper: #11151b; --paper-2: #171c24; --ink: #e2e8f0; --muted: #a5b0be; --line: #262e39; --hover: #1c232c; --selected: #32414d;
+  --accent: #2b62a6; --accent-text: #8ab4ea; --link: #8ab4ea; --bad: #e8796f; --ok: #5fb98a; --warn: #e0a83c; --side: #0d1218; --side-2: #141b23; --side-muted: #8fa0b2;
+}
+* { box-sizing: border-box; }
+html, body { background: #cfc9be; }
+html:has(body.night), body.night { background: #8f8a80; }
+body { margin: 0; padding: 0 0 96px; color: #1d232b; font: 14px/1.5 system-ui, "Segoe UI", Roboto, "Noto Sans", Arial, sans-serif; -webkit-font-smoothing: antialiased; }
+.doc { width: 1180px; margin: 0 auto; }
+h1 { font-size: 26px; margin: 28px 0 6px; }
+h2.screen { font-size: 21px; margin: 48px 0 4px; padding-top: 18px; border-top: 2px solid #b5ae9f; }
+h3.q { font-size: 16px; margin: 18px 0 4px; }
+h3.q .n, h3.v .n { display: inline-block; background: #1f2a37; color: #fff; border-radius: 5px; padding: 0 8px; margin-right: 8px; font: 14px/22px ui-monospace, Consolas, monospace; }
+h3.v { font-size: 14px; margin: 14px 0 8px; display: flex; align-items: baseline; gap: 6px; flex-wrap: wrap; }
+h3.v .n { background: #fff; color: #1d232b; border: 1px solid #b5ae9f; }
+h3.v em { font-style: normal; font-weight: 400; color: #3c444e; font-size: 13px; }
+h3.v.rec .n { background: #2e7d4f; color: #fff; border-color: #2e7d4f; }
+h3.v.rec::after { content: "рекомендую"; font-size: 11px; color: #256a42; font-weight: 600; text-transform: uppercase; letter-spacing: .04em; }
+.lead, .ctx { max-width: 1000px; color: #3c444e; margin: 4px 0 10px; }
+.ctx { background: #ece8e1; border-radius: 8px; padding: 10px 14px; font-size: 13.5px; }
+.ctx b, .lead b, .note b { color: #1d232b; }
+.note { font-size: 13px; color: #3c444e; margin: 8px 0 0; max-width: 1000px; }
+.row2 { display: grid; grid-template-columns: repeat(2, 1fr); gap: 20px; align-items: start; }
+.row3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; align-items: start; }
+.row2 > *, .row3 > * { min-width: 0; }
+.cap { font-size: 12.5px; font-weight: 600; color: #3c444e; margin: 10px 0 5px; }
+.ctl { position: sticky; top: 0; z-index: 60; display: flex; gap: 6px 16px; align-items: center; flex-wrap: wrap; background: #1f2a37; color: #d5dde6; border-radius: 0 0 8px 8px; padding: 8px 14px; font-size: 12.5px; }
+.ctl a { color: #d5dde6; margin-right: 10px; }
+.ctl button { font: inherit; font-size: 12px; color: #d5dde6; background: #263444; border: 1px solid #3a4a5e; border-radius: 5px; padding: 1px 8px; cursor: pointer; }
+.ctl button.on { background: #e6dbc6; color: #1d232b; border-color: #e6dbc6; }
+.qt { border-collapse: collapse; width: 100%; font-size: 13px; background: #f6f3ee; margin: 8px 0; }
+.qt th, .qt td { text-align: left; padding: 6px 10px; border-bottom: 1px solid #e0d9cc; vertical-align: top; }
+.qt th { background: #e7e1d6; }
+kbd { font: 11px ui-monospace, Consolas, monospace; border: 1px solid currentColor; border-radius: 4px; padding: 0 4px; opacity: .75; }
+.i { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; flex: none; }
+
+.win { background: var(--paper); border: 1px solid var(--line); border-radius: 10px; overflow: hidden; box-shadow: 0 8px 26px rgba(0,0,0,.12); position: relative; }
+.pad { padding: 14px 16px 16px; }
+.subj { font-size: 16.5px; font-weight: 700; margin: 0 0 10px; line-height: 1.3; }
+.hd { display: flex; align-items: center; gap: 9px; }
+.av { flex: none; width: 32px; height: 32px; border-radius: 50%; display: grid; place-items: center; font-size: 12px; font-weight: 700; color: #fff; background: #5d6c7e; }
+.who { min-width: 0; line-height: 1.3; }
+.who b { display: block; font-size: 13px; }
+.who small { font-size: 12px; color: var(--muted); }
+.hd .date { margin-left: auto; font-size: 12px; color: var(--muted); white-space: nowrap; }
+.letter { margin: 12px 0 0; font-size: 13.5px; }
+.cal { margin: 12px 0 0; padding: 9px 12px 10px 10px; border: 1px solid color-mix(in srgb, var(--accent) 25%, var(--line)); border-left: 3px solid var(--accent); border-radius: 6px; background: color-mix(in srgb, var(--accent) 7%, var(--paper)); }
+.cal.off { border-color: color-mix(in srgb, var(--bad) 38%, var(--line)); border-left-color: var(--bad); background: color-mix(in srgb, var(--bad) 6%, var(--paper)); }
+.cal-h { display: flex; align-items: center; gap: 8px; font-size: 10.5px; font-weight: 700; letter-spacing: .05em; text-transform: uppercase; color: var(--muted); margin: 0 0 3px; }
+.cal-t { font-size: 14px; font-weight: 600; line-height: 1.35; }
+.cr { display: flex; gap: 7px; align-items: baseline; margin-top: 4px; font-size: 13px; }
+.cr .i { color: var(--muted); align-self: center; }
+.cr.strong { font-weight: 600; }
+.sm { color: var(--muted); font-weight: 400; font-size: 12px; }
+.struck { color: var(--muted); text-decoration: line-through; }
+.cal-a { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-top: 10px; position: relative; }
+.b { font: inherit; font-size: 13px; height: 30px; display: inline-flex; align-items: center; gap: 6px; padding: 0 11px; border-radius: 6px; border: 1px solid var(--line); background: var(--paper); color: var(--ink); white-space: nowrap; }
+.b.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
+.b.ghost { border-color: transparent; background: transparent; }
+.b.link { border: none; background: none; color: var(--link); padding: 0; height: auto; }
+.b.on { background: var(--selected); border-color: transparent; font-weight: 600; }
+.b[disabled] { opacity: .5; }
+.row3 .cal-a { gap: 4px; } .row3 .b { padding: 0 7px; font-size: 12.5px; }
+.sp { flex: 1; }
+.done { display: flex; align-items: center; gap: 7px; font-size: 13px; }
+.done .i { color: var(--ok); }
+.pill { display: inline-flex; align-items: center; height: 18px; padding: 0 7px; border-radius: 9px; font-size: 10.5px; font-weight: 700; letter-spacing: .03em; text-transform: uppercase; }
+.pill.bad { background: color-mix(in srgb, var(--bad) 16%, var(--paper)); color: var(--bad); }
+.pill.warn { background: color-mix(in srgb, var(--warn) 18%, var(--paper)); color: var(--warn); }
+.menu { background: var(--paper); border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 10px 28px rgba(0,0,0,.22); padding: 4px; width: 230px; }
+.mi { display: flex; align-items: center; gap: 9px; padding: 6px 9px; border-radius: 5px; font-size: 13px; }
+.mi.on { background: var(--selected); }
+.mi .k { margin-left: auto; color: var(--muted); font-size: 12px; }
+.toast { display: inline-flex; align-items: center; gap: 12px; background: var(--side); color: var(--side-ink); border-radius: 8px; padding: 10px 12px 10px 14px; font-size: 13px; box-shadow: 0 8px 24px rgba(0,0,0,.25); }
+.toast b { color: #9cc4f2; font-weight: 600; }
+.lr { display: grid; grid-template-columns: 1fr auto; gap: 1px 10px; padding: 9px 14px; border-bottom: 1px solid var(--line); font-size: 13px; }
+.lr.on { background: var(--selected); }
+.lr .s { color: var(--muted); font-size: 12.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.lr .d { color: var(--muted); font-size: 12px; }
+.tag { display: inline-block; font-size: 11.5px; padding: 0 6px; border-radius: 4px; background: color-mix(in srgb, var(--ok) 14%, var(--paper)); color: var(--ok); margin-right: 6px; }
+.stagebox { position: relative; }
+.kbmenu { position: absolute; left: 120px; top: 86px; z-index: 2; }
+.tall { padding-bottom: 92px; }
+.split { display: inline-flex; } .split .b:first-child { border-radius: 6px 0 0 6px; } .split .b:last-child { border-radius: 0 6px 6px 0; padding: 0 6px; border-left-color: color-mix(in srgb, #fff 35%, var(--accent)); }
+.under { margin-top: 4px; }</style>
+</head>
+<body>
+<div class="ctl"><span><button data-theme-btn="light" class="on">Светлая</button> <button data-theme-btn="night">Тёмная</button></span><span><a href="#s1">1 Кнопки</a><a href="#s2">2 После ответа</a><a href="#s3">3 Письмо</a><a href="#s4">4 Отмена</a><a href="#s5">5 Клавиатура</a><a href="#s6">6 Где нельзя</a><a href="#s7">7 Состояния</a><a href="#q">Вопросы</a></span></div>
+<div class="doc">
+<h1>Ответ на приглашение</h1>
+<p class="lead">Карточка встречи в письме уже есть. Добавляем «Принять», «Под вопросом» и «Отклонить»: встреча попадает в ваш календарь, организатор получает ответ. Сначала для ящиков Exchange, подключённых напрямую (EWS).</p>
+<div class="ctx"><b>Чего здесь нет нарочно.</b> Поля «комментарий к ответу»: написать организатору можно обычным «Ответить». Люди и адреса вымышлены.</div>
+
+<h2 class="screen" id="s1">Экран 1. Кнопки в карточке</h2>
+<h3 class="q" data-q="1.1"><span class="n">1.1</span>Как стоят кнопки ответа</h3>
+<div class="row3">
+<div><h3 data-q="1.1" data-variant="А" class="v rec"><span class="n">А</span><em>три кнопки внизу карточки; файл и ссылка — в «⋯»</em></h3><div id="v11a"></div></div>
+<div><h3 data-q="1.1" data-variant="Б" class="v"><span class="n">Б</span><em>три кнопки сразу под названием, выше подробностей</em></h3><div id="v11b"></div></div>
+<div><h3 data-q="1.1" data-variant="В" class="v"><span class="n">В</span><em>одна кнопка «Принять», остальное в её меню</em></h3><div id="v11c"></div></div>
+</div>
+<p class="note">Сейчас внизу карточки «Добавить в календарь» (отдаёт файл календарю компьютера). Рядом с «Принять» она путает: добавить или принять? Поэтому в ящиках, где ответ работает, она уходит в «⋯».</p>
+
+<h2 class="screen" id="s2">Экран 2. После ответа</h2>
+<h3 class="q" data-q="2.1"><span class="n">2.1</span>Что остаётся в карточке</h3>
+<div class="row2">
+<div><h3 data-q="2.1" data-variant="А" class="v rec"><span class="n">А</span><em>строка «Вы приняли» и «Изменить»; «Изменить» возвращает три кнопки</em></h3><div id="v21a"></div></div>
+<div><h3 data-q="2.1" data-variant="Б" class="v"><span class="n">Б</span><em>три кнопки остаются, выбранная закрашена</em></h3><div id="v21b"></div></div>
+</div>
+
+<h2 class="screen" id="s3">Экран 3. Письмо в списке</h2>
+<h3 class="q" data-q="3.1"><span class="n">3.1</span>Куда девается письмо после ответа</h3>
+<div class="row2">
+<div><h3 data-q="3.1" data-variant="А" class="v rec"><span class="n">А</span><em>остаётся на месте, в строке пометка с ответом</em></h3><div id="v31a"></div></div>
+<div><h3 data-q="3.1" data-variant="Б" class="v"><span class="n">Б</span><em>уходит в архив, тост говорит об этом</em></h3><div id="v31b"></div></div>
+</div>
+<p class="note"><b>Не проверено на живом сервере.</b> Exchange после ответа может сам убрать приглашение в «Удалённые», как это видно в Outlook. Если так и есть, при А Депеша вернёт письмо на место, при Б переложит в архив.</p>
+
+<h2 class="screen" id="s4">Экран 4. Если нажали не то</h2>
+<h3 class="q" data-q="4.1"><span class="n">4.1</span>Когда ответ уходит организатору</h3>
+<div class="row2">
+<div><h3 data-q="4.1" data-variant="А" class="v rec"><span class="n">А</span><em>с той же задержкой, что и письма; пока она идёт — «Отменить» (<kbd>z</kbd>)</em></h3><div id="v41a"></div></div>
+<div><h3 data-q="4.1" data-variant="Б" class="v"><span class="n">Б</span><em>сразу; передумали — «Изменить», организатору уйдёт второй ответ</em></h3><div id="v41b"></div></div>
+</div>
+
+<h2 class="screen" id="s5">Экран 5. С клавиатуры</h2>
+<h3 class="q" data-q="5.1"><span class="n">5.1</span>Как ответить без мыши</h3>
+<div class="row2">
+<div><h3 data-q="5.1" data-variant="А" class="v rec"><span class="n">А</span><em><kbd>y</kbd> (<kbd>н</kbd>) открывает меню у письма, дальше <kbd>↑</kbd> <kbd>↓</kbd> <kbd>Enter</kbd> или цифра</em></h3><div id="v51a"></div></div>
+<div><h3 data-q="5.1" data-variant="Б" class="v"><span class="n">Б</span><em>клавиши нет: три команды в палитре <kbd>Ctrl+K</kbd>, свою можно назначить в настройках</em></h3><div id="v51b"></div></div>
+</div>
+
+<h2 class="screen" id="s6">Экран 6. Где ответ пока не работает</h2>
+<p class="lead">Google, Яндекс и Exchange, подключённый по IMAP: ответ придёт вместе с календарём.</p>
+<h3 class="q" data-q="6.1"><span class="n">6.1</span>Что видно в таких ящиках</h3>
+<div class="row2">
+<div><h3 data-q="6.1" data-variant="А" class="v rec"><span class="n">А</span><em>карточка как сейчас, без кнопок ответа</em></h3><div id="v61a"></div></div>
+<div><h3 data-q="6.1" data-variant="Б" class="v"><span class="n">Б</span><em>кнопки неактивны, под ними причина</em></h3><div id="v61b"></div></div>
+</div>
+
+<h2 class="screen" id="s7">Экран 7. Остальные состояния (без вопросов)</h2>
+<div class="row3">
+<div><p class="cap">Встречу перенесли после вашего ответа: спрашиваем снова</p><div id="st1"></div></div>
+<div><p class="cap">Встречу отменили: отвечать не на что</p><div id="st2"></div></div>
+<div><p class="cap">Нет сети или сервер отказал: кнопки на месте, ответ не записан</p><div id="st3"></div></div>
+</div>
+
+<h2 class="screen" id="q">Открытые вопросы</h2>
+<table class="qt"><tr><th></th><th>Вопрос</th><th>Варианты</th><th>Рекомендую</th></tr>
+<tr data-q="1.1" data-q-title="Кнопки ответа" data-variants="А,Б,В" data-recommended="А"><td>1.1</td><td>Как стоят кнопки ответа</td><td>А внизу карточки · Б под названием · В одна кнопка с меню</td><td>А</td></tr>
+<tr data-q="2.1" data-q-title="После ответа" data-variants="А,Б" data-recommended="А"><td>2.1</td><td>Что остаётся в карточке</td><td>А строка «Вы приняли» и «Изменить» · Б три кнопки, выбранная закрашена</td><td>А</td></tr>
+<tr data-q="3.1" data-q-title="Письмо после ответа" data-variants="А,Б" data-recommended="А"><td>3.1</td><td>Куда девается письмо</td><td>А остаётся с пометкой · Б в архив</td><td>А</td></tr>
+<tr data-q="4.1" data-q-title="Когда уходит ответ" data-variants="А,Б" data-recommended="А"><td>4.1</td><td>Когда ответ уходит организатору</td><td>А с задержкой и «Отменить» · Б сразу</td><td>А</td></tr>
+<tr data-q="5.1" data-q-title="С клавиатуры" data-variants="А,Б" data-recommended="А"><td>5.1</td><td>Как ответить без мыши</td><td>А клавиша y и меню у письма · Б только палитра</td><td>А</td></tr>
+<tr data-q="6.1" data-q-title="Где ответ не работает" data-variants="А,Б" data-recommended="А"><td>6.1</td><td>Что видно в ящиках без ответа</td><td>А карточка как сейчас · Б неактивные кнопки</td><td>А</td></tr>
+</table>
+</div>
+<script>
+(function () {
+  "use strict";
+  var svg = function (d) { return '<svg class="i" viewBox="0 0 24 24" aria-hidden="true">' + d + "</svg>"; };
+  var I = {
+    clock: svg('<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>'),
+    pin: svg('<path d="M12 21s7-6.1 7-11a7 7 0 1 0-14 0c0 4.9 7 11 7 11z"/><circle cx="12" cy="10" r="2.4"/>'),
+    users: svg('<circle cx="9" cy="8" r="3.2"/><path d="M3 20c0-3.4 2.7-5.6 6-5.6s6 2.2 6 5.6"/>'),
+    cal: svg('<rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4M16 3v4"/>'),
+    check: svg('<path d="m20 6-11 11-5-5"/>'),
+    help: svg('<circle cx="12" cy="12" r="9"/><path d="M9.5 9.5a2.5 2.5 0 1 1 3.5 2.3c-.8.4-1 .9-1 1.7M12 17h.01"/>'),
+    x: svg('<path d="M6 6l12 12M18 6L6 18"/>'),
+    warn: svg('<path d="M12 3l9 16H3z"/><path d="M12 9.5v4.5M12 17h.01"/>'),
+    chev: svg('<path d="m6 9 6 6 6-6"/>'),
+    inbox: svg('<path d="M3 13l3-8h12l3 8v6H3z"/><path d="M3 13h5l1.5 3h5L16 13h5"/>'),
+    flag: svg('<path d="M5 21V4h13l-3 4 3 4H5"/>'),
+    video: svg('<rect x="2" y="6" width="13" height="12" rx="2"/><path d="M15 10l6-3v10l-6-3z"/>'),
+    mail: svg('<rect x="3" y="5" width="18" height="14" rx="2"/><path d="m3 7 9 6 9-6"/>')
+  };
+  var $ = function (id) { return document.getElementById(id); };
+  function put(id, html) { $(id).innerHTML = '<div class="theme">' + html + "</div>"; }
+  function row(icon, html, cls) { return '<div class="cr ' + (cls || "") + '">' + icon + "<span>" + html + "</span></div>"; }
+  var TITLE = "Планёрка по выпуску: сроки и заявки", WHEN = "Чт, 10 декабря · 15:00–16:00";
+  var ROWS = row(I.clock, WHEN, "strong") + row(I.pin, "Переговорная 2") + row(I.users, "Организатор: Анна Соколова · участники: 4");
+  function card(o) {
+    return '<div class="cal ' + (o.cls || "") + '"><div class="cal-h">' + (o.kind || "Приглашение") + (o.pill || "") + '</div><div class="cal-t">' + (o.title || TITLE) + "</div>" + (o.top || "") +
+      (o.rows || ROWS) + (o.acts ? '<div class="cal-a">' + o.acts + "</div>" : "") + "</div>";
+  }
+  function win(c, body) {
+    return '<div class="win"><div class="pad"><div class="subj">' + TITLE + '</div><div class="hd"><span class="av">АС</span><div class="who"><b>Анна Соколова</b><small>a.sokolova@example.com</small></div><span class="date">8 дек, 11:20</span></div>' +
+      c + '<div class="letter">' + (body || "Коллеги, приглашаю в четверг. Повестка — в описании встречи.") + "</div></div></div>";
+  }
+  var THREE = '<button class="b primary">Принять</button><button class="b">Под вопросом</button><button class="b">Отклонить</button>';
+  var MORE = '<button class="b ghost" aria-label="Ещё">⋯</button>';
+  document.querySelectorAll("[data-theme-btn]").forEach(function (b) {
+    b.onclick = function () {
+      document.body.classList.toggle("night", b.dataset.themeBtn === "night");
+      document.querySelectorAll("[data-theme-btn]").forEach(function (x) { x.classList.toggle("on", x === b); });
+    };
+  });
+
+  put("v11a", win(card({ acts: THREE + MORE })));
+  put("v11b", win(card({ top: '<div class="cal-a">' + THREE + "</div>", acts: '<button class="b ghost">Добавить в календарь</button>' + MORE })));
+  put("v11c", win(card({ acts: '<span class="split"><button class="b primary">Принять</button><button class="b primary" aria-label="Другой ответ">' + I.chev + "</button></span>" + MORE })));
+
+  var DONE = '<span class="done">' + I.check + "<b>Вы приняли</b></span>";
+  put("v21a", win(card({ acts: DONE + '<button class="b link">Изменить</button><span class="sp"></span>' + MORE })));
+  put("v21b", win(card({ acts: '<button class="b on">' + I.check + 'Принять</button><button class="b">Под вопросом</button><button class="b">Отклонить</button>' + MORE })));
+
+  function lr(who, subj, date, on, tag) { return '<div class="lr' + (on ? " on" : "") + '"><b>' + who + '</b><span class="d">' + date + '</span><span class="s">' + (tag || "") + subj + "</span></div>"; }
+  var L1 = lr("Олег Тимофеев", "Отчёт за ноябрь", "12:05"), L3 = lr("Ирина Дьяченко", "Список на закупку", "10:41");
+  function list(mid) { return '<div class="win">' + L1 + mid + L3 + "</div>"; }
+  function toast(text, act) { return '<div style="margin-top:12px"><span class="toast">' + text + (act ? " <b>" + act + "</b>" : "") + "</span></div>"; }
+  put("v31a", list(lr("Анна Соколова", TITLE, "11:20", true, '<span class="tag">Принято</span>')));
+  put("v31b", list("") + toast("Встреча принята, письмо в архиве", "Отменить"));
+
+  put("v41a", toast("Вы приняли встречу", "Отменить"));
+  put("v41b", toast("Вы приняли встречу, организатор получил ответ"));
+
+  put("v51a", '<div class="stagebox tall">' + list(lr("Анна Соколова", TITLE, "11:20", true)) + '<div class="kbmenu menu"><div class="mi on">' + I.check + 'Принять<span class="k">1</span></div><div class="mi">' + I.help + 'Под вопросом<span class="k">2</span></div><div class="mi">' + I.x + 'Отклонить<span class="k">3</span></div></div></div>');
+  put("v51b", '<div class="menu" style="width:100%"><div class="mi" style="border-bottom:1px solid var(--line);border-radius:0">прин|</div><div class="mi on">' + I.check + 'Принять встречу</div><div class="mi">' + I.help + 'Принять под вопросом</div></div>');
+
+  put("v61a", win(card({ acts: '<button class="b primary">' + I.cal + 'Добавить в календарь</button><button class="b ghost">Сохранить .ics</button>' + MORE })));
+  put("v61b", win(card({ acts: '<button class="b" disabled>Принять</button><button class="b" disabled>Под вопросом</button><button class="b" disabled>Отклонить</button>' + MORE + '<div class="sm" style="width:100%">Ответ работает в ящиках Exchange. Для этого ящика — «⋯» → «Добавить в календарь».</div>' })));
+
+  put("st1", win(card({ pill: '<span class="pill warn">Изменено</span>', rows: row(I.clock, '<span class="struck">' + WHEN + "</span>") + row(I.clock, "Пт, 11 декабря · 11:00–12:00", "strong") + row(I.pin, "Переговорная 2") + row(I.check, 'Прежнее время вы приняли'), acts: THREE + MORE }), "Переношу на пятницу."));
+  put("st2", win(card({ cls: "off", kind: "Встреча", pill: '<span class="pill bad">Отменена</span>', rows: row(I.clock, '<span class="struck">' + WHEN + "</span>") + row(I.warn, "Отменена организатором, Анна Соколова"), acts: MORE }), "Встреча отменена."));
+  put("st3", win(card({ acts: THREE + MORE })) + toast("Ответ не отправлен: нет связи с сервером", "Повторить"));
+
+})();
+</script>
+<!-- mockup-kit:start -->
+<style>
+/* mockup-kit: панель «Ответы». Вставляется скриптом scripts/mockup-kit.mjs, не править в макетах. */
+html.mk-open body { margin-right: 372px; }
+@media (max-width: 1099px) { html.mk-open body { margin-right: 0; } }
+html.mk-noting, html.mk-noting * { cursor: crosshair !important; }
+html.mk-noting .mk-panel, html.mk-noting .mk-panel *, html.mk-noting .mk-tab { cursor: default !important; }
+.mk-panel, .mk-pop, .mk-tab, .mk-bar, .mk-pin, .mk-toast {
+  --mk-bg: #fbf9f4; --mk-ink: #1d232b; --mk-mut: #667080; --mk-line: #d4ccba; --mk-btn: #fff;
+  --mk-acc: #2e7d4f; --mk-acc-ink: #fff; --mk-hi: #e3f1e8; --mk-warn: #b3261e; --mk-field: #fff;
+  font: 13px/1.35 system-ui, "Segoe UI", Roboto, "Noto Sans", Arial, sans-serif;
+}
+body.night .mk-panel, body.night .mk-pop, body.night .mk-tab {
+  --mk-bg: #171a1f; --mk-ink: #e4e0d8; --mk-mut: #8f97a2; --mk-line: #323943; --mk-btn: #222831;
+  --mk-acc: #4aa070; --mk-acc-ink: #0e1713; --mk-hi: #1f3a2b; --mk-warn: #ef8a80; --mk-field: #1d2128;
+  color-scheme: dark;
+}
+.mk-panel *, .mk-pop * { box-sizing: border-box; }
+.mk-panel {
+  position: fixed; top: 0; right: 0; bottom: 0; width: 372px; z-index: 2147483000;
+  display: flex; flex-direction: column; background: var(--mk-bg); color: var(--mk-ink);
+  border-left: 1px solid var(--mk-line); box-shadow: -4px 0 18px rgba(0, 0, 0, .14);
+}
+.mk-panel[hidden] { display: none; }
+.mk-panel button, .mk-pop button, .mk-tab {
+  font: inherit; color: var(--mk-ink); background: var(--mk-btn); border: 1px solid var(--mk-line);
+  border-radius: 6px; padding: 3px 9px; cursor: pointer;
+}
+.mk-panel button:hover, .mk-pop button:hover, .mk-tab:hover { border-color: var(--mk-acc); }
+.mk-panel button:focus-visible, .mk-pop button:focus-visible, .mk-tab:focus-visible,
+.mk-item:focus-visible, .mk-pin:focus-visible { outline: 2px solid var(--mk-acc); outline-offset: 1px; }
+.mk-panel button[aria-pressed="true"], .mk-pop button.mk-main {
+  background: var(--mk-acc); color: var(--mk-acc-ink); border-color: var(--mk-acc);
+}
+.mk-panel input, .mk-panel textarea, .mk-pop textarea {
+  font: inherit; color: var(--mk-ink); background: var(--mk-field); border: 1px solid var(--mk-line);
+  border-radius: 6px; padding: 4px 7px; width: 100%; resize: vertical;
+}
+.mk-panel input:focus, .mk-panel textarea:focus, .mk-pop textarea:focus { outline: 2px solid var(--mk-acc); outline-offset: -1px; }
+.mk-head { padding: 10px 12px 8px; border-bottom: 1px solid var(--mk-line); display: flex; gap: 8px; align-items: baseline; }
+.mk-head b { font-size: 15px; }
+.mk-head .mk-file { color: var(--mk-mut); font-size: 12px; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mk-hint { padding: 5px 12px; color: var(--mk-mut); font-size: 11.5px; border-bottom: 1px solid var(--mk-line); }
+.mk-hint kbd { font: inherit; font-family: ui-monospace, Consolas, monospace; border: 1px solid var(--mk-line); border-radius: 4px; padding: 0 4px; background: var(--mk-btn); }
+.mk-scroll { flex: 1; overflow-y: auto; min-height: 0; }
+.mk-item { padding: 8px 12px; border-bottom: 1px solid var(--mk-line); outline: none; }
+.mk-item:focus { background: var(--mk-hi); box-shadow: inset 3px 0 0 var(--mk-acc); }
+.mk-item.mk-closed { opacity: .5; }
+.mk-item .mk-line { display: flex; gap: 6px; align-items: baseline; }
+.mk-num { font-family: ui-monospace, Consolas, monospace; font-weight: 700; color: var(--mk-ink); text-decoration: none; border-bottom: 1px dashed var(--mk-mut); cursor: pointer; }
+.mk-ttl { flex: 1; min-width: 0; }
+.mk-stat { font-family: ui-monospace, Consolas, monospace; font-size: 12px; color: var(--mk-mut); white-space: nowrap; }
+.mk-item.mk-done .mk-stat { color: var(--mk-acc); font-weight: 700; }
+.mk-vs { display: flex; flex-wrap: wrap; gap: 4px; margin: 6px 0 4px; }
+.mk-vs button { min-width: 34px; }
+.mk-item textarea { display: block; margin-top: 4px; height: 28px; min-height: 28px; }
+.mk-item input { margin-top: 4px; }
+.mk-sec { padding: 8px 12px 4px; font-weight: 700; color: var(--mk-mut); font-size: 11.5px; text-transform: uppercase; letter-spacing: .05em; }
+.mk-note { display: flex; gap: 6px; padding: 4px 12px; align-items: baseline; }
+.mk-note a { cursor: pointer; color: var(--mk-warn); font-weight: 700; }
+.mk-note span { flex: 1; min-width: 0; }
+.mk-note small { color: var(--mk-mut); }
+.mk-foot { border-top: 1px solid var(--mk-line); padding: 8px 12px 10px; display: flex; flex-direction: column; gap: 6px; background: var(--mk-bg); }
+.mk-count { font-weight: 700; }
+.mk-row { display: flex; flex-wrap: wrap; gap: 4px; }
+.mk-sum { height: 84px; font-family: ui-monospace, Consolas, monospace; font-size: 12px; }
+.mk-tab { position: fixed; right: 0; top: 40%; z-index: 2147483000; border-radius: 6px 0 0 6px; padding: 8px 6px; writing-mode: vertical-rl; box-shadow: -2px 0 8px rgba(0, 0, 0, .15); }
+.mk-tab[hidden] { display: none; }
+
+/* рядом с вариантами и вопросами на самом макете (страница светлая в любой теме) */
+.mk-bar { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 0 10px 0 0; flex: 0 0 auto; font-weight: 400; letter-spacing: 0; text-transform: none; }
+.mk-bar button { font: inherit; font-size: 12px; font-weight: 600; color: #1d232b; background: #fff; border: 1px solid #2e7d4f; border-radius: 6px; padding: 2px 10px; cursor: pointer; }
+.mk-bar button[aria-pressed="true"] { background: #2e7d4f; color: #fff; }
+.mk-bar input { font: inherit; font-size: 12px; width: 170px; color: #1d232b; background: #fff; border: 1px solid #b5ae9f; border-radius: 6px; padding: 2px 6px; }
+.mk-bar .mk-stat { color: #2e7d4f; font-weight: 700; }
+.mk-sel { outline: 2px solid #2e7d4f; outline-offset: 3px; border-radius: 6px; }
+.mk-flash { animation: mk-flash 1.4s ease-out; }
+@keyframes mk-flash { 0%, 40% { background: rgba(46, 125, 79, .28); } 100% { background: transparent; } }
+.mk-target { outline: 2px dashed #b3261e !important; outline-offset: 2px; }
+
+.mk-pin {
+  position: absolute; z-index: 2147482000; width: 20px; height: 20px; padding: 0; border-radius: 50%;
+  background: #b3261e; color: #fff; border: 2px solid #fff; font-size: 11px; font-weight: 700; line-height: 16px;
+  text-align: center; cursor: pointer; box-shadow: 0 1px 4px rgba(0, 0, 0, .4);
+}
+.mk-pop {
+  position: fixed; z-index: 2147483100; width: 300px; padding: 8px; background: var(--mk-bg); color: var(--mk-ink);
+  border: 1px solid var(--mk-line); border-radius: 8px; box-shadow: 0 6px 24px rgba(0, 0, 0, .3);
+  display: flex; flex-direction: column; gap: 6px;
+}
+.mk-pop small { color: var(--mk-mut); }
+.mk-pop textarea { height: 84px; }
+.mk-pop .mk-row { justify-content: flex-end; }
+.mk-toast { position: fixed; left: 50%; bottom: 20px; transform: translateX(-50%); z-index: 2147483200; background: #1d232b; color: #fff; padding: 6px 14px; border-radius: 6px; }
+</style>
+<script>
+/* mockup-kit: ответы и заметки в макете. Вставляется скриптом scripts/mockup-kit.mjs; описание — design/mockups/README.md. */
+(function () {
+  "use strict";
+  var doc = document;
+  var FILE = decodeURIComponent(location.pathname.split("/").pop() || "mockup");
+  var KEY = "mockup-kit:" + FILE;
+  var TOGGLE_CODE = "Backquote"; // клавиша ` (на русской раскладке — ё); в макетах 0.8.0 не занята
+  var RU_BY_CODE = { KeyF: "А", Comma: "Б", KeyD: "В", KeyU: "Г" }; // буквы А/Б/В/Г при латинской раскладке
+
+  function $(s, r) { return (r || doc).querySelector(s); }
+  function $$(s, r) { return Array.prototype.slice.call((r || doc).querySelectorAll(s)); }
+  function h(tag, attrs, text) {
+    var e = doc.createElement(tag);
+    e.setAttribute("data-mk", "");
+    for (var k in attrs || {}) e.setAttribute(k, attrs[k]);
+    if (text != null) e.textContent = text;
+    return e;
+  }
+  function oneLine(s) { return String(s || "").replace(/\s+/g, " ").trim(); }
+  function typing(t) { return !!t && (/^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName) || t.isContentEditable); }
+  function inLive(t) { return !!(t && t.closest && !t.closest("[data-mk]") && t.closest(".stage, [tabindex]")); }
+
+  // ---------- состояние ----------
+  var PANEL_W = 372, NARROW = 1100; // уже NARROW панель лежит поверх страницы и по умолчанию свёрнута
+  var S = { a: {}, n: [], open: innerWidth >= NARROW };
+  var mem = null;
+  function load() {
+    var raw = null;
+    try { raw = localStorage.getItem(KEY); } catch (e) { raw = mem; }
+    if (!raw) return;
+    try {
+      var d = JSON.parse(raw);
+      if (d && typeof d.a === "object" && Array.isArray(d.n)) { S.a = d.a; S.n = d.n; if (typeof d.open === "boolean") S.open = d.open; }
+    } catch (e) { /* битые данные игнорируем */ }
+  }
+  function save() {
+    var raw = JSON.stringify({ kit: 1, mockup: FILE, open: S.open, a: S.a, n: S.n });
+    try { localStorage.setItem(KEY, raw); } catch (e) { mem = raw; }
+  }
+  function ans(id) { return S.a[id] || (S.a[id] = { v: [], own: "", c: "" }); }
+  function answered(id) { var a = S.a[id]; return !!a && (a.v.length > 0 || oneLine(a.own) !== ""); }
+
+  // ---------- разбор разметки ----------
+  var Q = [], QM = {};
+  function collect() {
+    $$("[data-q]").forEach(function (el) {
+      var id = el.getAttribute("data-q");
+      var q = QM[id];
+      if (!q) { q = QM[id] = { id: id, title: "", rec: "", vars: [], els: [], vels: [], rows: [], closed: false, btns: [], inputs: [], stats: [] }; Q.push(q); }
+      if (el.hasAttribute("data-q-title") && !q.title) q.title = el.getAttribute("data-q-title");
+      if (el.hasAttribute("data-recommended") && !q.rec) q.rec = el.getAttribute("data-recommended");
+      if (el.hasAttribute("data-q-closed")) q.closed = true;
+      (el.getAttribute("data-variants") || "").split(",").forEach(function (v) { v = v.trim(); if (v && q.vars.indexOf(v) < 0) q.vars.push(v); });
+      var v = el.getAttribute("data-variant");
+      if (v) { if (q.vars.indexOf(v) < 0) q.vars.push(v); q.vels.push({ v: v, el: el }); }
+      else if (el.tagName === "TR") q.rows.push(el);
+      else q.els.push(el);
+    });
+    Q.sort(function (a, b) { return a.id.localeCompare(b.id, "ru", { numeric: true }); });
+  }
+  function recList(q) {
+    return q.rec.split(/[+,\s]+/).filter(function (v) { return q.vars.indexOf(v) >= 0; });
+  }
+  function target(q, v) {
+    if (v) for (var i = 0; i < q.vels.length; i++) if (q.vels[i].v === v) return q.vels[i].el;
+    return q.els[0] || (q.vels[0] && q.vels[0].el) || q.rows[0] || null;
+  }
+
+  // ---------- действия над ответами ----------
+  function pick(q, v, multi) {
+    var a = ans(q.id), i = a.v.indexOf(v);
+    if (multi) { if (i >= 0) a.v.splice(i, 1); else a.v.push(v); }
+    else a.v = i >= 0 && a.v.length === 1 ? [] : [v];
+    a.v.sort(function (x, y) { return q.vars.indexOf(x) - q.vars.indexOf(y); });
+    changed();
+  }
+  function clearAnswer(q) { S.a[q.id] = { v: [], own: "", c: (S.a[q.id] || {}).c || "" }; ownOpen[q.id] = false; changed(); }
+  var ownOpen = {};
+
+  function statText(q) {
+    var a = S.a[q.id], p = [];
+    if (a && a.v.length) p.push(a.v.join("+"));
+    if (a && oneLine(a.own)) p.push("свой");
+    return p.length ? p.join(" + ") : "—";
+  }
+
+  function summary() {
+    var out = ["Макет: " + FILE], miss = [];
+    Q.forEach(function (q) {
+      if (q.closed) return;
+      var a = S.a[q.id], c = a ? oneLine(a.c) : "", parts = [];
+      if (!answered(q.id)) {
+        miss.push(q.id);
+        if (c) out.push(q.id + " (без выбора) — " + c);
+        return;
+      }
+      if (a.v.length) parts.push(a.v.join("+"));
+      if (oneLine(a.own)) parts.push("свой: " + oneLine(a.own));
+      out.push(q.id + " " + parts.join(", ") + (c ? " — " + c : ""));
+    });
+    if (miss.length) out.push("Без ответа: " + miss.join(", "));
+    var notes = S.n.filter(function (n) { return oneLine(n.text); });
+    if (notes.length) {
+      out.push("Заметки:");
+      notes.forEach(function (n) { out.push("- [" + noteCtx(n) + "] " + oneLine(n.text)); });
+    }
+    return out.join("\n");
+  }
+  function noteCtx(n) {
+    var tail = [n.ref, n.quote ? "«" + n.quote + "»" : ""].filter(Boolean).join(" ");
+    return [n.screen, tail].filter(Boolean).join(", ");
+  }
+
+  // ---------- интерфейс на самом макете ----------
+  function mkBar(q, v) {
+    var bar = h("span", { class: "mk-bar" });
+    if (v) {
+      var b = h("button", { type: "button", "aria-pressed": "false", title: "Выбрать вариант; Shift+щелчок — несколько вариантов" }, "Выбрать " + q.id + " " + v);
+      b.addEventListener("click", function (e) { pick(q, v, e.shiftKey || e.ctrlKey); });
+      q.btns.push({ el: b, v: v });
+      bar.appendChild(b);
+    } else {
+      var st = h("span", { class: "mk-stat" });
+      q.stats.push(st);
+      bar.appendChild(st);
+    }
+    var inp = h("input", { type: "text", placeholder: "Комментарий к " + q.id + "…", "aria-label": "Комментарий к вопросу " + q.id });
+    inp.addEventListener("input", function () { ans(q.id).c = inp.value; changed(inp); });
+    q.inputs.push(inp);
+    bar.appendChild(inp);
+    return bar;
+  }
+  function injectBars() {
+    Q.forEach(function (q) {
+      q.vels.forEach(function (x) {
+        var bar = mkBar(q, x.v);
+        x.el.insertBefore(bar, x.el.firstChild);
+      });
+      q.els.forEach(function (el) {
+        var bar = mkBar(q, null);
+        el.insertBefore(bar, el.firstChild);
+      });
+    });
+  }
+
+  // ---------- панель ----------
+  var panel, tab, listEl, notesEl, countEl, sumEl, rec, lastItem = null;
+  function chip(label, extra) { return h("button", Object.assign({ type: "button", "aria-pressed": "false" }, extra || {}), label); }
+  function buildItem(q) {
+    var it = h("div", { class: "mk-item", tabindex: "-1", "data-id": q.id });
+    var line = h("div", { class: "mk-line" });
+    var num = h("a", { class: "mk-num", title: "Перейти к вопросу" }, q.id);
+    num.addEventListener("click", function () { go(target(q)); });
+    var ttl = h("span", { class: "mk-ttl" }, (q.closed ? "снят · " : "") + (q.title || ""));
+    var st = h("span", { class: "mk-stat" });
+    q.itemStat = st;
+    line.appendChild(num); line.appendChild(ttl); line.appendChild(st);
+    it.appendChild(line);
+    var vs = h("div", { class: "mk-vs" });
+    q.pbtns = [];
+    q.vars.forEach(function (v) {
+      var isRec = recList(q).indexOf(v) >= 0;
+      var b = chip(v + (isRec ? " ★" : ""), { title: (isRec ? "Рекомендую. " : "") + "Shift+щелчок — несколько вариантов; Alt+щелчок — перейти к варианту" });
+      b.addEventListener("click", function (e) {
+        if (e.altKey) { go(target(q, v)); return; }
+        pick(q, v, e.shiftKey || e.ctrlKey);
+      });
+      q.pbtns.push({ el: b, v: v });
+      vs.appendChild(b);
+    });
+    q.ownBtn = chip("свой", { title: "Ответить своим вариантом текстом" });
+    q.ownBtn.addEventListener("click", function () {
+      ownOpen[q.id] = !ownOpen[q.id] && !oneLine(ans(q.id).own);
+      if (!ownOpen[q.id]) ans(q.id).own = "";
+      changed();
+      if (ownOpen[q.id]) q.ownIn.focus();
+    });
+    vs.appendChild(q.ownBtn);
+    it.appendChild(vs);
+    q.ownIn = h("input", { type: "text", placeholder: "Свой вариант…", "aria-label": "Свой вариант " + q.id });
+    q.ownIn.addEventListener("input", function () { ans(q.id).own = q.ownIn.value; changed(q.ownIn); });
+    it.appendChild(q.ownIn);
+    q.ta = h("textarea", { rows: "1", placeholder: "Комментарий (Enter — сюда, Esc — назад)", "aria-label": "Комментарий " + q.id });
+    q.ta.addEventListener("input", function () { ans(q.id).c = q.ta.value; changed(q.ta); });
+    it.appendChild(q.ta);
+    q.item = it;
+    it.addEventListener("focus", function () { lastItem = it; });
+    return it;
+  }
+  function buildPanel() {
+    panel = h("aside", { class: "mk-panel", "aria-label": "Ответы" });
+    var head = h("div", { class: "mk-head" });
+    head.appendChild(h("b", {}, "Ответы"));
+    head.appendChild(h("span", { class: "mk-file" }, FILE));
+    var pinBtn = h("button", { type: "button", title: "Поставить заметку: следующий щелчок по макету (клавиша N)" }, "📌 Заметка");
+    pinBtn.addEventListener("click", function () { setNoting(!noting); });
+    noteBtn = pinBtn;
+    head.appendChild(pinBtn);
+    var close = h("button", { type: "button", title: "Свернуть (клавиша `)" }, "Свернуть");
+    close.addEventListener("click", function () { setOpen(false); });
+    head.appendChild(close);
+    panel.appendChild(head);
+    var hint = h("div", { class: "mk-hint" });
+    hint.innerHTML = "<kbd>`</kbd> панель · <kbd>↑</kbd><kbd>↓</kbd> вопросы · <kbd>А</kbd><kbd>Б</kbd><kbd>В</kbd> или <kbd>1</kbd><kbd>2</kbd> вариант (с Shift — несколько) · <kbd>Enter</kbd> комментарий · <kbd>Del</kbd> очистить · <kbd>N</kbd> или «📌 Заметка», затем щелчок по макету (или <kbd>Alt</kbd>+щелчок) — заметка";
+    panel.appendChild(hint);
+    var sc = h("div", { class: "mk-scroll" });
+    listEl = h("div", { class: "mk-list" });
+    Q.forEach(function (q) { listEl.appendChild(buildItem(q)); });
+    sc.appendChild(listEl);
+    sc.appendChild(h("div", { class: "mk-sec" }, "Заметки"));
+    notesEl = h("div", { class: "mk-notes" });
+    sc.appendChild(notesEl);
+    panel.appendChild(sc);
+    var foot = h("div", { class: "mk-foot" });
+    countEl = h("div", { class: "mk-count" });
+    foot.appendChild(countEl);
+    rec = h("button", { type: "button" }, "Взять рекомендации для неотвеченных");
+    rec.addEventListener("click", takeRecs);
+    foot.appendChild(rec);
+    sumEl = h("textarea", { class: "mk-sum", readonly: "", "aria-label": "Сводка" });
+    foot.appendChild(sumEl);
+    var row = h("div", { class: "mk-row" });
+    var copy = h("button", { type: "button", "aria-pressed": "false" }, "Скопировать");
+    copy.addEventListener("click", function () { copyText(sumEl.value, copy); });
+    var exp = h("button", { type: "button" }, "Экспорт JSON");
+    exp.addEventListener("click", exportJson);
+    var imp = h("button", { type: "button" }, "Импорт JSON");
+    var file = h("input", { type: "file", accept: "application/json,.json", hidden: "" });
+    imp.addEventListener("click", function () { file.click(); });
+    file.addEventListener("change", function () { importJson(file); });
+    var rst = h("button", { type: "button" }, "Сбросить");
+    rst.addEventListener("click", resetAll);
+    [copy, exp, imp, rst, file].forEach(function (b) { row.appendChild(b); });
+    foot.appendChild(row);
+    panel.appendChild(foot);
+    doc.body.appendChild(panel);
+
+    tab = h("button", { type: "button", class: "mk-tab", title: "Открыть панель (клавиша `)" });
+    tab.addEventListener("click", function () { setOpen(true); });
+    doc.body.appendChild(tab);
+    panel.addEventListener("keydown", panelKeys);
+  }
+  function setOpen(v, focus) {
+    S.open = v;
+    panel.hidden = !v;
+    tab.hidden = v;
+    doc.documentElement.classList.toggle("mk-open", v);
+    shiftFixed();
+    save();
+    layout();
+    if (v && focus !== false) {
+      var it = lastItem || (Q[0] && Q[0].item);
+      if (it) it.focus({ preventScroll: false });
+    } else if (!v && panel.contains(doc.activeElement)) doc.activeElement.blur();
+  }
+  // Элементы макета с position:fixed и right в px (верхние панели переключателей) сдвигаются вместе со страницей.
+  // Макеты шире свободного места (.doc: 1180 и 1400 px): содержимое масштабируется (zoom у детей body), чтобы правый край не уходил под панель.
+  var shifted = [], zoomed = [];
+  function shiftFixed() {
+    var on = S.open && innerWidth >= NARROW, z = 1;
+    shifted.forEach(function (s) { s.el.style.right = s.orig; });
+    shifted = [];
+    zoomed.forEach(function (el) { el.style.zoom = ""; });
+    zoomed = [];
+    if (!on) return;
+    var free = innerWidth - PANEL_W, need = doc.documentElement.scrollWidth;
+    if (need > free) {
+      z = Math.max(0.5, free / need);
+      Array.prototype.slice.call(doc.body.children).forEach(function (el) {
+        if (el.hasAttribute("data-mk") || /^(SCRIPT|STYLE)$/.test(el.tagName)) return;
+        el.style.zoom = String(z); zoomed.push(el);
+      });
+      layout();
+    }
+    $$("body *").forEach(function (el) {
+      if (el.closest("[data-mk]")) return;
+      var cs = getComputedStyle(el);
+      if (cs.position !== "fixed") return;
+      var r = parseFloat(cs.right);
+      if (isNaN(r) || r > 100) return; // только прижатые к правому краю
+      shifted.push({ el: el, orig: el.style.right });
+      el.style.right = (r + PANEL_W / z) + "px";
+    });
+  }
+  function go(el) {
+    if (!el) return;
+    el.scrollIntoView({ block: "center", behavior: "smooth" });
+    el.classList.remove("mk-flash"); void el.offsetWidth; el.classList.add("mk-flash");
+    setTimeout(function () { el.classList.remove("mk-flash"); }, 1500);
+  }
+  function takeRecs() {
+    var n = 0;
+    Q.forEach(function (q) {
+      if (q.closed || answered(q.id)) return;
+      var r = recList(q);
+      if (r.length) { ans(q.id).v = r; n++; }
+    });
+    changed();
+    toast(n ? "Рекомендации взяты: " + n : "Нечего брать: все отвечены или рекомендаций нет");
+  }
+
+  // ---------- клавиши ----------
+  function variantFor(q, e) {
+    var k = e.key, i;
+    for (i = 0; i < q.vars.length; i++) if (q.vars[i].toLowerCase() === k.toLowerCase()) return q.vars[i];
+    if (/^[A-Za-z]$/.test(k) && RU_BY_CODE[e.code] && q.vars.indexOf(RU_BY_CODE[e.code]) >= 0) return RU_BY_CODE[e.code];
+    if (/^[1-9]$/.test(k) && q.vars[+k - 1]) return q.vars[+k - 1];
+    return null;
+  }
+  function panelKeys(e) {
+    var t = e.target;
+    if (typing(t)) {
+      if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); var it0 = t.closest(".mk-item"); if (it0) it0.focus(); }
+      return;
+    }
+    if (!e.ctrlKey && !e.altKey && !e.metaKey && (e.code === "KeyN" || e.key === "n" || e.key === "т")) {
+      e.preventDefault(); setNoting(!noting); return;
+    }
+    if (e.key === "Escape" && noting) { e.preventDefault(); setNoting(false); return; }
+    var it = t.closest && t.closest(".mk-item");
+    if (!it) return;
+    var q = QM[it.getAttribute("data-id")], idx = Q.indexOf(q);
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      e.preventDefault();
+      var n = Q[Math.max(0, Math.min(Q.length - 1, idx + (e.key === "ArrowDown" ? 1 : -1)))];
+      n.item.focus();
+    } else if (e.key === "Enter") {
+      e.preventDefault(); q.ta.focus();
+    } else if (e.key === "Delete" || e.key === "Backspace") {
+      e.preventDefault(); clearAnswer(q);
+    } else if (e.key === "Escape") {
+      e.preventDefault(); setOpen(false);
+    } else if (!e.ctrlKey && !e.altKey && !e.metaKey && e.key.length === 1) {
+      var v = variantFor(q, e);
+      if (v) { e.preventDefault(); pick(q, v, e.shiftKey); }
+    }
+  }
+  doc.addEventListener("keydown", function (e) {
+    if (!panel || e.code !== TOGGLE_CODE || e.ctrlKey || e.altKey || e.metaKey) return;
+    if (typing(e.target) || inLive(e.target)) return;
+    e.preventDefault();
+    setOpen(!S.open);
+  });
+
+  // ---------- заметки Alt+щелчок ----------
+  var layer, pop = null;
+  function pathOf(el) {
+    var parts = [];
+    while (el && el !== doc.body) {
+      var sibs = Array.prototype.filter.call(el.parentNode.children, function (c) { return !c.hasAttribute("data-mk"); });
+      parts.unshift(sibs.indexOf(el));
+      el = el.parentNode;
+    }
+    return parts.join("/");
+  }
+  function resolve(path) {
+    var el = doc.body, ix = path === "" ? [] : path.split("/");
+    for (var i = 0; i < ix.length; i++) {
+      var sibs = Array.prototype.filter.call(el.children, function (c) { return !c.hasAttribute("data-mk"); });
+      el = sibs[+ix[i]];
+      if (!el) return null;
+    }
+    return el;
+  }
+  function before(a, b) { return !!(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING); }
+  function lastBefore(list, el) {
+    var r = null;
+    for (var i = 0; i < list.length; i++) { if (list[i] === el || before(list[i], el)) r = list[i]; else break; }
+    return r;
+  }
+  function describe(el) {
+    var h2s = $$("h2").filter(function (x) { return !x.closest("[data-mk]") && !x.closest(".qs"); });
+    var h2 = lastBefore(h2s, el), screen = "";
+    if (h2) {
+      var tx = oneLine(h2.textContent), m = /^Экран\s+(\d+)/i.exec(tx);
+      screen = m ? "экран " + m[1] : tx.slice(0, 40);
+    }
+    var ref = "", own = el.closest("[data-variant],[data-q]:not(tr)");
+    if (!own) {
+      var all = $$("[data-q]:not(tr)").filter(function (x) { return !x.closest("[data-mk]"); });
+      own = lastBefore(all, el);
+      if (own && h2 && !before(h2, own) && own !== h2) own = null; // вопрос из предыдущего экрана не подходит
+    }
+    if (own) ref = own.getAttribute("data-q") + (own.getAttribute("data-variant") ? " " + own.getAttribute("data-variant") : "");
+    var clone = el.cloneNode(true);
+    $$("[data-mk]", clone).forEach(function (x) { x.remove(); });
+    var quote = oneLine(clone.textContent);
+    if (quote.length > 40) quote = quote.slice(0, 40).trim() + "…";
+    return { screen: screen, ref: ref, quote: quote };
+  }
+  function closePop(keep) {
+    if (!pop) return;
+    var t = pop.targetEl;
+    if (t) t.classList.remove("mk-target");
+    pop.remove(); pop = null;
+    if (!keep) layout();
+  }
+  function openPop(note, isNew, el) {
+    closePop(true);
+    pop = h("div", { class: "mk-pop", role: "dialog", "aria-label": "Заметка" });
+    pop.targetEl = el;
+    if (el) el.classList.add("mk-target");
+    pop.appendChild(h("small", {}, noteCtx(note) || "заметка"));
+    var ta = h("textarea", { "aria-label": "Текст заметки", placeholder: "Что здесь не так или что поправить" });
+    ta.value = note.text || "";
+    pop.appendChild(ta);
+    var row = h("div", { class: "mk-row" });
+    var del = h("button", { type: "button" }, "Удалить");
+    var cancel = h("button", { type: "button" }, "Закрыть");
+    var ok = h("button", { type: "button", class: "mk-main" }, "Сохранить");
+    function commit() {
+      var text = ta.value.trim();
+      var i = S.n.indexOf(note);
+      if (text) { note.text = text; if (i < 0) S.n.push(note); }
+      else if (i >= 0) S.n.splice(i, 1);
+      closePop(true); notesChanged();
+    }
+    ok.addEventListener("click", commit);
+    cancel.addEventListener("click", function () { closePop(); });
+    del.addEventListener("click", function () {
+      var i = S.n.indexOf(note); if (i >= 0) S.n.splice(i, 1);
+      closePop(true); notesChanged();
+    });
+    ta.addEventListener("keydown", function (e) {
+      e.stopPropagation();
+      if (e.key === "Escape") { e.preventDefault(); closePop(); }
+      else if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); commit(); }
+    });
+    [del, cancel, ok].forEach(function (b) { row.appendChild(b); });
+    pop.appendChild(row);
+    doc.body.appendChild(pop);
+    var r = el ? el.getBoundingClientRect() : { left: 100, bottom: 100, top: 100 };
+    var x = Math.max(8, Math.min(r.left, innerWidth - (S.open ? 372 : 0) - 320));
+    var y = r.bottom + 8 > innerHeight - 190 ? Math.max(8, r.top - 190) : r.bottom + 8;
+    pop.style.left = x + "px"; pop.style.top = y + "px";
+    ta.focus();
+  }
+  var noting = false, noteBtn = null;
+  function setNoting(v) {
+    noting = v;
+    doc.documentElement.classList.toggle("mk-noting", v);
+    if (noteBtn) noteBtn.setAttribute("aria-pressed", v ? "true" : "false");
+    if (v) toast("Щелкните по макету, чтобы поставить заметку · Esc — отмена");
+  }
+  doc.addEventListener("keydown", function (e) {
+    if (noting && e.key === "Escape" && !(pop && pop.contains(e.target))) { e.preventDefault(); e.stopPropagation(); setNoting(false); }
+  }, true);
+  doc.addEventListener("click", function (e) {
+    if ((!e.altKey && !noting) || !e.target.closest || e.target.closest("[data-mk]")) return;
+    setNoting(false);
+    e.preventDefault(); e.stopPropagation();
+    var el = e.target, d = describe(el);
+    openPop({ path: pathOf(el), tag: el.tagName, screen: d.screen, ref: d.ref, quote: d.quote, text: "" }, true, el);
+  }, true);
+
+  function notesChanged() { save(); renderNotes(); layout(); refresh(); }
+  function renderNotes() {
+    notesEl.textContent = "";
+    var pins = $$(".mk-pin");
+    pins.forEach(function (p) { p.remove(); });
+    if (!S.n.length) { notesEl.appendChild(h("div", { class: "mk-note" }, "Нет. Кнопка «📌 Заметка» или N, затем щелчок по макету (или Alt+щелчок).")); }
+    S.n.forEach(function (n, i) {
+      var row = h("div", { class: "mk-note" });
+      var num = h("a", { title: "Показать на макете" }, String(i + 1));
+      num.addEventListener("click", function () { var t = resolve(n.path); if (t) go(t); else openPop(n, false, null); });
+      var sp = h("span", {}, oneLine(n.text));
+      var sm = h("small", {}, " " + noteCtx(n));
+      sp.appendChild(sm);
+      var edit = h("button", { type: "button", title: "Изменить" }, "✎");
+      edit.addEventListener("click", function () { openPop(n, false, resolve(n.path)); });
+      row.appendChild(num); row.appendChild(sp); row.appendChild(edit);
+      notesEl.appendChild(row);
+      var pin = h("button", { type: "button", class: "mk-pin", title: oneLine(n.text), "aria-label": "Заметка " + (i + 1) }, String(i + 1));
+      pin.addEventListener("click", function () { openPop(n, false, resolve(n.path)); });
+      pin.noteRef = n;
+      layer.appendChild(pin);
+    });
+    layout();
+  }
+  function layout() {
+    if (!layer) return;
+    $$(".mk-pin", layer).forEach(function (pin) {
+      var el = resolve(pin.noteRef.path);
+      if (!el) { pin.style.display = "none"; return; }
+      var r = el.getBoundingClientRect();
+      if (!r.width && !r.height) { pin.style.display = "none"; return; }
+      pin.style.display = "";
+      pin.style.left = Math.max(2, r.left + scrollX - 8) + "px";
+      pin.style.top = (r.top + scrollY - 8) + "px";
+    });
+  }
+
+  // ---------- обновление ----------
+  function changed(skip) { save(); refresh(skip); }
+  function setVal(inp, val, skip) { if (inp !== skip && inp !== doc.activeElement && inp.value !== val) inp.value = val; }
+  function refresh(skip) {
+    var done = 0, total = 0;
+    Q.forEach(function (q) {
+      var a = S.a[q.id] || { v: [], own: "", c: "" };
+      q.btns.forEach(function (b) { b.el.setAttribute("aria-pressed", a.v.indexOf(b.v) >= 0 ? "true" : "false"); });
+      q.pbtns.forEach(function (b) { b.el.setAttribute("aria-pressed", a.v.indexOf(b.v) >= 0 ? "true" : "false"); });
+      q.vels.forEach(function (x) { x.el.classList.toggle("mk-sel", a.v.indexOf(x.v) >= 0); });
+      var st = statText(q);
+      q.stats.forEach(function (s) { s.textContent = st === "—" ? "" : "ответ: " + st; });
+      q.itemStat.textContent = st;
+      var ok = answered(q.id);
+      q.item.classList.toggle("mk-done", ok);
+      q.item.classList.toggle("mk-closed", q.closed);
+      q.ownBtn.setAttribute("aria-pressed", oneLine(a.own) ? "true" : "false");
+      q.ownIn.style.display = ownOpen[q.id] || oneLine(a.own) ? "" : "none";
+      setVal(q.ownIn, a.own, skip);
+      setVal(q.ta, a.c, skip);
+      q.inputs.forEach(function (i) { setVal(i, a.c, skip); });
+      if (!q.closed) { total++; if (ok) done++; }
+    });
+    countEl.textContent = "отвечено " + done + " из " + total;
+    tab.textContent = "Ответы · " + done + "/" + total;
+    sumEl.value = summary();
+  }
+
+  // ---------- копирование, экспорт, импорт, сброс ----------
+  var toastEl = null;
+  function toast(msg) {
+    if (toastEl) toastEl.remove();
+    toastEl = h("div", { class: "mk-toast", role: "status" }, msg);
+    doc.body.appendChild(toastEl);
+    var t = toastEl;
+    setTimeout(function () { if (t.parentNode) t.remove(); }, 2200);
+  }
+  function copyText(text, btn) {
+    function fallback() {
+      sumEl.focus(); sumEl.select();
+      var ok = false;
+      try { ok = doc.execCommand("copy"); } catch (e) { ok = false; }
+      toast(ok ? "Сводка скопирована" : "Не удалось скопировать — выделено, нажмите Ctrl+C");
+    }
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(function () { toast("Сводка скопирована"); }, fallback);
+    } else fallback();
+  }
+  function exportJson() {
+    var blob = new Blob([JSON.stringify({ kit: 1, mockup: FILE, a: S.a, n: S.n }, null, 2)], { type: "application/json" });
+    var a = doc.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = FILE.replace(/\.html?$/, "") + "-answers.json";
+    a.setAttribute("data-mk", "");
+    doc.body.appendChild(a); a.click(); a.remove();
+    setTimeout(function () { URL.revokeObjectURL(a.href); }, 1000);
+  }
+  function importJson(input) {
+    var f = input.files && input.files[0];
+    input.value = "";
+    if (!f) return;
+    var r = new FileReader();
+    r.onload = function () {
+      try {
+        var d = JSON.parse(String(r.result));
+        if (!d || typeof d.a !== "object" || !Array.isArray(d.n)) throw new Error("формат");
+        if ((Object.keys(S.a).length || S.n.length) && !confirm("Заменить текущие ответы и заметки импортированными?")) return;
+        S.a = d.a; S.n = d.n;
+        save(); renderNotes(); refresh(); toast("Импортировано");
+      } catch (e) { toast("Не удалось прочитать файл ответов"); }
+    };
+    r.readAsText(f);
+  }
+  function resetAll() {
+    if (!confirm("Сбросить все ответы и заметки в этом макете?")) return;
+    S.a = {}; S.n = []; ownOpen = {};
+    save(); renderNotes(); refresh();
+  }
+
+  // ---------- запуск ----------
+  function init() {
+    load();
+    collect();
+    if (!Q.length) return;
+    layer = h("div", { class: "mk-layer" });
+    layer.style.cssText = "position:absolute;left:0;top:0;width:0;height:0;overflow:visible";
+    doc.body.appendChild(layer);
+    injectBars();
+    buildPanel();
+    renderNotes();
+    refresh();
+    setOpen(S.open, false);
+    addEventListener("resize", function () { layout(); shiftFixed(); });
+    addEventListener("load", layout);
+    doc.addEventListener("click", function () { setTimeout(function () { layout(); shiftFixed(); }, 200); });
+  }
+  if (doc.readyState === "loading") doc.addEventListener("DOMContentLoaded", init); else init();
+})();
+</script>
+<!-- mockup-kit:end -->
+</body>
+</html>
