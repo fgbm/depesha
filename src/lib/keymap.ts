@@ -127,6 +127,15 @@ export function pressNames(e: KeyPress): string[] {
   return out;
 }
 
+/** Undo or redo of what is typed, on any layout: Ctrl+Z, Ctrl+Shift+Z and Ctrl+Y, with Cmd on macOS. */
+export function historyKey(e: KeyPress, mac = isMac()): "undo" | "redo" | null {
+  // Ctrl+Y on macOS is the system's own «yank».
+  if (mac ? e.ctrlKey : e.metaKey) return null;
+  const name = pressName(e);
+  if (name === "Mod+z") return "undo";
+  return name === "Mod+Shift+z" || name === "Mod+y" ? "redo" : null;
+}
+
 /**
  * A key name as a frame's own document sees the press (#124): a letter by its place on the
  * keyboard, a character by what it types, a named key as the event spells it. `null` for a name

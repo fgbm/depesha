@@ -7,6 +7,7 @@ import {
   findCommand,
   frameKey,
   heldMods,
+  historyKey,
   keyText,
   modName,
   matches,
@@ -112,6 +113,20 @@ describe("a press as a key name", () => {
     expect(pressNames(press("#", "Backslash"))).toEqual(["#", "\\"]);
     expect(pressNames(press("л", "KeyK", { ctrlKey: true }))).toEqual(["Mod+k"]);
     expect(pressNames(press("z", "KeyY"))).toEqual(["z", "y"]);
+  });
+});
+
+describe("undo and redo of what is typed", () => {
+  it("is Ctrl's, and Cmd's on macOS, whose Ctrl+Y is the system's own", () => {
+    expect(historyKey(press("z", "KeyZ", { ctrlKey: true }), false)).toBe("undo");
+    expect(historyKey(press("z", "KeyZ", { metaKey: true }), false)).toBeNull();
+    expect(historyKey(press("z", "KeyZ", { metaKey: true }), true)).toBe("undo");
+    expect(historyKey(press("y", "KeyY", { ctrlKey: true }), true)).toBeNull();
+  });
+
+  it("goes by the letter where the layout has it: the German z is z", () => {
+    expect(historyKey(press("z", "KeyY", { ctrlKey: true }), false)).toBe("undo");
+    expect(historyKey(press("y", "KeyZ", { ctrlKey: true }), false)).toBe("redo");
   });
 });
 

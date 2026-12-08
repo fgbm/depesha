@@ -1,7 +1,7 @@
 import { mount } from "svelte";
 import App from "./App.svelte";
 import MessageWindow from "./MessageWindow.svelte";
-import { keepEngineHandsOff, keepEngineMenuOut } from "./lib/engine";
+import { keepEngineHandsOff, keepEngineMenuOut, undoByKeys } from "./lib/engine";
 import { applySavedTheme } from "./lib/theme";
 import { registerCoreViewers } from "./lib/viewers";
 import "./app.css";
@@ -19,3 +19,5 @@ const message = Number(new URLSearchParams(location.search).get("message"));
 const target = document.getElementById("app")!;
 
 export default message ? mount(MessageWindow, { target, props: { id: message } }) : mount(App, { target });
+
+undoByKeys();

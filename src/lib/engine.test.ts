@@ -4,7 +4,7 @@
 // it: that is where cut, copy, paste and the spelling corrections live.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { rulesFor, useStyles } from "./cssTesting";
-import { EDITORS, engineKey, engineMenuWanted, keepEngineHandsOff, keepEngineMenuOut, SELECTABLE, selectAllWanted, selectZone, textZone } from "./engine";
+import { EDITORS, engineKey, engineMenuWanted, keepEngineHandsOff, keepEngineMenuOut, SELECTABLE, selectAllWanted, selectZone, textZone, undoByKeys } from "./engine";
 
 /** The elements of the window the engine's own things are asked about. */
 function element(html: string): HTMLElement {
@@ -139,6 +139,74 @@ describe("Ctrl+A in the text of a letter", () => {
   it("chooses nothing where there is no text of the letter", () => {
     expect(selectZone(null)).toBe(false);
     expect(selectZone(element("<div class='selectable'>  </div>"))).toBe(false);
+  });
+});
+
+describe("Ctrl+Z on Linux, where the engine binds no key to undo (#207)", () => {
+  const run = vi.fn((_command: string) => true);
+  let off = () => {};
+  beforeEach(() => {
+    document.execCommand = run;
+    off = undoByKeys(window, true);
+  });
+  afterEach(() => {
+    off();
+    run.mockClear();
+    document.body.innerHTML = "";
+  });
+
+  const press = (el: Element, init: KeyboardEventInit) => {
+    const e = new KeyboardEvent("keydown", { key: "z", code: "KeyZ", ctrlKey: true, bubbles: true, cancelable: true, ...init });
+    el.dispatchEvent(e);
+    return e;
+  };
+  const did = () => run.mock.calls.map(([command]) => command);
+  const FIELDS = ["<input>", "<input type='search'>", "<textarea></textarea>", "<div contenteditable='true'></div>"];
+
+  it("takes the typing back and puts it in again, once, in every field and editor", () => {
+    for (const html of FIELDS) {
+      const field = element(html);
+      for (const init of [{}, { key: "Z", shiftKey: true }, { key: "y", code: "KeyY" }]) expect(press(field, init).defaultPrevented, html).toBe(true);
+      expect(did(), html).toEqual(["undo", "redo", "redo"]);
+      run.mockClear();
+    }
+  });
+
+  it("works the same on the Russian layout", () => {
+    const field = element("<input>");
+    press(field, { key: "я" });
+    press(field, { key: "Я", shiftKey: true });
+    press(field, { key: "н", code: "KeyY" });
+    expect(did()).toEqual(["undo", "redo", "redo"]);
+  });
+
+  it("leaves other presses of these letters alone", () => {
+    const field = element("<input>");
+    for (const init of [{ ctrlKey: false }, { altKey: true }, { ctrlKey: false, metaKey: true }, { key: "x", code: "KeyX" }, { key: "Y", code: "KeyY", shiftKey: true }]) {
+      expect(press(field, init).defaultPrevented).toBe(false);
+    }
+    expect(did()).toEqual([]);
+  });
+
+  it("is not for what is not typed into, nor for the Markdown editor, which undoes by itself", () => {
+    const others = ["<div class='row'></div>", "<button></button>", "<input type='checkbox'>", "<input readonly>", "<input disabled>", "<textarea readonly></textarea>", "<div contenteditable='false'></div>"];
+    for (const html of others) expect(press(element(html), {}).defaultPrevented, html).toBe(false);
+    press(element("<div class='cm-editor'><div class='cm-content' contenteditable='true'></div></div>").firstElementChild!, {});
+    expect(did()).toEqual([]);
+  });
+
+  it("gives way to a command of the app that took the key", () => {
+    const field = element("<div class='compose'><input></div>");
+    field.addEventListener("keydown", (e) => e.preventDefault());
+    press(field.firstElementChild!, {});
+    expect(did()).toEqual([]);
+  });
+
+  it("does nothing on Windows and macOS, whose engines undo by themselves", () => {
+    off();
+    off = undoByKeys(window, false);
+    expect(press(element("<input>"), {}).defaultPrevented).toBe(false);
+    expect(did()).toEqual([]);
   });
 });
 
