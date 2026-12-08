@@ -2064,12 +2064,12 @@ pub async fn undo(state: St<'_>, moved: Vec<Moved>) -> CmdResult<()> {
             }
             let out = state
                 .worker(&m.account_id)?
-                .run(Work::MoveByMessageId {
+                .run(Work::MoveByMessageId(depesha_core::port::Move {
                     from: m.to.clone(),
                     message_ids,
                     to: m.from.clone(),
                     unseen,
-                })
+                }))
                 .await?;
             if let Output::Count(c) = out {
                 n += c;

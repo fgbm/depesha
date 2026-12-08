@@ -8,6 +8,7 @@ use depesha_core::account::{Credentials, Security, ServerConfig};
 use depesha_core::acl::{Label, LabelCheck};
 use depesha_core::domain::{FlagChange, Folder, FolderRole};
 use depesha_core::message::Summary;
+use depesha_core::port::Move;
 use depesha_core::store::{NewMessage, Store};
 use depesha_core::sync::{self, SyncOptions};
 use depesha_core::{Error, imap, mail};
@@ -285,9 +286,10 @@ async fn a_move_into_its_own_folder_leaves_the_letter_alone() {
             assert_eq!(moved.unwrap(), [(0, 0); 0]);
             let moved = mail::resume_move(&mut conn, &store, ACCOUNT, INBOX, VALIDITY, &uids, to).await;
             assert_eq!(moved.unwrap(), [(0, 0); 0]);
-            let ids = ["1@x".to_owned()];
-            let moved = mail::move_by_message_id(&mut conn, &store, ACCOUNT, INBOX, &ids, to, false).await;
-            assert_eq!(moved.unwrap(), (1, Vec::new()), "found, and where it has to be");
+            for retry in [false, true] {
+                let moved = mail::move_by_message_id(&mut conn, &store, ACCOUNT, &by_id(to, false), retry).await;
+                assert_eq!(moved.unwrap(), (1, Vec::new()), "found, and where it has to be");
+            }
 
             assert_eq!(sent(&commands, REMOVING), [""; 0], "{caps} {to}");
             assert_eq!(sent(&commands, &["UID COPY", "UID MOVE"]), [""; 0], "{caps} {to}");
@@ -432,18 +434,49 @@ async fn a_move_whose_removal_was_refused_is_not_copied_again() {
     assert_eq!(server.sent(&["UID COPY"]).len(), 1);
 }
 
-/// The return of a snoozed letter is tried again every round, and knows no earlier try.
+fn by_id(to: &str, unseen: bool) -> Move {
+    Move {
+        from: INBOX.into(),
+        message_ids: vec!["1@x".into()],
+        to: to.into(),
+        unseen,
+    }
+}
+
+/// The return of a snoozed letter is tried again every round.
 #[tokio::test]
 async fn a_move_by_message_id_tried_again_does_not_copy_again() {
     let Server { conn, commands } = copying_server().await;
     let mut conn = mail::Conn::Imap(conn);
     let (store, _) = cache(&[1]);
-    for _ in 0..3 {
-        let ids = ["1@x".to_owned()];
-        let result = mail::move_by_message_id(&mut conn, &store, ACCOUNT, INBOX, &ids, ARCHIVE, true).await;
+    for retry in [false, true, true] {
+        let result = mail::move_by_message_id(&mut conn, &store, ACCOUNT, &by_id(ARCHIVE, true), retry).await;
         assert!(result.as_ref().is_err_and(is_refusal), "{result:?}");
     }
     assert_eq!(sent(&commands, &["UID COPY"]).len(), 1, "{commands:?}");
+}
+
+/// The namesake may be another letter.
+#[tokio::test]
+async fn the_first_try_of_a_move_by_message_id_copies_past_a_namesake_in_the_target() {
+    let Server { conn, commands } = Server::start("UIDPLUS", |command| match command {
+        _ if command.starts_with("UID FETCH 1 ") => Reply::Ok(named(1, "1@x")),
+        _ if command.starts_with("UID FETCH 9 ") => Reply::Ok(named(9, "1@x")),
+        _ if command.starts_with("UID SEARCH HEADER ") => Reply::Ok("* SEARCH 9\r\n".into()),
+        _ => ok(),
+    })
+    .await;
+    let mut conn = mail::Conn::Imap(conn);
+    let (store, _) = cache(&[1]);
+    let (moved, _) = mail::move_by_message_id(&mut conn, &store, ACCOUNT, &by_id(ARCHIVE, false), false)
+        .await
+        .unwrap();
+    assert_eq!(moved, 1);
+    assert_eq!(sent(&commands, &["UID COPY"]), ["UID COPY 1 \"Archive\""]);
+    assert_eq!(
+        sent(&commands, REMOVING),
+        ["UID STORE 1 +FLAGS.SILENT (\\Deleted)", "UID EXPUNGE 1"]
+    );
 }
 
 #[tokio::test]
@@ -455,8 +488,7 @@ async fn a_folder_that_keeps_no_read_mark_still_lets_a_letter_go() {
     .await;
     let mut conn = mail::Conn::Imap(conn);
     let (store, _) = cache(&[1]);
-    let ids = ["1@x".to_owned()];
-    let (moved, _) = mail::move_by_message_id(&mut conn, &store, ACCOUNT, INBOX, &ids, ARCHIVE, true)
+    let (moved, _) = mail::move_by_message_id(&mut conn, &store, ACCOUNT, &by_id(ARCHIVE, true), false)
         .await
         .unwrap();
     assert_eq!(moved, 1);

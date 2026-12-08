@@ -12,6 +12,7 @@ use depesha_core::account::{Credentials, Security, ServerConfig};
 use depesha_core::domain::{FlagChange, FolderRole};
 use depesha_core::idle_pace::{DropCause, Dropped, IdlePace, Tuning};
 use depesha_core::imap::{self, Conn, IdleOutcome};
+use depesha_core::port::Move;
 use depesha_core::query::{self, SearchQuery};
 use depesha_core::store::{ListQuery, Store};
 use depesha_core::sync::{self, SyncOptions};
@@ -556,12 +557,17 @@ async fn a_deleted_original_is_not_moved_again() {
     sync::sync_folder(&mut conn, &store, "d", "INBOX", SyncOptions::default())
         .await
         .unwrap();
-    let ids = vec!["dup@example.org".to_owned()];
+    let to_box = Move {
+        from: "INBOX".into(),
+        message_ids: vec!["dup@example.org".into()],
+        to: "Box".into(),
+        unseen: false,
+    };
 
     conn.caps.move_ = false;
     conn.caps.uidplus = false;
     let mut conn = mail::Conn::Imap(conn);
-    let (n, _) = mail::move_by_message_id(&mut conn, &store, "d", "INBOX", &ids, "Box", false)
+    let (n, _) = mail::move_by_message_id(&mut conn, &store, "d", &to_box, false)
         .await
         .unwrap();
     assert_eq!(n, 1);
@@ -577,7 +583,7 @@ async fn a_deleted_original_is_not_moved_again() {
 
     // The original stays on the server, marked \Deleted: moving it again must find nothing.
     let mut conn = mail::Conn::Imap(imap_conn);
-    let (n, _) = mail::move_by_message_id(&mut conn, &store, "d", "INBOX", &ids, "Box", false)
+    let (n, _) = mail::move_by_message_id(&mut conn, &store, "d", &to_box, false)
         .await
         .unwrap();
     assert_eq!(n, 0, "the \\Deleted original is not moved again");
@@ -2152,17 +2158,21 @@ async fn a_move_with_unseen_brings_the_letter_back_unread() {
         .await
         .unwrap();
     let mut conn = mail::Conn::Imap(conn);
-    let unread = vec!["u1@example.org".to_owned()];
-    let as_it_was = vec!["u2@example.org".to_owned()];
+    let back = |message_id: &str, unseen| Move {
+        from: "INBOX".into(),
+        message_ids: vec![message_id.into()],
+        to: "Back".into(),
+        unseen,
+    };
     assert_eq!(
-        mail::move_by_message_id(&mut conn, &store, "u", "INBOX", &unread, "Back", true)
+        mail::move_by_message_id(&mut conn, &store, "u", &back("u1@example.org", true), false)
             .await
             .unwrap()
             .0,
         1
     );
     assert_eq!(
-        mail::move_by_message_id(&mut conn, &store, "u", "INBOX", &as_it_was, "Back", false)
+        mail::move_by_message_id(&mut conn, &store, "u", &back("u2@example.org", false), false)
             .await
             .unwrap()
             .0,

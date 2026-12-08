@@ -17,6 +17,7 @@ use depesha_core::idle_pace::{Dropped, IdlePace};
 use depesha_core::imap::IdleOutcome;
 use depesha_core::mail::{self, Conn};
 use depesha_core::open_timing::OpenTiming;
+use depesha_core::port::Move;
 use depesha_core::store::{ListQuery, Store};
 use depesha_core::sync::SyncOptions;
 use depesha_core::{Error, Result};
@@ -146,14 +147,8 @@ pub enum Work {
     /// a batch at a time; queues the next batch itself. New mail gets its text in the
     /// sync itself, so this only catches up with what was cached before.
     Snippets,
-    /// Moves messages found by Message-ID: UIDs change on every move, so undo and
-    /// returning snoozed mail cannot rely on them. `unseen` marks them unread there.
-    MoveByMessageId {
-        from: String,
-        message_ids: Vec<String>,
-        to: String,
-        unseen: bool,
-    },
+    /// Moves messages found by Message-ID: an undo, or snoozed mail that returns.
+    MoveByMessageId(Move),
     /// Reads the mailbox's quota again (the "Storage" section opened).
     Quota,
     /// How many messages the folder holds on the server (the cache keeps a window of it) and
@@ -210,7 +205,7 @@ impl Work {
             Self::UserPhoto(_) => "user_photo",
             Self::Prefetch => "prefetch",
             Self::Snippets => "snippets",
-            Self::MoveByMessageId { .. } => "move_by_message_id",
+            Self::MoveByMessageId(_) => "move_by_message_id",
             Self::Quota => "quota",
             Self::FolderCount(_) => "folder_count",
             Self::EmptyFolder(_) => "empty_folder",
@@ -603,14 +598,8 @@ impl Queue {
 }
 
 impl depesha_core::port::MailQueue for Queue {
-    async fn move_by_message_id(&mut self, m: depesha_core::port::Move) -> Result<usize> {
-        let work = Work::MoveByMessageId {
-            from: m.from,
-            message_ids: m.message_ids,
-            to: m.to,
-            unseen: m.unseen,
-        };
-        match self.run(work).await? {
+    async fn move_by_message_id(&mut self, m: Move) -> Result<usize> {
+        match self.run(Work::MoveByMessageId(m)).await? {
             Output::Count(n) => Ok(n),
             _ => Err(Error::Protocol(
                 "a move was answered with something else than a count".into(),
@@ -724,26 +713,41 @@ impl Worker {
 /// does not make the set grow without end.
 const MAX_UNFINISHED_MOVES: usize = 10_000;
 
-/// Whether `op` is a move some of whose letters were already tried and did not finish.
-fn is_unfinished(unfinished: &HashSet<(String, String, u32)>, op: &Op<'_>) -> bool {
-    let Op::Work(Work::Move { from, uids, to, .. }) = op else {
-        return false;
+/// A letter as a move names it.
+#[derive(Debug, PartialEq, Eq, Hash)]
+enum Named {
+    Uid(u32),
+    MessageId(String),
+}
+
+/// `(source, target, letter)`.
+type LetterMove = (String, String, Named);
+
+/// The letters `op` moves; none when it is no move.
+fn letter_moves(op: &Op<'_>) -> Vec<LetterMove> {
+    let (from, to, letters): (_, _, Vec<Named>) = match op {
+        Op::Work(Work::Move { from, uids, to, .. }) => (from, to, uids.iter().copied().map(Named::Uid).collect()),
+        Op::Work(Work::MoveByMessageId(m)) => {
+            let ids = m.message_ids.iter().cloned();
+            (&m.from, &m.to, ids.map(Named::MessageId).collect())
+        }
+        _ => return Vec::new(),
     };
-    uids.iter()
-        .any(|u| unfinished.contains(&(from.clone(), to.clone(), *u)))
+    letters.into_iter().map(|l| (from.clone(), to.clone(), l)).collect()
+}
+
+/// Whether `op` is a move some of whose letters were already tried and did not finish.
+fn is_unfinished(unfinished: &HashSet<LetterMove>, op: &Op<'_>) -> bool {
+    letter_moves(op).iter().any(|letter| unfinished.contains(letter))
 }
 
 /// Remembers a move that failed, forgets one that went through.
-fn note_move(unfinished: &mut HashSet<(String, String, u32)>, op: &Op<'_>, done: bool) {
-    let Op::Work(Work::Move { from, uids, to, .. }) = op else {
-        return;
-    };
-    for u in uids {
-        let key = (from.clone(), to.clone(), *u);
+fn note_move(unfinished: &mut HashSet<LetterMove>, op: &Op<'_>, done: bool) {
+    for letter in letter_moves(op) {
         if done {
-            unfinished.remove(&key);
+            unfinished.remove(&letter);
         } else {
-            unfinished.insert(key);
+            unfinished.insert(letter);
         }
     }
     if unfinished.len() > MAX_UNFINISHED_MOVES {
@@ -1090,10 +1094,10 @@ struct Ops {
     /// Messages the offline download gave up on (their batch timed out on a slow link):
     /// they are not picked again, they load when opened.
     prefetch_failed: HashSet<i64>,
-    /// `(source, target, UID)` of the moves that failed and were not done since. The same
-    /// move asked again (the toast's «Retry», or after «no answer») is a resumed one: without
+    /// The moves that failed and were not done since. The same move asked again (the toast's
+    /// «Retry», after «no answer», the next round of a snoozed letter) is a resumed one: without
     /// MOVE it may have got as far as the COPY, and a plain repeat would copy the letter twice.
-    unfinished_moves: HashSet<(String, String, u32)>,
+    unfinished_moves: HashSet<LetterMove>,
     /// When the loop last ran: a wall clock ahead of the monotonic one means sleep.
     last_wall: SystemTime,
     last_mono: Instant,
@@ -2151,13 +2155,9 @@ async fn perform(
             state.emit("folders-changed", json!({ "account_id": id }));
             Ok(Output::None)
         }
-        Work::MoveByMessageId {
-            from,
-            message_ids,
-            to,
-            unseen,
-        } => {
-            let (n, pairs) = mail::move_by_message_id(conn, store, id, from, message_ids, to, *unseen).await?;
+        Work::MoveByMessageId(moves) => {
+            let Move { from, to, .. } = moves;
+            let (n, pairs) = mail::move_by_message_id(conn, store, id, moves, retry).await?;
             store.move_local_labels(id, from, to, &pairs)?;
             sync_after(state, account, conn, work.log_name(), &[from, to]).await;
             Ok(Output::Count(n))
@@ -2777,6 +2777,28 @@ mod tests {
             !is_unfinished(&unfinished, &Op::Work(&again)),
             "a move that went through is done"
         );
+    }
+
+    #[test]
+    fn a_failed_move_by_message_id_asked_again_is_a_resumed_one() {
+        let back = |id: &str, to: &str| {
+            Work::MoveByMessageId(Move {
+                from: "Snoozed".into(),
+                message_ids: vec![id.into()],
+                to: to.into(),
+                unseen: true,
+            })
+        };
+        let mut unfinished = HashSet::new();
+        let work = back("<1@x>", "INBOX");
+        assert!(!is_unfinished(&unfinished, &Op::Work(&work)), "the first try");
+        note_move(&mut unfinished, &Op::Work(&work), false);
+        assert!(is_unfinished(&unfinished, &Op::Work(&work)), "the next round");
+        for other in [back("<2@x>", "INBOX"), back("<1@x>", "Work")] {
+            assert!(!is_unfinished(&unfinished, &Op::Work(&other)), "{other:?}");
+        }
+        note_move(&mut unfinished, &Op::Work(&work), true);
+        assert!(!is_unfinished(&unfinished, &Op::Work(&work)), "done");
     }
 
     #[tokio::test]

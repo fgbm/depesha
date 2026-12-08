@@ -10,7 +10,7 @@ use crate::clear::{self, Clearing, EMPTY_BATCH, Emptied, Emptying, Forgot, Perfo
 use crate::domain::{FlagChange, Folder};
 use crate::idle_pace::{DropCause, DropInfo, Dropped, IdlePace};
 use crate::imap::{self, IdleOutcome};
-use crate::port::{Count, MailServer};
+use crate::port::{Count, MailServer, Move};
 use crate::store::Store;
 use crate::sync::{self, FolderSync, SyncOptions};
 use crate::{Error, Result, ews, message, smtp};
@@ -1096,16 +1096,21 @@ pub async fn create_folder(
 }
 
 /// Moves messages found by Message-ID (UIDs change on every move). Returns how many moved, and
-/// their old UID → new UID pairs (`moved_pairs`).
+/// their old UID → new UID pairs (`moved_pairs`). `retry`: an earlier try of this move failed, and
+/// may have copied the letters (`resume_move`).
 pub async fn move_by_message_id(
     conn: &mut Conn,
     store: &Store,
     account_id: &str,
-    from: &str,
-    message_ids: &[String],
-    to: &str,
-    unseen: bool,
+    moves: &Move,
+    retry: bool,
 ) -> Result<(usize, Vec<(u32, u32)>)> {
+    let Move {
+        from,
+        message_ids,
+        to,
+        unseen,
+    } = moves;
     match conn {
         Conn::Imap(c) => {
             let (validity, _) = store.folder_state(account_id, from)?;
@@ -1129,7 +1134,7 @@ pub async fn move_by_message_id(
             // UIDs from the cache hold only while the folder keeps its UIDVALIDITY.
             let validity = cached.then_some(validity);
             // Flags travel with the message: unread before the move, no search after it.
-            if unseen {
+            if *unseen {
                 match imap::set_flag(c, from, validity, &uids, FlagChange::Seen(false)).await {
                     // A folder that cannot store flags still moves.
                     Err(e) if imap::refused(&e) => best_effort("mark a moved letter unread", Err::<(), _>(e)),
@@ -1139,13 +1144,14 @@ pub async fn move_by_message_id(
             if imap::same_folder(from, to) {
                 return Ok((uids.len(), Vec::new()));
             }
-            let (pairs, floor) = if c.caps.move_ {
+            // Only after a failed try is a letter of the same name in the target this move's copy, and
+            // the original safe to wipe. With MOVE there is no copy to look for.
+            let (pairs, floor) = if retry && !c.caps.move_ {
+                // No floor: `resume_move`.
+                (imap::resume_move(c, from, validity, &uids, to).await?, None)
+            } else {
                 let floor = new_uid_floor(c, store, account_id, from, to).await;
                 (imap::move_messages(c, from, validity, &uids, to).await?, floor)
-            } else {
-                // A return that failed after the COPY is tried again every round, a restart later
-                // too, so every run looks for the copies of an earlier one (no floor: `resume_move`).
-                (imap::resume_move(c, from, validity, &uids, to).await?, None)
             };
             let moved = Moved {
                 from,
@@ -1159,7 +1165,7 @@ pub async fn move_by_message_id(
         }
         // A category of the letter goes with it on Exchange: no pairs, nothing local moved.
         Conn::Ews(s) => Ok((
-            ews::move_by_message_id(s, store, account_id, from, message_ids, to, unseen).await?,
+            ews::move_by_message_id(s, store, account_id, from, message_ids, to, *unseen).await?,
             Vec::new(),
         )),
     }
