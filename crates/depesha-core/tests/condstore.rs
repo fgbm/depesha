@@ -556,8 +556,31 @@ async fn a_flag_fetch_cut_after_partial_data_keeps_cached_mail() {
 }
 
 #[tokio::test]
-async fn a_flag_fetch_missing_a_live_uid_keeps_cached_mail() {
-    incomplete_flag_fetch_keeps_the_cache(WireReply::Complete(PARTIAL_FLAGS)).await;
+async fn a_flag_fetch_missing_a_live_uid_keeps_cached_mail_and_lets_new_mail_come() {
+    let fx = Fixture::new("CONDSTORE", &[("INBOX", 3)]).await;
+    let mut conn = fx.connect().await;
+    let store = store_with(&["INBOX"]);
+    sync(&mut conn, &store, "INBOX").await;
+    fx.with("INBOX", |m| {
+        m.set_flags(1, &["\\Seen"]);
+        m.set_flags(2, &["\\Flagged"]);
+        m.expunge(3);
+        m.add(&[]);
+    });
+    store.begin_flags_reconcile("a", "INBOX").unwrap();
+    fx.server.lock().unwrap().fetch_reply = Some(("UID FETCH 1:3 (UID FLAGS)", WireReply::Complete(PARTIAL_FLAGS)));
+
+    assert_eq!(counts(sync(&mut conn, &store, "INBOX").await), report(1, 1, 1, 1));
+    assert_eq!(store.known_uids("a", "INBOX").unwrap(), [1, 2, 4]);
+    assert_eq!(store.folder_state("a", "INBOX").unwrap(), (7, 4));
+    let flags = |uid| store.find_by_uid("a", "INBOX", uid).unwrap().unwrap().flags;
+    assert!(flags(1).seen);
+    assert!(!flags(2).flagged, "what was not given is as it was");
+
+    // The flags it did not give are still to be read.
+    assert_eq!(counts(sync(&mut conn, &store, "INBOX").await), report(0, 1, 0, 3));
+    assert!(flags(2).flagged);
+    assert_eq!(counts(sync(&mut conn, &store, "INBOX").await), report(0, 0, 0, 0));
 }
 
 #[tokio::test]

@@ -110,8 +110,15 @@ async fn apply_folder_list<P: imap::Probing>(
     }
 }
 
-/// Flags of the cached messages. \Deleted counts as gone (servers without UIDPLUS keep them).
-/// Returns whether this pass learned of every expunged cached message by itself.
+struct FlagsRead {
+    /// The pass learned of every expunged cached message by itself.
+    expunges_known: bool,
+    /// The server gave the flags of every cached letter it still has.
+    complete: bool,
+}
+
+/// Flags of the cached messages. \Deleted counts as gone (servers without UIDPLUS keep them); a
+/// letter the server has, but gave no flags of, keeps those it had.
 async fn sync_flags(
     conn: &mut Conn,
     store: &Store,
@@ -119,8 +126,11 @@ async fn sync_flags(
     folder: &str,
     pass: FlagPass,
     report: &mut FolderSync,
-) -> Result<bool> {
-    let mut expunges_known = true;
+) -> Result<FlagsRead> {
+    let mut read = FlagsRead {
+        expunges_known: true,
+        complete: true,
+    };
     if let Some((min, max)) = store.uid_range(account_id, folder)? {
         let range = format!("{min}:{max}");
         let changes = match pass {
@@ -136,7 +146,7 @@ async fn sync_flags(
         match changes {
             Some(changes) => {
                 // VANISHED came with the answer only when QRESYNC is on.
-                expunges_known = conn.qresync && pass != FlagPass::Unchanged;
+                read.expunges_known = conn.qresync && pass != FlagPass::Unchanged;
                 report.fetched_flags = changes.flags.len();
                 let (gone, flags): (Vec<_>, Vec<_>) = changes.flags.iter().partition(|(_, f)| f.deleted);
                 let mut gone: Vec<u32> = gone.into_iter().map(|(uid, _)| uid).collect();
@@ -153,18 +163,23 @@ async fn sync_flags(
                 let mut changes = imap::fetch_flags(conn, &range).await?;
                 let by_uid: HashMap<_, _> = changes.flags.iter().map(|(uid, f)| (*uid, !f.deleted)).collect();
                 let missing: Vec<_> = known.iter().copied().filter(|u| !by_uid.contains_key(u)).collect();
-                imap::verify_missing_uids(conn, &missing).await?;
+                // An answer may leave out what is gone (RFC 3501, 6.4.8), and what is not.
+                let omitted: HashSet<u32> = imap::live_uids(conn, &missing).await?.into_iter().collect();
+                read.complete = omitted.is_empty();
                 report.fetched_flags = changes.flags.len();
                 changes.flags.retain(|(_, f)| !f.deleted);
                 changes.keywords.retain(|(uid, _)| by_uid.get(uid) == Some(&true));
                 report.updated = off_runtime_thread(|| store.update_flags(account_id, folder, &changes.flags))?;
                 off_runtime_thread(|| store.update_keywords(account_id, folder, &changes.keywords))?;
-                let gone: Vec<_> = known.into_iter().filter(|u| by_uid.get(u) != Some(&true)).collect();
+                let gone: Vec<_> = known
+                    .into_iter()
+                    .filter(|u| by_uid.get(u) != Some(&true) && !omitted.contains(u))
+                    .collect();
                 report.removed = off_runtime_thread(|| store.remove_uids(account_id, folder, &gone))?;
             }
         }
     }
-    Ok(expunges_known)
+    Ok(read)
 }
 
 /// Brings one folder of the cache in line with the server: new headers,
@@ -213,7 +228,7 @@ async fn sync_pass(
         last_uid = 0;
     }
     let saved = store.modseq_mark(account_id, folder)?;
-    let mark = ModSeqMark {
+    let mut mark = ModSeqMark {
         // Dovecot sends HIGHESTMODSEQ to a plain SELECT too once the mailbox keeps
         // mod-sequences; CHANGEDSINCE goes only to a server that announced CONDSTORE.
         modseq: mailbox.highest_modseq.filter(|_| conn.caps.condstore).unwrap_or(0),
@@ -247,11 +262,15 @@ async fn sync_pass(
     }
 
     // Flags of cached messages. \Deleted counts as gone (servers without UIDPLUS keep them).
-    let expunges_known = sync_flags(conn, store, account_id, folder, pass, &mut report).await?;
+    let read = sync_flags(conn, store, account_id, folder, pass, &mut report).await?;
+    if !read.complete {
+        // The next pass reads every flag again.
+        mark.modseq = 0;
+    }
 
     // New messages: everything above last_uid, or the newest N on the first run. Without
     // VANISHED the same answer tells whether anything the last pass saw was expunged.
-    let from = if expunges_known {
+    let from = if read.expunges_known {
         last_uid
     } else {
         last_uid.min(saved.uid_next.saturating_sub(1))
@@ -262,7 +281,7 @@ async fn sync_pass(
         .into_iter()
         .filter(|u| *u > from)
         .collect();
-    if !expunges_known
+    if !read.expunges_known
         && expunged_since(
             saved,
             mark.exists,

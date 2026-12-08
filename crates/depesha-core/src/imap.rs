@@ -1328,8 +1328,11 @@ async fn read_originals(conn: &mut Conn, uids: &[u32]) -> Result<Vec<Fetched>> {
         .copied()
         .filter(|uid| !found.iter().any(|f| f.uid == *uid))
         .collect();
-    verify_absent(conn, &absent, "").await?;
-    Ok(found)
+    if present(conn, &absent, "").await?.is_empty() {
+        Ok(found)
+    } else {
+        Err(omitted())
+    }
 }
 
 /// The UIDs of `originals` whose Message-ID is not yet in `to`: those a move cut short after
@@ -2210,19 +2213,6 @@ async fn fetch_changes(conn: &mut Conn, command: String) -> Result<Changes> {
     let mut changes = Changes::default();
     run_checked(&mut conn.session, command, |resp| changes.take(resp)).await?;
     Ok(changes)
-}
-
-// A successful UID FETCH can omit messages that vanished after the previous read (RFC 3501 §6.4.8).
-pub(crate) async fn verify_missing_uids(conn: &mut Conn, uids: &[u32]) -> Result<()> {
-    verify_absent(conn, uids, " UNDELETED").await
-}
-
-async fn verify_absent(conn: &mut Conn, uids: &[u32], filter: &str) -> Result<()> {
-    if present(conn, uids, filter).await?.is_empty() {
-        Ok(())
-    } else {
-        Err(omitted())
-    }
 }
 
 /// Those of `uids` the selected folder still holds.
