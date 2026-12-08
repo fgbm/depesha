@@ -38,7 +38,7 @@ esac
 
 fail=0
 # Классы и имена узлов, без которых CodeMirror и lezer не обходятся.
-if grep -q -e 'cm-content' -e 'StrikethroughMark' "$main"; then
+if grep -q -e 'cm-scroller' -e 'StrikethroughMark' "$main"; then
   echo "в главном чанке код редактора Markdown: его можно грузить только через import()" >&2
   fail=1
 fi
