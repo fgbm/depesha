@@ -32,10 +32,15 @@
     app.initWindow(id).catch((e) => app.ui.fail(e, t("startup")));
     // An answer being written is not dropped by closing the window unasked. Quitting
     // from the tray or Ctrl+Q closes this window the same way, so the same question is asked.
+    let asking = false;
     const off = win.onCloseRequested(async (e) => {
       if (!app.compose.unsaved) return;
       e.preventDefault();
+      // A second question would answer the first with a refusal, and the quit would be called off.
+      if (asking) return;
+      asking = true;
       const ok = await app.ui.confirm({ text: t("window.closeWithAnswer"), okLabel: t("close"), cancelLabel: t("compose.goBack"), danger: true });
+      asking = false;
       if (ok) {
         // The drafts are kept before the window goes; a slow server does not hold it up (#71).
         await app.compose.saveAll(4000);

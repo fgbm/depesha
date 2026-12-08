@@ -161,6 +161,16 @@ describe("a quick answer saved by a quit called off", () => {
     await flush();
     expect(api.draftDiscard).toHaveBeenCalledWith("a", 7, "<m@x>");
   });
+
+  it("takes the draft with it when it is emptied and left", async () => {
+    type("Приеду");
+    await app.compose.saveAll(1000);
+    type("");
+    openLetter(2);
+    await flush();
+    expect(api.draftDiscard.mock.calls).toEqual([["a", 7, "<m@x>"]]);
+    expect(api.draftSave).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe("a quick answer whose pane goes", () => {

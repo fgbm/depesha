@@ -77,3 +77,26 @@ it("asks before the window closes, and saves the answer once told to", async () 
   expect(api.draftSave.mock.calls[0][1].text).toContain("Приеду завтра");
   expect(destroy).toHaveBeenCalled();
 });
+
+it("keeps the question on screen when the window is asked to close again", async () => {
+  const asked = closing.ask!({ preventDefault: vi.fn() });
+  const question = app.ui.confirmation;
+  const again = vi.fn();
+  const second = closing.ask!({ preventDefault: again });
+  expect(again).toHaveBeenCalled();
+  expect(app.ui.confirmation).toBe(question);
+  app.ui.confirmation!.resolve(true);
+  await Promise.all([asked, second]);
+  // A quit waiting for this window is not called off.
+  expect(api.quitCancel).not.toHaveBeenCalled();
+  expect(destroy).toHaveBeenCalledTimes(1);
+});
+
+it("asks anew once the first question is answered", async () => {
+  const asked = closing.ask!({ preventDefault: vi.fn() });
+  app.ui.confirmation!.resolve(false);
+  await asked;
+  expect(api.quitCancel).toHaveBeenCalledTimes(1);
+  void closing.ask!({ preventDefault: vi.fn() });
+  expect(app.ui.confirmation).not.toBeNull();
+});

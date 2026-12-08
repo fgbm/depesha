@@ -93,7 +93,7 @@ export class QuickReplyState {
     const answer = this.typed();
     this.clear();
     if (answer) void this.keep(answer);
-    else void this.drop(kept, "discard");
+    else void this.throwAway(kept);
   }
 
   /** The keeper with what is typed put into its draft; null when nothing is typed. */
@@ -200,6 +200,10 @@ export class QuickReplyState {
     const { kept } = this;
     if (!kept || this.sending) return;
     this.clear();
+    await this.throwAway(kept);
+  }
+
+  private async throwAway(kept: Keeper) {
     await this.drop(kept, "discard");
     // A quit called off since left a draft.
     const { account_id, draft_id, draft_message_id } = kept.win;
