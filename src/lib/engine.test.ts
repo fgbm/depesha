@@ -160,6 +160,13 @@ describe("Ctrl+A in the text of a letter", () => {
   });
 });
 
+/** Ctrl+Z on `el`, or the press `init` makes of it. */
+function press(el: Element, init: KeyboardEventInit): KeyboardEvent {
+  const e = new KeyboardEvent("keydown", { key: "z", code: "KeyZ", ctrlKey: true, bubbles: true, cancelable: true, ...init });
+  el.dispatchEvent(e);
+  return e;
+}
+
 describe("Ctrl+Z on Linux, where the engine binds no key to undo (#207)", () => {
   const run = vi.fn((_command: string) => true);
   let off = () => {};
@@ -173,11 +180,6 @@ describe("Ctrl+Z on Linux, where the engine binds no key to undo (#207)", () => 
     document.body.innerHTML = "";
   });
 
-  const press = (el: Element, init: KeyboardEventInit) => {
-    const e = new KeyboardEvent("keydown", { key: "z", code: "KeyZ", ctrlKey: true, bubbles: true, cancelable: true, ...init });
-    el.dispatchEvent(e);
-    return e;
-  };
   const did = () => run.mock.calls.map(([command]) => command);
   const FIELDS = ["<input>", "<input type='search'>", "<textarea></textarea>", "<div contenteditable='true'></div>"];
 
@@ -206,11 +208,16 @@ describe("Ctrl+Z on Linux, where the engine binds no key to undo (#207)", () => 
     expect(did()).toEqual([]);
   });
 
-  it("is not for what is not typed into, nor for the Markdown editor, which undoes by itself", () => {
-    const others = ["<div class='row'></div>", "<button></button>", "<input type='checkbox'>", "<input readonly>", "<input disabled>", "<textarea readonly></textarea>", "<div contenteditable='false'></div>"];
+  it("is not for what is not typed into, nor for the Markdown editor, which undoes by itself but for the cells of its tables", () => {
+    const boxes = ["checkbox", "radio", "color", "range", "file", "button", "submit", "reset", "image", "datetime-local"].map((type) => `<input type='${type}'>`);
+    const others = ["<div class='row'></div>", "<button></button>", ...boxes, "<input readonly>", "<input disabled>", "<textarea readonly></textarea>", "<div contenteditable='false'></div>"];
     for (const html of others) expect(press(element(html), {}).defaultPrevented, html).toBe(false);
-    press(element("<div class='cm-editor'><div class='cm-content' contenteditable='true'></div></div>").firstElementChild!, {});
+    const editor = element("<div class='cm-editor'><div class='cm-content' contenteditable='true'><div contenteditable='false'><p contenteditable='plaintext-only'></p></div></div></div>");
+    press(editor.firstElementChild!, {});
     expect(did()).toEqual([]);
+    const cell = editor.querySelector("p")!;
+    press(cell, { key: "я" });
+    expect(did()).toEqual(["undo"]);
   });
 
   it("gives way to a command of the app that took the key", () => {
