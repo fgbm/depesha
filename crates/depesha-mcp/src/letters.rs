@@ -37,11 +37,24 @@ pub fn date(unix: i64) -> String {
     })
 }
 
+/// Characters of a name, address, subject or file name from the sender.
+const FIELD: usize = 300;
+/// Addresses or attachments listed before `and N more`.
+pub const LISTED: usize = 50;
+
+/// A sender's field as a person sees it, held to `FIELD` characters.
+pub fn field(text: &str) -> String {
+    let line = visible::line(text);
+    if line.chars().count() <= FIELD {
+        return line;
+    }
+    let mut cut: String = line.chars().take(FIELD - 1).collect();
+    cut.push('…');
+    cut
+}
+
 pub fn addr(a: &Addr) -> String {
-    let (name, email) = (
-        visible::line(a.name.as_deref().unwrap_or_default()),
-        visible::line(&a.email),
-    );
+    let (name, email) = (field(a.name.as_deref().unwrap_or_default()), field(&a.email));
     if name.is_empty() || name == email {
         email
     } else {
@@ -50,7 +63,11 @@ pub fn addr(a: &Addr) -> String {
 }
 
 pub fn addrs(list: &[Addr]) -> String {
-    list.iter().map(addr).collect::<Vec<_>>().join(", ")
+    let mut out = list.iter().take(LISTED).map(addr).collect::<Vec<_>>().join(", ");
+    if list.len() > LISTED {
+        out.push_str(&format!(", and {} more", list.len() - LISTED));
+    }
+    out
 }
 
 pub fn size(bytes: usize) -> String {
@@ -133,6 +150,14 @@ mod tests {
             without_quotes("a\n> b\n> c\nd\n> e"),
             format!("a\n{QUOTE_LEFT_OUT}\nd\n{QUOTE_LEFT_OUT}")
         );
+    }
+
+    #[test]
+    fn a_field_is_cut_with_a_mark() {
+        assert_eq!(field("short"), "short");
+        let cut = field(&"x".repeat(400));
+        assert_eq!(cut.chars().count(), 300);
+        assert!(cut.ends_with('…'));
     }
 
     #[test]

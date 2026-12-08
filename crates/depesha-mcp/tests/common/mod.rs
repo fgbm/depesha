@@ -39,6 +39,10 @@ pub struct Fake {
     /// The answer of `change`; `None`: every letter changed, as action 1.
     pub answer: Mutex<Option<Result<Changed, String>>>,
     pub delay: Mutex<std::time::Duration>,
+    /// Both mailboxes get this name when set.
+    pub same_name: Mutex<Option<String>>,
+    /// The client is revoked while a letter is being downloaded.
+    pub revoke_in_raw: Mutex<bool>,
     /// What `draft` was asked: the client, the letter.
     pub drafts: Mutex<Vec<(String, NewLetter)>>,
     /// The answer of `draft`; `None`: saved, and the server does not show it.
@@ -113,6 +117,8 @@ impl Fake {
             undos: Mutex::new(Vec::new()),
             answer: Mutex::new(None),
             delay: Mutex::new(std::time::Duration::ZERO),
+            same_name: Mutex::new(None),
+            revoke_in_raw: Mutex::new(false),
             drafts: Mutex::new(Vec::new()),
             drafted: Mutex::new(None),
             _dir: dir,
@@ -193,7 +199,12 @@ impl Host for Fake {
             .iter()
             .map(|id| Mailbox {
                 id: (*id).into(),
-                name: format!("Box {id}"),
+                name: self
+                    .same_name
+                    .lock()
+                    .unwrap()
+                    .clone()
+                    .unwrap_or_else(|| format!("Box {id}")),
                 email: format!("{id}@example.org"),
             })
             .collect()
@@ -206,6 +217,9 @@ impl Host for Fake {
     }
     fn raw(&self, row: &MessageRow) -> BoxFuture<Result<Vec<u8>, String>> {
         let found = self.downloads.lock().unwrap().get(&row.id).cloned();
+        if *self.revoke_in_raw.lock().unwrap() {
+            self.clients.lock().unwrap().clear();
+        }
         self.store
             .remove_uids("a", "INBOX", &self.vanishing.lock().unwrap())
             .unwrap();
@@ -241,6 +255,7 @@ impl Host for Fake {
     fn sender(&self, row: &MessageRow, _raw: &[u8]) -> Sender {
         match &row.from {
             _ if row.folder == "Sent" => Sender::User,
+            _ if row.folder == "Drafts" => Sender::Draft,
             Some(Addr { email, .. }) if self.confirmed.lock().unwrap().contains(email) => Sender::Confirmed,
             _ => Sender::Unconfirmed,
         }

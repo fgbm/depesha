@@ -262,8 +262,18 @@ impl ServerHandler for Tools {
         let note = Note::default();
         let mut context = context;
         context.extensions.insert(note.clone());
+        let reads = level_of(&request.name) == Some(Level::Read);
         let (outcome, result) = if allowed {
-            self.run(request, context).await
+            let ran = self.run(request, context).await;
+            // A read can outlast the revoking of its client: the answer must not reach it.
+            if reads && !self.host.clients().iter().any(|c| c.id == grant.client_id) {
+                (
+                    Outcome::Refused,
+                    Err(ErrorData::invalid_params("access was revoked", None)),
+                )
+            } else {
+                ran
+            }
         } else {
             (Outcome::Refused, Err(ErrorData::invalid_params("unknown tool", None)))
         };

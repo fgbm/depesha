@@ -340,11 +340,13 @@ impl Host for AppHost {
         let Some(state) = self.state() else {
             return Sender::Unconfirmed;
         };
-        let own = [FolderRole::Sent, FolderRole::Drafts].into_iter().any(
-            |role| matches!(state.store.folder_by_role(&row.account_id, role), Ok(Some(name)) if name == row.folder),
-        );
-        if own {
+        let is =
+            |role| matches!(state.store.folder_by_role(&row.account_id, role), Ok(Some(name)) if name == row.folder);
+        if is(FolderRole::Sent) {
             return Sender::User;
+        }
+        if is(FolderRole::Drafts) {
+            return Sender::Draft;
         }
         let Ok(account) = state.account(&row.account_id) else {
             return Sender::Unconfirmed;

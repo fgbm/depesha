@@ -81,8 +81,10 @@ pub struct Changed {
 /// Who stands behind the From address of a letter.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Sender {
-    /// The user: a letter of Sent or Drafts.
+    /// The user: a letter of Sent.
     User,
+    /// A letter of Drafts: the user or an agent wrote it.
+    Draft,
     /// The mailbox's own server vouched for the address.
     Confirmed,
     Unconfirmed,

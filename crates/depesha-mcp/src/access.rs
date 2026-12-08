@@ -77,10 +77,6 @@ impl Grant {
         }
     }
 
-    pub fn sees(&self, account_id: &str) -> bool {
-        self.accounts.iter().any(|id| id == account_id)
-    }
-
     pub fn may(&self, level: Level) -> bool {
         self.level >= level
     }
@@ -123,7 +119,6 @@ mod tests {
             level: Level::Read,
             accounts: vec![],
         };
-        assert!(!grant.sees("a"));
         assert!(grant.may(Level::Read));
         assert!(!grant.may(Level::Write));
     }
