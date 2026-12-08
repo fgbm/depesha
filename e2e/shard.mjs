@@ -24,6 +24,7 @@ export const SECTIONS = [
   { name: "reminders", weight: 55 },
   { name: "reminders2", weight: 55 },
   { name: "settings", weight: 48 },
+  { name: "mcp", weight: 10 },
   { name: "second", weight: 148 },
 ];
 
