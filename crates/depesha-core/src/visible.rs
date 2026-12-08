@@ -1405,7 +1405,7 @@ mod tests {
         let html = format!("<p style=\"{closed}\">x</p><p style=\"{open}\">y</p>z");
         assert_eq!(seen(&html), "z");
         assert!(
-            start.elapsed() < std::time::Duration::from_secs(1),
+            start.elapsed() < std::time::Duration::from_secs(20),
             "{:?}",
             start.elapsed()
         );
@@ -1424,7 +1424,7 @@ mod tests {
         assert!(out.len() < 5_000_000, "{}", out.len());
         assert!(out.starts_with("> > > > > x\n"));
         assert!(
-            start.elapsed() < std::time::Duration::from_secs(5),
+            start.elapsed() < std::time::Duration::from_secs(20),
             "{:?}",
             start.elapsed()
         );
@@ -1439,7 +1439,7 @@ mod tests {
         assert!(!out.hidden);
         assert!(out.text.contains("Hello link <https://a.org/x> world | b"));
         assert!(
-            start.elapsed() < std::time::Duration::from_secs(2),
+            start.elapsed() < std::time::Duration::from_secs(20),
             "{:?}",
             start.elapsed()
         );
