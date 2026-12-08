@@ -18,7 +18,7 @@ use depesha_core::imap::IdleOutcome;
 use depesha_core::mail::{self, Conn};
 use depesha_core::open_timing::OpenTiming;
 use depesha_core::port::Move;
-use depesha_core::store::{ListQuery, MessageRow, Store};
+use depesha_core::store::{ListQuery, MessageRow, OfflineBatch, Store};
 use depesha_core::sync::SyncOptions;
 use depesha_core::{Error, Result};
 use serde_json::json;
@@ -2296,14 +2296,21 @@ struct LeftOut(HashMap<i64, LeftOutLetter>);
 struct LeftOutLetter {
     until: Instant,
     tries: u32,
+    // The server has not answered, and any letter of the batch may be why.
+    unanswered: bool,
 }
 
 impl LeftOut {
     fn add(&mut self, ids: &[i64], now: Instant) {
         for id in ids {
-            let letter = self.0.entry(*id).or_insert(LeftOutLetter { until: now, tries: 0 });
+            let letter = self.0.entry(*id).or_insert(LeftOutLetter {
+                until: now,
+                tries: 0,
+                unanswered: true,
+            });
             letter.until = now + LEFT_OUT_FOR.saturating_mul(1 << letter.tries.min(5)).min(LEFT_OUT_MAX);
             letter.tries += 1;
+            letter.unanswered = true;
         }
     }
 
@@ -2313,6 +2320,15 @@ impl LeftOut {
             if let Some(letter) = self.0.get_mut(id) {
                 letter.until = now;
                 letter.tries -= 1;
+                letter.unanswered = false;
+            }
+        }
+    }
+
+    fn answered(&mut self, ids: &[i64]) {
+        for id in ids {
+            if let Some(letter) = self.0.get_mut(id) {
+                letter.unanswered = false;
             }
         }
     }
@@ -2320,6 +2336,16 @@ impl LeftOut {
     fn remove(&mut self, ids: &[i64]) {
         for id in ids {
             self.0.remove(id);
+        }
+    }
+
+    /// A letter of a batch the server did not answer goes alone: the others came to no harm.
+    fn narrow(&self, batch: &mut OfflineBatch) {
+        let unanswered = |id| self.0.get(id).is_some_and(|letter| letter.unanswered);
+        let together = batch.messages.iter().take_while(|(id, ..)| !unanswered(id)).count();
+        if together.max(1) < batch.messages.len() {
+            batch.messages.truncate(together.max(1));
+            batch.has_more = true;
         }
     }
 
@@ -2350,7 +2376,8 @@ async fn prefetch(state: &AppState, conn: &mut Conn, account_id: &str, left_out:
     };
     let files = settings.offline_attachments;
     let store = &state.store;
-    let batch = store.offline_batch(account_id, since, files, &left_out.at(Instant::now()))?;
+    let mut batch = store.offline_batch(account_id, since, files, &left_out.at(Instant::now()))?;
+    left_out.narrow(&mut batch);
     if batch.messages.is_empty() {
         state.task_done(&key);
         return Ok(Output::Count(0));
@@ -2373,7 +2400,10 @@ async fn prefetch(state: &AppState, conn: &mut Conn, account_id: &str, left_out:
             None => by_folder.push((folder.clone(), vec![(*id, *uid)])),
         }
     }
-    let saved = download(conn, store, &by_folder, left_out).await?;
+    let saved = download(conn, store, &by_folder, left_out).await;
+    // The cache got text to search in, even from a batch that failed in the end.
+    state.emit("offline-progress", json!({ "account_id": account_id }));
+    let saved = saved?;
     if !batch.has_more {
         state.task_done(&key);
     } else {
@@ -2388,8 +2418,6 @@ async fn prefetch(state: &AppState, conn: &mut Conn, account_id: &str, left_out:
             total,
         );
     }
-    // The cache got text to search in.
-    state.emit("offline-progress", json!({ "account_id": account_id }));
     Ok(Output::Count(usize::from(batch.has_more)))
 }
 
@@ -2408,11 +2436,15 @@ async fn download(
         match mail::prefetch_bodies(conn, store, folder, messages).await {
             Ok(got) => {
                 left_out.remove(&got.saved);
+                left_out.answered(&ids);
                 left_out.undo(&got.unasked, Instant::now());
                 saved += got.saved.len();
                 refusal = got.refusal.or(refusal);
             }
-            Err(e) if mail::letter_refused(&e) => refusal = Some(e),
+            Err(e) if mail::letter_refused(&e) => {
+                left_out.answered(&ids);
+                refusal = Some(e);
+            }
             Err(e) => {
                 if !letters_fault(&e) {
                     left_out.undo(&ids, Instant::now());
@@ -3002,6 +3034,27 @@ mod tests {
             assert!(left_out.at(now - Duration::from_secs(1)).contains(&1), "{hours}");
             assert!(left_out.at(now).is_empty(), "{hours}");
         }
+    }
+
+    #[test]
+    fn letters_that_did_not_come_together_are_asked_for_one_at_a_time() {
+        let mut left_out = LeftOut::default();
+        left_out.add(&[2, 3, 4, 5], Instant::now());
+        left_out.undo(&[4], Instant::now());
+        left_out.answered(&[5]);
+        let narrowed = |ids: &[i64]| {
+            let mut batch = OfflineBatch {
+                messages: ids.iter().map(|id| (*id, "INBOX".into(), 1, 1)).collect(),
+                has_more: false,
+            };
+            left_out.narrow(&mut batch);
+            let ids: Vec<i64> = batch.messages.iter().map(|m| m.0).collect();
+            (ids, batch.has_more)
+        };
+        assert_eq!(narrowed(&[1, 4, 5]), (vec![1, 4, 5], false));
+        assert_eq!(narrowed(&[1, 2, 3, 4]), (vec![1], true));
+        assert_eq!(narrowed(&[2, 3, 4]), (vec![2], true));
+        assert_eq!(narrowed(&[3]), (vec![3], false));
     }
 
     #[test]
@@ -4156,44 +4209,36 @@ mod tests {
                     "* 2 EXISTS\r\n* OK [UIDVALIDITY {BODY_TEST_UIDVALIDITY}] current\r\n{tag} OK [READ-ONLY] done\r\n"
                 ),
                 "UID" => {
-                    // `UID FETCH <set> (UID BODY.PEEK[])`; the set of one letter is its uid.
+                    // `UID FETCH <set> (UID BODY.PEEK[])`; the set is a uid or a range.
                     parts.next();
-                    let uid: u32 = parts.next().unwrap_or("0").parse().unwrap_or(0);
-                    unheard(fetching.send(uid));
-                    if uid == HANGS_UP {
-                        return;
-                    }
-                    if uid == REFUSED {
-                        if w.write_all(format!("{tag} NO cannot read it\r\n").as_bytes())
-                            .await
-                            .is_err()
-                        {
+                    let set = parts.next().unwrap_or("0");
+                    let (from, to) = set.split_once(':').unwrap_or((set, set));
+                    let mut end = "OK done";
+                    for uid in from.parse().unwrap_or(0)..=to.parse().unwrap_or(0) {
+                        unheard(fetching.send(uid));
+                        if uid == HANGS_UP {
                             return;
                         }
-                        continue;
-                    }
-                    // A letter the server does not have: an OK with no data, as a real one says.
-                    let Some((_, body)) = bodies.iter().find(|(u, _)| *u == uid) else {
-                        if w.write_all(format!("{tag} OK done\r\n").as_bytes()).await.is_err() {
+                        if uid == REFUSED {
+                            end = "NO cannot read it";
+                        }
+                        // A letter the server does not have is simply missing from its answer.
+                        let Some((_, body)) = bodies.iter().find(|(u, _)| *u == uid) else {
+                            continue;
+                        };
+                        let head = format!("* {uid} FETCH (UID {uid} BODY[] {{{}}}\r\n", body.len());
+                        if w.write_all(head.as_bytes()).await.is_err() {
                             return;
                         }
-                        continue;
-                    };
-                    let head = format!("* {uid} FETCH (UID {uid} BODY[] {{{}}}\r\n", body.len());
-                    if w.write_all(head.as_bytes()).await.is_err() {
-                        return;
+                        if first && uid == stall {
+                            // The answer stops here: the socket stays open and says nothing.
+                            std::future::pending::<()>().await;
+                        }
+                        if w.write_all(body).await.is_err() || w.write_all(b")\r\n").await.is_err() {
+                            return;
+                        }
                     }
-                    if first && uid == stall {
-                        // The answer stops here: the socket stays open and says nothing.
-                        std::future::pending::<()>().await;
-                    }
-                    let mut all = body.to_vec();
-                    all.extend_from_slice(b")\r\n");
-                    all.extend_from_slice(format!("{tag} OK done\r\n").as_bytes());
-                    if w.write_all(&all).await.is_err() {
-                        return;
-                    }
-                    continue;
+                    format!("{tag} {end}\r\n")
                 }
                 _ => format!("* 2 EXISTS\r\n{tag} OK done\r\n"),
             };
@@ -4370,6 +4415,24 @@ mod tests {
         assert!(result.as_ref().is_err_and(|e| !mail::letter_refused(e)), "{result:?}");
         assert_eq!(came, [false, false]);
         assert_eq!(out, [false, false]);
+    }
+
+    #[tokio::test]
+    async fn a_stalled_batch_keeps_the_letters_that_came_before_it_stalled() {
+        let account = account_at(fake_imap(2).await.port);
+        let mut conn = mail::connect(&account, &Credentials::new("u", "p")).await.unwrap();
+        let (store, a, b) = two_letters();
+        let letters = [("INBOX".to_owned(), vec![(a, 1), (b, 2)])];
+        let mut left_out = LeftOut::default();
+        let cut = within(Some(SHORT), async {
+            download(&mut conn, &store, &letters, &mut left_out)
+                .await
+                .map(Output::Count)
+        });
+        assert!(cut.await.is_none());
+        let came = [a, b].map(|id| store.body(id).unwrap().is_some());
+        assert_eq!(came, [true, false]);
+        assert!(left_out.at(Instant::now()).contains(&b));
     }
 
     /// The mailbox the fake server stands for.

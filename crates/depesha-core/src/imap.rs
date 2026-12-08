@@ -1222,14 +1222,20 @@ pub async fn fetch_raw_many(conn: &mut Conn, folder: &str, uids: &[u32]) -> Resu
     }
 }
 
-/// The messages that came, and the refusal when the server ended the answer with one: Exchange
-/// sends what it can of the set and answers `NO` for the rest.
-pub(crate) async fn fetch_raw_many_selected(
+async fn fetch_raw_many_selected(conn: &mut Conn, uids: &[u32]) -> Result<(Vec<(u32, Vec<u8>)>, Option<Error>)> {
+    let mut bodies = Vec::new();
+    let refusal = fetch_raw_each_selected(conn, uids, |uid, raw| bodies.push((uid, raw.to_vec()))).await?;
+    Ok((bodies, refusal))
+}
+
+/// Hands over each message as it comes. Returns the refusal when the server ended the answer with
+/// one: Exchange sends what it can of the set and answers `NO` for the rest.
+pub(crate) async fn fetch_raw_each_selected(
     conn: &mut Conn,
     uids: &[u32],
-) -> Result<(Vec<(u32, Vec<u8>)>, Option<Error>)> {
+    mut came: impl FnMut(u32, &[u8]),
+) -> Result<Option<Error>> {
     let command = format!("UID FETCH {} (UID BODY.PEEK[])", uid_set(uids));
-    let mut bodies = Vec::new();
     let read = run_checked(&mut conn.session, command, |resp| {
         let Response::Fetch(_, attrs) = resp else { return };
         let body = attrs.iter().find_map(|a| match a {
@@ -1238,14 +1244,15 @@ pub(crate) async fn fetch_raw_many_selected(
                 data: Some(data),
                 ..
             }
-            | AttributeValue::Rfc822(Some(data)) => Some(data.to_vec()),
+            | AttributeValue::Rfc822(Some(data)) => Some(data),
             _ => None,
         });
-        bodies.extend(uid_of(attrs).zip(body));
+        if let Some((uid, raw)) = uid_of(attrs).zip(body) {
+            came(uid, raw);
+        }
     })
     .await;
-    let refusal = refusal_of(read)?;
-    Ok((bodies, refusal))
+    refusal_of(read)
 }
 
 /// Whether two names are one folder: INBOX is the only one whose case does not matter (RFC 3501).

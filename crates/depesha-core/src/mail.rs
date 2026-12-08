@@ -253,21 +253,22 @@ async fn prefetch_together(
     }
     let uids: Vec<u32> = rows.iter().map(|(row, _)| row.uid).collect();
     imap::examine_at(conn, folder, *validity).await?;
-    let (bodies, refusal) = imap::fetch_raw_many_selected(conn, &uids).await?;
-    for (uid, raw) in &bodies {
-        if let Some((row, _)) = rows.iter().find(|(row, _)| row.uid == *uid) {
-            store.save_body(row.id, raw, &message::index_text(raw))?;
+    let mut stored = Ok(());
+    let refusal = imap::fetch_raw_each_selected(conn, &uids, |uid, raw| {
+        if let Some((row, _)) = rows.iter().find(|(row, _)| row.uid == uid)
+            && stored.is_ok()
+        {
+            stored = store.save_body(row.id, raw, &message::index_text(raw));
             saved.push(row.id);
         }
-    }
-    if refusal.is_none() {
+    })
+    .await;
+    stored?;
+    if refusal?.is_none() {
         return Ok(Vec::new());
     }
-    Ok(rows
-        .iter()
-        .map(|(row, _)| (row.id, row.uid))
-        .filter(|(_, uid)| !bodies.iter().any(|(got, _)| got == uid))
-        .collect())
+    let rows = rows.iter().map(|(row, _)| (row.id, row.uid));
+    Ok(rows.filter(|(id, _)| !saved.contains(id)).collect())
 }
 
 async fn prefetch_alone(conn: &mut Conn, store: &Store, id: i64, uid: u32) -> Result<()> {
