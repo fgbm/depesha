@@ -33,6 +33,8 @@ export function what(entry: Entry, ctx: Say): string {
       return entry.letters === 0 ? ctx.t(S.didMoveNone) : ctx.plural(entry.letters, S.didMove);
     case "snooze_letters":
       return entry.letters === 0 ? ctx.t(S.didSnoozeNone) : ctx.plural(entry.letters, S.didSnooze);
+    case "write_draft":
+      return ctx.t(entry.letters === 0 ? S.didDraftNone : S.didDraft);
     case "undo":
       return ctx.t(S.didUndo);
     default:

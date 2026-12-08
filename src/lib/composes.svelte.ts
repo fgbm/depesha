@@ -13,7 +13,7 @@ import { emptyDraft, formatFor, forward, forwardAttachments, fromDraft, isForwar
 import { defaultSignature, replySignature, withSignature } from "./signatures";
 import { dropPlan, offersZones, type DropZone } from "./images";
 import type { NewDraft, SavedDraft } from "../plugin-api";
-import type { Account, AccountView, AttachmentInfo, CachedDraft, ComposeDraft, FollowupPlan, OpenedMessage } from "./types";
+import type { Account, AccountView, AttachmentInfo, CachedDraft, CmdError, ComposeDraft, FollowupPlan, OpenedMessage } from "./types";
 
 export interface ComposeState {
   account_id: string;
@@ -156,12 +156,12 @@ export class ComposeManager {
   /** A plugin's letter kept in Drafts with no window: written as if typed into «Reply» or a new letter. */
   async saveDraft(d: NewDraft): Promise<SavedDraft> {
     const acc = this.host.mailboxes.account(d.account_id);
-    if (!acc) throw new Error(t("compose.noMailbox"));
+    if (!acc) throw refusal(t("compose.noMailbox"));
     let draft: ComposeDraft;
     if (d.reply_to !== undefined) {
       // No `seq` and no `saw`: the letter is not read by the person, and their open letter stays.
       const msg = await api.open(d.reply_to, false);
-      if (msg.row.account_id !== acc.id) throw new Error(t("compose.noMailbox"));
+      if (msg.row.account_id !== acc.id) throw refusal(t("compose.noMailbox"));
       draft = this.answer(msg, acc, !!d.all);
     } else {
       const blank = emptyDraft({ name: acc.display_name, email: acc.email }, this.format(acc));
@@ -179,7 +179,7 @@ export class ComposeManager {
     const msg = await api.open(copy.id, false);
     // Row numbers are handed out again: another letter may have taken the draft's number (#92).
     const acc = this.host.mailboxes.account(msg.row.account_id);
-    if (msg.row.message_id !== copy.message_id || !acc) throw new Error(t("compose.draftGone"));
+    if (msg.row.message_id !== copy.message_id || !acc) throw refusal(t("compose.draftGone"));
     this.open({
       account_id: acc.id,
       draft: fromDraft(msg, { name: acc.display_name, email: acc.email }),
@@ -322,6 +322,11 @@ export class ComposeManager {
       this.host.ui.fail(e);
     }
   }
+}
+
+/** A refusal in the shape of a backend error, which the toast shows without the «Error:» of a thrown `Error`. */
+function refusal(message: string): CmdError {
+  return { kind: "not-found", message };
 }
 
 function baseName(path: string): string {

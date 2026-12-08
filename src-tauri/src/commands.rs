@@ -2502,6 +2502,11 @@ pub async fn mcp_undo(app: tauri::AppHandle, id: u64) -> CmdResult<()> {
     crate::mcp::undo_by_user(&app, id).await
 }
 
+#[tauri::command]
+pub fn mcp_drafted(state: St<'_>, ask: u64, saved: bool, copy: Option<crate::mcp::DraftCopy>) {
+    crate::mcp::drafted(&state, ask, saved, copy);
+}
+
 /// Does what follows a change of the settings: the language, the autostart, the event and the
 /// offline window. The settings themselves are already saved (under the lock).
 fn apply_side_effects(state: &AppState, before: Settings, settings: Settings) {

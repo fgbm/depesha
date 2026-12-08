@@ -167,6 +167,7 @@
     "allow-mcp-connect",
     "allow-mcp-revoke",
     "allow-mcp-port",
-    "allow-mcp-undo"
+    "allow-mcp-undo",
+    "allow-mcp-drafted"
   ]
 }

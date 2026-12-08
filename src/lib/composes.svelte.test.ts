@@ -301,8 +301,8 @@ describe("a letter kept without a window", () => {
 
   it("refuses a letter of another mailbox and an unknown mailbox", async () => {
     api.open.mockResolvedValue(letter({ row: { id: 7, account_id: "b", message_id: "m" } }));
-    await expect(mgr().saveDraft({ account_id: "a", reply_to: 7, text: "x" })).rejects.toThrow();
-    await expect(mgr().saveDraft({ account_id: "zz", text: "x" })).rejects.toThrow();
+    await expect(mgr().saveDraft({ account_id: "a", reply_to: 7, text: "x" })).rejects.toMatchObject({ kind: "not-found" });
+    await expect(mgr().saveDraft({ account_id: "zz", text: "x" })).rejects.toMatchObject({ kind: "not-found" });
     expect(api.draftSave).not.toHaveBeenCalled();
   });
 
@@ -331,7 +331,7 @@ describe("a draft kept without a window, opened again", () => {
   it("does not open a draft whose number now names another letter", async () => {
     api.open.mockResolvedValue(letter({ row: { id: 5, account_id: "a", message_id: "other" } }));
     const m = mgr();
-    await expect(m.editDraft({ id: 5, message_id: "m5" })).rejects.toThrow();
+    await expect(m.editDraft({ id: 5, message_id: "m5" })).rejects.toMatchObject({ kind: "not-found" });
     expect(m.windows).toEqual([]);
   });
 });

@@ -26,7 +26,7 @@ use crate::{
 
 pub const NO_LETTER: &str = "No such letter, or you may not see it. Search again.";
 pub(crate) const LOCKED: &str = "Depesha is locked or still starting. Try again later.";
-const NO_MAILBOX: &str = "No such mailbox, or you may not see it. Call list_mailboxes.";
+pub(crate) const NO_MAILBOX: &str = "No such mailbox, or you may not see it. Call list_mailboxes.";
 const NO_ATTACHMENT: &str = "No such attachment.";
 const CANNOT_READ: &str = "This kind of file cannot be read here. Ask the user to open it in Depesha.";
 const FAILED: &str = "The mail could not be read.";
@@ -240,7 +240,7 @@ impl Env {
         text(Value::Array(shown).to_string())
     }
 
-    fn resolve(&self, wanted: &str) -> Result<String, String> {
+    pub(crate) fn resolve(&self, wanted: &str) -> Result<String, String> {
         let wanted = wanted.trim().to_lowercase();
         self.mailboxes()
             .into_iter()

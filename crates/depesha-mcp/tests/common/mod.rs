@@ -13,7 +13,9 @@ use depesha_core::{
     message::{index_text, parse_summary},
     store::{LetterId, MessageRow, NewMessage, Reader, Store},
 };
-use depesha_mcp::{BoxFuture, Call, Change, Changed, Client, Grant, Host, Level, Mailbox, Sender, Server, hash};
+use depesha_mcp::{
+    BoxFuture, Call, Change, Changed, Client, Grant, Host, Level, Mailbox, NewLetter, Sender, Server, hash,
+};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::TcpStream,
@@ -37,6 +39,10 @@ pub struct Fake {
     /// The answer of `change`; `None`: every letter changed, as action 1.
     pub answer: Mutex<Option<Result<Changed, String>>>,
     pub delay: Mutex<std::time::Duration>,
+    /// What `draft` was asked: the client, the letter.
+    pub drafts: Mutex<Vec<(String, NewLetter)>>,
+    /// The answer of `draft`; `None`: saved, and the server does not show it.
+    pub drafted: Mutex<Option<Result<Option<MessageRow>, String>>>,
     _dir: tempfile::TempDir,
 }
 
@@ -107,6 +113,8 @@ impl Fake {
             undos: Mutex::new(Vec::new()),
             answer: Mutex::new(None),
             delay: Mutex::new(std::time::Duration::ZERO),
+            drafts: Mutex::new(Vec::new()),
+            drafted: Mutex::new(None),
             _dir: dir,
         })
     }
@@ -224,6 +232,11 @@ impl Host for Fake {
     fn undo(&self, client: &Grant, action: u64) -> BoxFuture<Result<(), String>> {
         self.undos.lock().unwrap().push((client.client_id.clone(), action));
         Box::pin(async { Ok(()) })
+    }
+    fn draft(&self, client: &Grant, letter: NewLetter) -> BoxFuture<Result<Option<MessageRow>, String>> {
+        self.drafts.lock().unwrap().push((client.client_id.clone(), letter));
+        let answer = self.drafted.lock().unwrap().clone().unwrap_or(Ok(None));
+        Box::pin(async move { answer })
     }
     fn sender(&self, row: &MessageRow, _raw: &[u8]) -> Sender {
         match &row.from {

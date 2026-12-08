@@ -1,6 +1,9 @@
 use std::{future::Future, pin::Pin, sync::Arc, time::Duration};
 
-use depesha_core::store::{MessageRow, Reader};
+use depesha_core::{
+    domain::Addr,
+    store::{MessageRow, Reader},
+};
 
 use crate::access::{Client, Grant};
 
@@ -21,6 +24,23 @@ pub trait Host: Send + Sync + 'static {
     fn change(&self, client: &Grant, rows: Vec<MessageRow>, change: Change) -> BoxFuture<Result<Changed, String>>;
     /// Takes back an action of this client.
     fn undo(&self, client: &Grant, action: u64) -> BoxFuture<Result<(), String>>;
+    /// Saves a draft; answers with the saved letter, or none when the server does not show it.
+    fn draft(&self, client: &Grant, letter: NewLetter) -> BoxFuture<Result<Option<MessageRow>, String>>;
+}
+
+/// A draft an agent asked for; the app writes it with the mailbox's signature, quote and format.
+#[derive(Clone, Debug)]
+pub struct NewLetter {
+    pub account_id: String,
+    pub reply_to: Option<MessageRow>,
+    pub reply_all: bool,
+    pub to: Vec<Addr>,
+    pub cc: Vec<Addr>,
+    pub subject: String,
+    /// Plain text: the window adds the signature and the quote.
+    pub text: String,
+    /// A draft of the same client that this one takes the place of.
+    pub replaces: Option<MessageRow>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

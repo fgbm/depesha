@@ -9,7 +9,9 @@ use depesha_core::avatar::Receiver;
 use depesha_core::domain::FolderRole;
 use depesha_core::store::{MessageRow, Reader};
 use depesha_core::{Error, ErrorKind, message};
-use depesha_mcp::{BoxFuture, Call, Change, Changed, Client, Grant, Host, Level, Mailbox, Outcome, Sender, Server};
+use depesha_mcp::{
+    BoxFuture, Call, Change, Changed, Client, Grant, Host, Level, Mailbox, NewLetter, Outcome, Sender, Server,
+};
 use serde::Serialize;
 use tauri::{AppHandle, Manager};
 
@@ -20,6 +22,9 @@ use crate::tr;
 use crate::worker::{Output, Work};
 
 mod changes;
+mod drafts;
+
+pub use drafts::DraftCopy;
 
 /// The id of the built-in plugin that turns the server on.
 pub const PLUGIN: &str = "mcp";
@@ -36,6 +41,9 @@ pub struct Service {
     journal: Mutex<VecDeque<McpEntry>>,
     seen: Mutex<HashMap<String, i64>>,
     undos: Mutex<changes::Undos>,
+    written: Mutex<drafts::Written>,
+    asks: drafts::Asks,
+    ask_last: std::sync::atomic::AtomicU64,
 }
 
 struct Running {
@@ -324,6 +332,10 @@ impl Host for AppHost {
         Box::pin(async move { changes::take_back(&app, action, &client).await })
     }
 
+    fn draft(&self, client: &Grant, letter: NewLetter) -> BoxFuture<Result<Option<MessageRow>, String>> {
+        Box::pin(drafts::draft(self.app.clone(), client.clone(), letter))
+    }
+
     fn sender(&self, row: &MessageRow, raw: &[u8]) -> Sender {
         let Some(state) = self.state() else {
             return Sender::Unconfirmed;
@@ -458,6 +470,11 @@ pub fn revoke_client(state: &AppState, id: &str) -> CmdResult<()> {
 
 pub async fn undo_by_user(app: &AppHandle, id: u64) -> CmdResult<()> {
     changes::take_back_by_user(app, id).await
+}
+
+/// The window's answer to an `mcp-draft` event.
+pub fn drafted(state: &AppState, ask: u64, saved: bool, copy: Option<DraftCopy>) {
+    drafts::answered(&state.mcp.asks, ask, saved, copy);
 }
 
 pub fn set_port(state: &AppState, port: u16) -> CmdResult<()> {

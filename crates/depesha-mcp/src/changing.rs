@@ -118,7 +118,11 @@ fn parse_until(wanted: &str, now: i64) -> Result<i64, String> {
 }
 
 impl Env {
-    async fn folders_of(&self, reader: &Arc<Reader>, accounts: Vec<String>) -> Result<Vec<FolderInfo>, String> {
+    pub(crate) async fn folders_of(
+        &self,
+        reader: &Arc<Reader>,
+        accounts: Vec<String>,
+    ) -> Result<Vec<FolderInfo>, String> {
         let reader = reader.clone();
         blocking(move || reader.folders(&accounts)).await?.map_err(failed)
     }

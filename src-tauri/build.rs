@@ -155,6 +155,7 @@ const COMMANDS: &[&str] = &[
     "mcp_revoke",
     "mcp_port",
     "mcp_undo",
+    "mcp_drafted",
 ];
 
 #[allow(

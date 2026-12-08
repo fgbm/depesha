@@ -29,12 +29,14 @@ describe("what an agent did", () => {
     expect(what(entry("move_letters", 12), say)).toBe("перенёс 12 писем");
     expect(what(entry("snooze_letters", 3), say)).toBe("отложил 3 письма");
     expect(what(entry("undo", 1), say)).toBe("отменял своё действие");
+    expect(what(entry("write_draft", 1), say)).toBe("подготовил черновик");
   });
 
   it("words a call that touched no letter", () => {
     expect(what(entry("mark_letters"), say)).toBe("помечал письма");
     expect(what(entry("move_letters"), say)).toBe("переносил письма");
     expect(what(entry("snooze_letters"), say)).toBe("откладывал письма");
+    expect(what(entry("write_draft"), say)).toBe("готовил черновик");
   });
 
   it("speaks English", () => {
@@ -42,10 +44,12 @@ describe("what an agent did", () => {
     expect(what(entry("move_letters", 1), en)).toBe("moved 1 letter");
     expect(what(entry("mark_letters", 4), en)).toBe("changed 4 letters");
     expect(what(entry("snooze_letters"), en)).toBe("tried to snooze letters");
+    expect(what(entry("write_draft", 1), en)).toBe("prepared a draft");
+    expect(what(entry("write_draft"), en)).toBe("tried to prepare a draft");
   });
 
   it("keeps the name of a tool it does not know", () => {
-    expect(what(entry("draft_letter", 4), say)).toBe("draft_letter");
+    expect(what(entry("send_letter", 4), say)).toBe("send_letter");
   });
 });
 

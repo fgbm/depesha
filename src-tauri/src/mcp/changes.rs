@@ -18,8 +18,8 @@ use crate::state::{AppState, lock};
 use crate::tr;
 
 const UNDOS_MAX: usize = 50;
-const CHANGED_MEANWHILE: &str = "The mailbox changed meanwhile. Search again.";
-const INTERRUPTED: &str = "The change was interrupted.";
+pub(super) const CHANGED_MEANWHILE: &str = "The mailbox changed meanwhile. Search again.";
+pub(super) const INTERRUPTED: &str = "The change was interrupted.";
 const NOTHING_TO_TAKE_BACK: &str = "There is nothing to take back under that number.";
 const MOVED_AGAIN: &str = "The letters are no longer where the move put them. Nothing was taken back.";
 const SNOOZING_OFF: &str = "The user has snoozing switched off.";
@@ -110,7 +110,7 @@ fn unchanged(old: &MessageRow, fresh: Option<&MessageRow>) -> bool {
     })
 }
 
-fn still_there(state: &AppState, rows: &[MessageRow]) -> bool {
+pub(super) fn still_there(state: &AppState, rows: &[MessageRow]) -> bool {
     let ids: Vec<i64> = rows.iter().map(|r| r.id).collect();
     match state.store.get_many_at(&ids) {
         Ok(fresh) => rows
@@ -124,11 +124,11 @@ fn still_there(state: &AppState, rows: &[MessageRow]) -> bool {
 }
 
 /// The mailbox works and is not waiting for the user to fix it.
-fn running(state: &AppState, account: &str) -> bool {
+pub(super) fn running(state: &AppState, account: &str) -> bool {
     state.worker(account).is_ok_and(|w| !w.is_paused())
 }
 
-fn app_state(app: &AppHandle) -> Result<Arc<AppState>, String> {
+pub(super) fn app_state(app: &AppHandle) -> Result<Arc<AppState>, String> {
     app.try_state::<Arc<AppState>>()
         .map(|s| s.inner().clone())
         .ok_or_else(|| INTERRUPTED.to_owned())
