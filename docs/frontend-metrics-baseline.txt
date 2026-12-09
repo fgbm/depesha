@@ -236,6 +236,7 @@ function	plugins/mcp/journal.ts::ago	7
 function	plugins/mcp/journal.ts::mailboxName	3
 function	plugins/mcp/setup.ts::tabFor	4
 function	plugins/mcp/setup.ts::setups	29
+function	plugins/mcp/state.svelte.ts::rightsLine	8
 function	plugins/mcp/state.svelte.ts::refresh	3
 function	plugins/mcp/state.svelte.ts::watch	17
 function	plugins/mcp/toasts.test.ts::ctxOf	9
