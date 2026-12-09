@@ -206,9 +206,12 @@ async fn ask<M: Mailbox>(
     if let Some(mut session) = slot.take() {
         let result = mailbox.events(&mut session, from, to).await;
         match result {
+            // Kind and tag only: the error's words may quote the server's answer (#191).
             Err(e) if !serves(&e) => tracing::debug!(
                 account = %mailbox_tag(mailbox.id()),
-                "calendar: the kept EWS session failed, opening another: {e}"
+                kind = e.kind().as_str(),
+                tag = e.tag(),
+                "calendar: the kept EWS session failed, opening another"
             ),
             result => {
                 *slot = Some(session);
