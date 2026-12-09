@@ -2,7 +2,7 @@
 // logged with its name, so one plugin cannot break the palette, the keys or the list
 // (registry.collect does the same for banners and row tags).
 
-import type { Command, KeyBinding, ListFilter, View } from "../plugin-api";
+import type { Command, KeyBinding, ListFilter, Page, View } from "../plugin-api";
 
 /** How a failed action of a plugin reaches the user: an action that does nothing must say so. */
 export type Fail = (e: unknown) => void;
@@ -74,6 +74,11 @@ export function guardView(owner: string, v: View, fail: Fail): View {
       select: action(owner, `tab of view ${v.id}`, tabs.select, fail),
     },
   };
+}
+
+// A title that throws gives the page's id. App.svelte contains a throw of its component.
+export function guardPage(owner: string, p: Page): Page {
+  return { ...p, title: answer(owner, `title of page ${p.id}`, p.title, p.id) };
 }
 
 /** A filter that throws narrows nothing: the list shows all its messages rather than none. */

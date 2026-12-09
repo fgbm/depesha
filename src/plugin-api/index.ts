@@ -200,6 +200,16 @@ export interface View {
   shown?: () => boolean;
 }
 
+/** A page in place of the list and the reader, with a sidebar entry after «Contacts», e.g. a calendar. */
+export interface Page {
+  id: string;
+  title: () => string;
+  icon: Component;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  component: Component<any>;
+  props?: Record<string, unknown>;
+}
+
 export interface ViewTabs {
   options: () => { id: string; title: string; count?: number }[];
   current: () => string;
@@ -341,6 +351,8 @@ export interface PluginContext {
     /** Like `reload`, but for backend events in bursts: waits out the burst, then reloads once. */
     scheduleReload(): void;
     showView(id: string): void;
+    /** Shows that plugin page in the main window. */
+    showPage(id: string): void;
     /** The list shows this plugin view now. */
     viewing(id: string): boolean;
     /** Opens an empty compose window. */
@@ -415,6 +427,7 @@ export interface PluginContext {
     banner(provider: (msg: OpenedMessage) => Banner | null): void;
     rowTag(provider: (row: MessageRow) => RowTag | null): void;
     view(v: View): void;
+    page(p: Page): void;
     /** Which messages lists show; lists without mail from outside (Sent, Drafts) do not offer it. */
     listFilter(f: ListFilter): void;
     /** Controls in the compose window; the core adds the `compose` prop to `props`. */

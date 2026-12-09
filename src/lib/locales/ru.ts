@@ -637,6 +637,7 @@ export const ru: Record<keyof typeof en, string | Plural> = {
   "nav.next": "Следующее письмо",
   "nav.nextHint": "Следующее письмо",
   "nav.outbox": "Исходящие",
+  "nav.pageFailed": "Страница плагина не открылась",
   "nav.prev": "Предыдущее письмо",
   "nav.prevHint": "Предыдущее письмо",
   "nav.unread": "Непрочитанные",

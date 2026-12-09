@@ -4,7 +4,7 @@
 
 import type { Component } from "svelte";
 import type { FileViewer } from "../lib/viewer";
-import type { Banner, Command, KeyBinding, ComposeContext, ComposeDraft, ListFilter, MessageAction, MessageRow, OpenedMessage, PluginContext, Rendered, Replacement, RowAction, RowTag, View } from "../plugin-api";
+import type { Banner, Command, KeyBinding, ComposeContext, ComposeDraft, ListFilter, MessageAction, MessageRow, OpenedMessage, Page, PluginContext, Rendered, Replacement, RowAction, RowTag, View } from "../plugin-api";
 
 export interface Owned<T> {
   owner: string;
@@ -38,6 +38,7 @@ interface Lists {
   banners: Owned<(msg: OpenedMessage) => Banner | null>[];
   rowTags: Owned<(row: MessageRow) => RowTag | null>[];
   views: Owned<View>[];
+  pages: Owned<Page>[];
   listFilters: Owned<ListFilter>[];
   composeControls: Owned<ComposeControl>[];
   sendChecks: Owned<(draft: ComposeDraft, accountEmail: string) => string[]>[];
@@ -59,6 +60,7 @@ const empty = (): Lists => ({
   banners: [],
   rowTags: [],
   views: [],
+  pages: [],
   listFilters: [],
   composeControls: [],
   sendChecks: [],
@@ -90,6 +92,11 @@ class Registry {
 
   view(id: string): View | undefined {
     return this.lists.views.find((v) => v.item.id === id)?.item;
+  }
+
+  // With its owner: a page that fails is logged under the plugin's name.
+  page(id: string): Owned<Page> | undefined {
+    return this.lists.pages.find((p) => p.item.id === id);
   }
 
   /** Every replacement the active plugins give, one table after another, in the order the plugins registered them. */

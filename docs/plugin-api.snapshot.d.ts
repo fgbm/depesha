@@ -327,6 +327,14 @@ export type OpenedMessage = {
     server_checks_sender: boolean;
 };
 
+export interface Page {
+    id: string;
+    title: () => string;
+    icon: Component;
+    component: Component<any>;
+    props?: Record<string, unknown>;
+}
+
 export interface Placed {
     left: number;
     top: number;
@@ -376,6 +384,7 @@ export interface PluginContext {
         reload(): void;
         scheduleReload(): void;
         showView(id: string): void;
+        showPage(id: string): void;
         viewing(id: string): boolean;
         compose(): void;
         reply(all: boolean): void;
@@ -442,6 +451,7 @@ export interface PluginContext {
         banner(provider: (msg: OpenedMessage) => Banner | null): void;
         rowTag(provider: (row: MessageRow) => RowTag | null): void;
         view(v: View): void;
+        page(p: Page): void;
         listFilter(f: ListFilter): void;
         composeControl(c: {
             component: Component<{

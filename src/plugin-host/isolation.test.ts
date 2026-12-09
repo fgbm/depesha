@@ -17,6 +17,7 @@ vi.mock("@tauri-apps/api/event", () => ({ listen: listenMock }));
 vi.mock("../lib/commands", () => ({ coreCommands: () => [] }));
 vi.mock("../lib/store.svelte", () => ({
   app: {
+    list: { view: { kind: "unified", role: "inbox" } },
     settingsCtl: {
       settings,
       pending: false,

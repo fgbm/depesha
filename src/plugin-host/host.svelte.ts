@@ -16,7 +16,7 @@ import { listed, shortcuts } from "../lib/shortcuts.svelte";
 import { addressesOf, allMailQuery, blankPerson, matchPerson } from "../lib/people";
 import { peopleBook } from "../lib/peopleBook.svelte";
 import { registry } from "./registry.svelte";
-import { guardCommand, guardKey, guardListFilter, guardView } from "./guard";
+import { guardCommand, guardKey, guardListFilter, guardPage, guardView } from "./guard";
 
 function fill(s: string, params?: Record<string, string | number>): string {
   return params ? s.replace(/\{(\w+)\}/g, (m, k: string) => (k in params ? String(params[k]) : m)) : s;
@@ -194,6 +194,7 @@ function context(plugin: Plugin, disposers: (() => void)[], live: () => boolean)
       offerUndo: (text, run) => app.actions.offer(text, run),
       reload: () => app.selection.reload(), scheduleReload: () => app.selection.scheduleReload(),
       showView: (view) => app.selection.setView({ kind: "plugin", id: view }),
+      showPage: (page) => app.selection.setView({ kind: "page", id: page }),
       viewing: (view) => app.list.view.kind === "plugin" && app.list.view.id === view,
       compose: () => app.compose.newMessage(),
       reply: (all) => app.compose.replyTo(all),
@@ -236,6 +237,7 @@ function context(plugin: Plugin, disposers: (() => void)[], live: () => boolean)
       banner: (p) => add("banners", id, p),
       rowTag: (p) => add("rowTags", id, p),
       view: (v) => add("views", id, guardView(id, v, fail)),
+      page: (p) => add("pages", id, guardPage(id, p)),
       listFilter: (f) => add("listFilters", id, guardListFilter(id, f, fail)),
       composeControl: (c) => add("composeControls", id, c),
       composeReplacements: (t) => add("composeReplacements", id, t),
@@ -299,6 +301,9 @@ class Host {
     }
     this.active.delete(id);
     registry.removeOwner(id);
+    // The main area must not stay empty when the page it shows left with the plugin.
+    const v = app.list.view;
+    if (v.kind === "page" && !registry.page(v.id)) void app.selection.setView(app.mailboxes.home());
   }
 
   setEnabled(id: string, on: boolean) {

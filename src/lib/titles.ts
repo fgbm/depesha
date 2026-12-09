@@ -7,6 +7,7 @@ import { app, type View } from "./store.svelte";
 export function viewTitle(v: View): string {
   if (v.kind === "search") return t("search.title");
   if (v.kind === "plugin") return registry.view(v.id)?.title() ?? "";
+  if (v.kind === "page") return registry.page(v.id)?.item.title() ?? "";
   if (v.kind === "unified") {
     if (v.unread) return t("nav.unread");
     if (v.flagged) return t("nav.flagged");

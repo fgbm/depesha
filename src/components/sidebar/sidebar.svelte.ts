@@ -125,6 +125,7 @@ class SidebarUi {
     if (c.kind === "folder" && v.kind === "folder") return c.account_id === v.account_id && c.folder === v.folder;
     if (c.kind === "search" && v.kind === "search") return c.text === v.text;
     if (c.kind === "plugin" && v.kind === "plugin") return c.id === v.id;
+    if (c.kind === "page" && v.kind === "page") return c.id === v.id;
     return true;
   }
 

@@ -66,8 +66,8 @@
     target.addEventListener("pointerup", up);
   }
 
-  /** The outbox and the address book take the place of the list and the letter. */
-  const wideView = $derived(app.list.view.kind === "outbox" || app.list.view.kind === "people");
+  /** The outbox, the address book and a plugin's page take the place of the list and the letter. */
+  const wideView = $derived(["outbox", "people", "page"].includes(app.list.view.kind));
 
   /** A letter (or its error, or one being opened) to show; several selected rows are not one. */
   const hasLetter = $derived(app.selection.selected.size <= 1 && !!(app.reader.opened || app.reader.opening || app.reader.openError));
@@ -271,6 +271,18 @@
     <section class="wide"><Outbox /></section>
   {:else if app.list.view.kind === "people"}
     <section class="wide"><PeopleView /></section>
+  {:else if app.list.view.kind === "page"}
+    {@const page = registry.page(app.list.view.id)}
+    <section class="wide">
+      {#if page}
+        {#key page}
+          <svelte:boundary onerror={(e) => console.error(`plugin ${page.owner}: page ${page.item.id} failed:`, e)}>
+            <page.item.component {...page.item.props ?? {}} />
+            {#snippet failed()}<p class="failed muted">{t("nav.pageFailed")}</p>{/snippet}
+          </svelte:boundary>
+        {/key}
+      {/if}
+    </section>
   {:else}
     <div class="gutter" role="separator" aria-orientation="vertical" onpointerdown={(e) => drag("side", e)}></div>
     <!-- Both stay in place in a narrow window, one of them hidden: the list keeps its scroll and selection. -->
@@ -396,6 +408,10 @@
 
   .wide {
     overflow: auto;
+  }
+
+  .failed {
+    padding: 24px;
   }
 
   .pane {

@@ -101,10 +101,11 @@ The app counts calls, errors, timeouts, the last error and the start time per wi
 - **After a failed `activate`**, the app shows no toast, and the plugin stays on in the settings. The host starts it again when the user switches that plugin off and on, or at the next launch.
 - **A disposer throws**: the error goes to the console, and the other disposers still run.
 - **Contained errors** lose only the item of that plugin. This applies to banners, row labels and send checks, where the other checks run. It also applies to `when` of a row action or a message action: the app hides the item.
-- **The host guards the functions of commands, keys, views and list filters** (`src/plugin-host/guard.ts`). A throw goes to the console with the name of the plugin, and the app uses a safe answer. `when` is false, `count` is 0, and a title is the `id` of the item. A list filter that throws narrows nothing.
+- **The host guards the functions of commands, keys, views, pages and list filters** (`src/plugin-host/guard.ts`). A throw goes to the console with the name of the plugin, and the app uses a safe answer. `when` is false, `count` is 0, and a title is the `id` of the item. A list filter that throws narrows nothing.
 - **A failed `run` or `select`**, thrown or rejected, also shows an error toast.
-- **Errors that are not contained** reach the code that called the plugin. This applies to `query` of a view. The components that a plugin adds have no error boundary.
-- **What stays after the user switches a plugin off**: its settings (`ctx.settings`) and its data in `localStorage`. The interface goes, but backend services continue (see [`README.md`](README.md)).
+- **An error boundary contains the component of a page.** The error goes to the console with the name of the plugin, and the area of the page shows one line. The sidebar and the rest of the app work.
+- **Errors that are not contained** reach the code that called the plugin. This applies to `query` of a view. The other components that a plugin adds have no error boundary.
+- **What stays after the user switches a plugin off**: its settings (`ctx.settings`) and its data in `localStorage`. The interface goes, but backend services continue (see [`README.md`](README.md)). If the main window shows a page of the plugin, the window goes to the home list.
 
 ### Community plugins
 
@@ -119,7 +120,7 @@ The app counts calls, errors, timeouts, the last error and the start time per wi
 These are places where the code does not hold a rule of the contract. Each is a candidate for an issue. Until a fix comes, a plugin must not rely on the rule.
 
 1. **The host does not stop the timers and promises of a plugin.** They continue after the switch-off. `ctx.ui.*` and `ctx.onBackend` then do nothing, but the rest of `ctx` still works.
-2. **The app does not contain an error in `query` of a view or in a component of a plugin** (see [Errors of a plugin](#built-in-plugins-2)).
+2. **The app does not contain an error in `query` of a view or in a component of a plugin.** The exception is the component of a page (see [Errors of a plugin](#built-in-plugins-2)).
 3. **The user does not see that a plugin failed to start.** The plugin stays on in the settings, and the error is only in the console.
 4. **A community banner stays after its plugin goes off.** It stays on the open message until the reader shows another message. Its actions then do nothing.
 5. **`newMail` without `messages.modify` passes the manifest check**, but the app never calls it.

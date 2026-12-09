@@ -32,6 +32,8 @@ vi.mock("../../plugins", () => ({
 vi.mock("../lib/store.svelte", () => ({
   app: {
     windowOf: null as number | null,
+    // A plugin that goes takes the window home only from a page of its own (page.test.ts).
+    list: { view: { kind: "unified", role: "inbox" } },
     settingsCtl: {
       settings,
       pending: false,

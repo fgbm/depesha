@@ -1,8 +1,8 @@
 <script lang="ts">
   // The smart sections above the mailboxes: «All inboxes», «Unread», «Flagged», «All
-  // drafts», the plugins' views, «Outbox» and the address book «People» (#104). The same list in both halves of the
-  // sidebar — a row with a counter in the full one, a square tile with a badge in the
-  // strip — so it is rendered once here.
+  // drafts», the plugins' views, «Outbox», the address book «People» (#104) and the
+  // plugins' pages. The same list in both halves of the sidebar — a row with a counter
+  // in the full one, a square tile with a badge in the strip — so it is rendered once here.
   import Hourglass from "@lucide/svelte/icons/hourglass";
   import Mails from "@lucide/svelte/icons/mails";
   import Mail from "@lucide/svelte/icons/mail";
@@ -51,6 +51,11 @@
   <button class="tile" class:active={sidebarUi.isActive({ kind: "people" })} onclick={() => void app.openPeople()} title={t("nav.people")} aria-label={t("nav.people")}>
     <Users size={18} />
   </button>
+  {#each registry.items("pages") as pg (pg.id)}
+    <button class="tile" class:active={sidebarUi.isActive({ kind: "page", id: pg.id })} onclick={() => app.selection.setView({ kind: "page", id: pg.id })} title={pg.title()} aria-label={pg.title()}>
+      <pg.icon size={18} />
+    </button>
+  {/each}
 {:else}
   {#each smart as s (s.label)}
     <button class="item" class:active={sidebarUi.isActive(s.view)} onclick={() => app.selection.setView(s.view)}>
@@ -80,4 +85,10 @@
     <span class="icon"><Users size={16} /></span>
     <span class="name">{t("nav.people")}</span>
   </button>
+  {#each registry.items("pages") as pg (pg.id)}
+    <button class="item" class:active={sidebarUi.isActive({ kind: "page", id: pg.id })} onclick={() => app.selection.setView({ kind: "page", id: pg.id })}>
+      <span class="icon"><pg.icon size={16} /></span>
+      <span class="name">{pg.title()}</span>
+    </button>
+  {/each}
 {/if}

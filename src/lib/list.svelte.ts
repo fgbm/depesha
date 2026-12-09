@@ -69,7 +69,9 @@ export type View =
   | { kind: "plugin"; id: string }
   | { kind: "outbox" }
   /** The address book (#104): not a list of letters. */
-  | { kind: "people" };
+  | { kind: "people" }
+  /** A page of a plugin (`ui.page`) in place of the list and the reader. */
+  | { kind: "page"; id: string };
 
 export const PAGE = 200;
 
@@ -433,7 +435,7 @@ export class ListController {
           if (waiting && this.view === waiting) await this.reload();
           for (const done of waiters) done();
         }
-      } else if (v.kind === "outbox" || v.kind === "people") {
+      } else if (v.kind === "outbox" || v.kind === "people" || v.kind === "page") {
         this.messages = [];
         this.exhausted = true;
         return;
