@@ -1,12 +1,14 @@
 <script lang="ts">
   import TriangleAlert from "@lucide/svelte/icons/triangle-alert";
+  import { untrack } from "svelte";
   import type { MeetingAt, PluginContext } from "@depesha/plugin-api";
   import { eventsBetween, type Event } from "./events";
   import { clash, NOTE } from "./overlap";
 
   let { ctx, at }: { ctx: PluginContext; at: MeetingAt } = $props();
 
-  // The card hands a new `at` each time it redraws: the calendar is asked again only for another time.
+  // The card hands new props each time it redraws, `ctx` too: the calendar is asked again only for
+  // another time, so the line neither blinks nor costs Exchange another request.
   const start = $derived(at.start);
   const end = $derived(at.end);
   let events = $state.raw<Event[]>([]);
@@ -16,7 +18,7 @@
     const [from, to] = [start, end];
     let gone = false;
     events = [];
-    eventsBetween(ctx, from, to).then(
+    untrack(() => eventsBetween(ctx, from, to)).then(
       (span) => {
         if (!gone) events = span.events;
       },

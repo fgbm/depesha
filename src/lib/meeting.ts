@@ -43,6 +43,14 @@ export function instant(w: Wall | null | undefined): number | null {
   return new Date(w.year, w.month - 1, w.day, w.hour, w.minute).getTime();
 }
 
+/** Unix seconds of a meeting; without an end it ends as it starts, or a day later for a whole day. */
+export function meetingSpan(m: Meeting): { start: number; end: number } {
+  const start = instant(m.start) ?? 0;
+  const next = new Date(start);
+  const end = instant(m.end) ?? (m.all_day ? next.setDate(next.getDate() + 1) : start);
+  return { start: Math.floor(start / 1000), end: Math.floor(end / 1000) };
+}
+
 /** The zone the reader's own clock is in, as an IANA name. */
 export function readerZone(): string {
   return Intl.DateTimeFormat().resolvedOptions().timeZone;

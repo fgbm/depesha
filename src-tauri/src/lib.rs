@@ -662,7 +662,6 @@ mod tests {
             "mcp_sent",
             "mcp_keys",
             "mcp_answer",
-            "calendar_events",
         ] {
             assert!(commands.contains(denied), "{denied} is not a command");
             assert!(!message.contains(denied), "a letter's window may call {denied}");
@@ -672,5 +671,10 @@ mod tests {
         for needed in ["file_info", "inline_image", "pick_files", "drop_seen", "drop_outcome"] {
             assert!(message.contains(needed), "a letter's window may not call {needed}");
         }
+        // The card of an invitation in a letter's own window asks the calendar what else is on then.
+        assert!(
+            message.contains("calendar_events"),
+            "a letter's window may not call calendar_events"
+        );
     }
 }

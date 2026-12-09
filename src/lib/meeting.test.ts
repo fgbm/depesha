@@ -12,7 +12,7 @@ afterAll(() => {
 });
 
 import { i18n } from "./i18n.svelte";
-import { answersLine, dayLabel, instant, kindLabel, localCaption, otherZone, repeatLabel, whenLabel, zoneCaption } from "./meeting";
+import { answersLine, dayLabel, instant, kindLabel, localCaption, meetingSpan, otherZone, repeatLabel, whenLabel, zoneCaption } from "./meeting";
 import type { Attendee, Meeting, Repeat, Wall } from "./types";
 
 const wall = (over: Partial<Wall> = {}): Wall => ({
@@ -99,6 +99,23 @@ describe("the time of a meeting", () => {
   it("keeps the day of a date with no zone wherever the reader is", () => {
     const date = wall({ hour: 0, minute: 0, zone: null, offset: null });
     expect(dayLabel(instant(date) ?? 0)).toContain("ноября");
+  });
+});
+
+describe("the span of a meeting in unix seconds", () => {
+  it("reads a wall clock in its own zone", () => {
+    const elsewhere = meeting({ start: wall({ zone: "Asia/Yekaterinburg", offset: 5 * 3600 }), end: wall({ hour: 16, zone: "Asia/Yekaterinburg", offset: 5 * 3600 }) });
+    expect(meetingSpan(elsewhere)).toEqual({ start: Date.UTC(2026, 10, 6, 10) / 1000, end: Date.UTC(2026, 10, 6, 11) / 1000 });
+  });
+
+  it("ends as it starts when the file gives no end", () => {
+    expect(meetingSpan(meeting({ end: null }))).toEqual({ start: Date.UTC(2026, 10, 6, 12) / 1000, end: Date.UTC(2026, 10, 6, 12) / 1000 });
+  });
+
+  it("runs a whole day without an end to the next midnight of the reader", () => {
+    const day = wall({ hour: 0, minute: 0, all_day: true, zone: null, offset: null });
+    expect(meetingSpan(meeting({ all_day: true, start: day, end: null }))).toEqual({ start: new Date(2026, 10, 6).getTime() / 1000, end: new Date(2026, 10, 7).getTime() / 1000 });
+    expect(meetingSpan(meeting({ all_day: true, start: day, end: { ...day, day: 8 } })).end).toBe(new Date(2026, 10, 8).getTime() / 1000);
   });
 });
 

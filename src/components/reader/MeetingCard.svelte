@@ -30,6 +30,7 @@
     isUpdate,
     kindLabel,
     localCaption,
+    meetingSpan,
     otherZone,
     repeatLabel,
     whenLabel,
@@ -38,7 +39,7 @@
   import { meetingAnswers } from "../../lib/meetingAnswers.svelte";
   import { registry } from "../../plugin-host/registry.svelte";
   import type { Key } from "../../lib/i18n.svelte";
-  import type { Answer, AttachmentInfo, Meeting, MessageRow, Notice } from "../../lib/types";
+  import type { Answer, AttachmentInfo, MessageRow, Notice } from "../../lib/types";
   import type { MeetingAt, Rendered } from "../../plugin-api";
 
   let {
@@ -92,14 +93,8 @@
     if (cancelled) return t("cal.kind.meeting");
     return kindLabel(meeting, notice.method);
   });
-  function meetingAt(m: Meeting, account_id: string): MeetingAt {
-    const start = instant(m.start) ?? 0;
-    const next = new Date(start);
-    const end = instant(m.end) ?? (m.all_day ? next.setDate(next.getDate() + 1) : start);
-    return { meeting: m, start: Math.floor(start / 1000), end: Math.floor(end / 1000), account_id };
-  }
-  /** Lines of plugins after the time, e.g. another meeting then (5.1 А); a meeting called off has none. */
-  const notes = $derived(meeting && !cancelled ? registry.collect<Rendered, MeetingAt>("meetingNotes", meetingAt(meeting, row.account_id)) : []);
+  // An answer to an invitation tells someone's answer, not a time the reader has to keep.
+  const notes = $derived(meeting && !cancelled && !reply ? registry.collect<Rendered, MeetingAt>("meetingNotes", { meeting, ...meetingSpan(meeting), account_id: row.account_id }) : []);
   /** The answer of the one who wrote a `REPLY`: the pill of the card. */
   const answer = $derived(answerLabel(meeting?.attendees.find((a) => a.status && a.status !== "needs_action")?.status ?? null));
 
@@ -167,7 +162,6 @@
         <Clock size={14} />
         <span>{whenLabel(meeting)} <span class="tz">{localCaption(meeting)}</span></span>
       </div>
-      {#each notes as n, i (i)}<n.component {...n.props ?? {}} />{/each}
       {#if organizerZone}
         <div class="cr sub">
           <span>{t("cal.organizerTime", { range: organizerZone.range })} <span class="tz">{organizerZone.caption}</span></span>
@@ -216,6 +210,7 @@
       {#if repeat}
         <div class="cr"><Repeat size={14} /><span>{repeat}</span></div>
       {/if}
+      {#each notes as n, i (i)}<n.component {...n.props ?? {}} />{/each}
       {#if cancelled}
         <div class="cr bad"><TriangleAlert size={14} /><span>{organizer ? t("cal.cancelledBy", { name: organizer }) : t("cal.cancelledByUnknown")}</span></div>
       {/if}

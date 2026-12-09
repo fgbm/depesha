@@ -97,7 +97,7 @@ const isShort = (t: Timed) => ((dayEnd(t) - t.start) / 1000 / SLOT.seconds) * SL
 
 // «11:00–12:30»; in English the half of the day is said once, «10:00 – 10:45 AM». A range across
 // midnight would gain dates, so it is said in two parts.
-export function hours(clock: Intl.DateTimeFormat, lang: Lang, start: number, end: number): string {
+function hours(clock: Intl.DateTimeFormat, lang: Lang, start: number, end: number): string {
   if (lang !== "ru" && midnight(start) === midnight(end)) return clock.formatRange(start, end);
   return `${clock.format(start)}${lang === "ru" ? "–" : "\u2009–\u2009"}${clock.format(end)}`;
 }

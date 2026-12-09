@@ -188,9 +188,9 @@ export interface RowTag {
 /** The meeting of an invitation's card, as `ui.meetingNote` is told it. */
 export interface MeetingAt {
   meeting: Meeting;
-  /** Unix seconds: the wall clock read in its own zone; a whole-day meeting runs between the reader's midnights. */
+  /** Unix seconds: the wall clock read in its zone, else by its offset, else by the reader's clock (a date without a zone). */
   start: number;
-  /** Unix seconds; without an end in the meeting, the start again, or the next midnight for a whole day. */
+  /** Unix seconds, read as `start`; without an end, the start again, or a day after it for a whole day. */
   end: number;
   /** The mailbox the card is shown for. */
   account_id: string;
@@ -444,7 +444,7 @@ export interface PluginContext {
     rowAction(a: RowAction): void;
     banner(provider: (msg: OpenedMessage) => Banner | null): void;
     rowTag(provider: (row: MessageRow) => RowTag | null): void;
-    /** A line in a meeting card after its time, e.g. what else is on then; none on a cancelled meeting, and a throw costs only that line. */
+    /** A line in a meeting card, last of its rows, e.g. what else is on then; none on a cancelled meeting or an answer, and a throw costs only that line. */
     meetingNote(provider: (m: MeetingAt) => Rendered | null): void;
     view(v: View): void;
     page(p: Page): void;

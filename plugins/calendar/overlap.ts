@@ -1,17 +1,19 @@
 import type { MeetingAt, PluginContext } from "@depesha/plugin-api";
 import type { Event } from "./events";
-import { hours, instant } from "./map";
+import { instant } from "./map";
 
 // The note's strings load with the note, not with the app or the page.
 export const NOTE = {
   at: { en: "At that time:", ru: "В это время:" },
-  more: { en: { other: "and {n} more" }, ru: { other: "и ещё {n}" } },
+  more: {
+    en: { one: "and {n} more meeting", other: "and {n} more meetings" },
+    ru: { one: "и ещё {n} встреча", few: "и ещё {n} встречи", many: "и ещё {n} встреч", other: "и ещё {n} встречи" },
+  },
 };
 
 export interface Clash {
   title: string;
   time: string;
-  /** «и ещё 2», or empty for a single one. */
   more: string;
 }
 
@@ -38,11 +40,11 @@ export function clash(events: Event[], at: MeetingAt, ctx: Pick<PluginContext, "
     .sort((a, b) => a.start - b.start);
   const first = others[0];
   if (!first) return null;
-  const lang = ctx.lang();
-  const clock = new Intl.DateTimeFormat(lang, { hour: "numeric", minute: "2-digit" });
+  // The card says its own time so (src/lib/meeting.ts), and the two stand one under the other.
+  const clock = new Intl.DateTimeFormat(ctx.lang() === "ru" ? "ru-RU" : "en-GB", { hour: "2-digit", minute: "2-digit" });
   return {
     title: first.event.title,
-    time: hours(clock, lang, first.start * 1000, first.end * 1000),
+    time: `${clock.format(first.start * 1000)}–${clock.format(first.end * 1000)}`,
     more: others.length > 1 ? ctx.plural(others.length - 1, NOTE.more) : "",
   };
 }

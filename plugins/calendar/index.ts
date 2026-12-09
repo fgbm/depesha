@@ -18,7 +18,9 @@ export default {
       props: { ctx },
       shown: exchange,
     });
-    // The note of a card's meeting (decision 5.1 А). A whole day clashes with no hour of it.
-    ctx.ui.meetingNote((at) => (exchange() && !at.meeting.all_day && at.end > at.start ? { component: OverlapShell, props: { ctx, at } } : null));
+    // The note of a card's meeting (decision 5.1 А). A whole day clashes with no hour of it, and a meeting
+    // that is over needs no warning.
+    const coming = (end: number) => end > Date.now() / 1000;
+    ctx.ui.meetingNote((at) => (exchange() && !at.meeting.all_day && at.end > at.start && coming(at.end) ? { component: OverlapShell, props: { ctx, at } } : null));
   },
 } satisfies Plugin;

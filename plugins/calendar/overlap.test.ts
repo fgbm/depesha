@@ -39,10 +39,14 @@ const card = (over: Partial<Meeting> = {}): MeetingAt => ({
   account_id: "a",
 });
 
+// The forms as the host picks them.
 const ctx = (lang: Lang) =>
   ({
     lang: () => lang,
-    plural: (n: number, forms: { en: PluralForms; ru: PluralForms }) => forms[lang].other.replace("{n}", String(n)),
+    plural: (n: number, forms: { en: PluralForms; ru: PluralForms }) => {
+      const set = forms[lang];
+      return (set[new Intl.PluralRules(lang).select(n) as keyof PluralForms] ?? set.other).replace("{n}", String(n));
+    },
   }) as unknown as PluginContext;
 
 const titles = (events: Event[], at = card()) => clash(events, at, ctx("ru"))?.title ?? null;
@@ -74,12 +78,16 @@ describe("what else is on during the card's meeting", () => {
     expect(titles([...left, event("Под вопросом", "12:15", "12:45", { mine: "tentative" })])).toBe("Под вопросом");
   });
 
-  it("names the first by its start and counts the rest", () => {
-    const events = [event("Поздняя", "12:30", "13:30"), event("Склад", "11:30", "12:30"), event("Короткая", "12:00", "12:15")];
-    expect(clash(events, card(), ctx("ru"))).toEqual({ title: "Склад", time: "14:30–15:30", more: "и ещё 2" });
-    const en = clash(events, card(), ctx("en"));
-    expect(en).toMatchObject({ title: "Склад", more: "and 2 more" });
-    expect(en?.time).toMatch(/^2:30\s–\s3:30\sPM$/);
+  it("names the first by its start, with its time as the card says it, and counts the rest", () => {
+    const events = [event("Поздняя", "12:30", "13:30"), event("Склад", "06:30", "12:30"), event("Короткая", "12:00", "12:15")];
+    expect(clash(events, card(), ctx("ru"))).toEqual({ title: "Склад", time: "09:30–15:30", more: "и ещё 2 встречи" });
+    expect(clash(events, card(), ctx("en"))).toEqual({ title: "Склад", time: "09:30–15:30", more: "and 2 more meetings" });
+  });
+
+  it("counts the rest in the forms of the language", () => {
+    const more = (n: number, lang: Lang) => clash(Array.from({ length: n + 1 }, (_, i) => event(`Встреча ${i}`, "12:00", "12:30")), card(), ctx(lang))?.more;
+    expect([1, 2, 5, 21].map((n) => more(n, "ru"))).toEqual(["и ещё 1 встреча", "и ещё 2 встречи", "и ещё 5 встреч", "и ещё 21 встреча"]);
+    expect([1, 2].map((n) => more(n, "en"))).toEqual(["and 1 more meeting", "and 2 more meetings"]);
   });
 
   it("counts nothing more when there is one", () => {

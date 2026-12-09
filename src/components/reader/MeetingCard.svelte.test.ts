@@ -23,7 +23,9 @@ import { flushSync, mount, tick, unmount } from "svelte";
 import Bell from "@lucide/svelte/icons/bell";
 import MeetingCard from "./MeetingCard.svelte";
 import { registry } from "../../plugin-host/registry.svelte";
-import type { MeetingAt, Rendered } from "../../plugin-api";
+import calendar from "../../../plugins/calendar";
+import type { Event, Span, Wall as ExchangeWall } from "../../../plugins/calendar/events";
+import type { MeetingAt, PluginContext, PluralForms, Rendered } from "../../plugin-api";
 import { i18n } from "../../lib/i18n.svelte";
 import { settings, resetFakes } from "../../lib/testing";
 import { app } from "../../lib/store.svelte";
@@ -460,7 +462,7 @@ describe("a line a plugin adds to the card", () => {
 
   afterEach(() => registry.removeOwner("test"));
 
-  it("stands after the time, in the order of registration, and is told the meeting's instants", () => {
+  it("stands last of the rows, before the description, in the order of registration, and is told the meeting's instants", () => {
     const told: MeetingAt[] = [];
     registry.add("meetingNotes", "test", (at) => {
       told.push(at);
@@ -468,9 +470,10 @@ describe("a line a plugin adds to the card", () => {
     });
     registry.add("meetingNotes", "test", () => probe("second"));
     const t = draw(notice());
-    const first = t.querySelector(".cr.strong")!.nextElementSibling!;
-    expect(first.classList.contains("first")).toBe(true);
-    expect(first.nextElementSibling!.classList.contains("second")).toBe(true);
+    const second = t.querySelector(".cal-d")!.previousElementSibling!;
+    expect(second.classList.contains("second")).toBe(true);
+    expect(second.previousElementSibling!.classList.contains("first")).toBe(true);
+    expect(second.previousElementSibling!.previousElementSibling!.textContent).toContain("Участники: 3");
     // 15:00–16:00 in Moscow, UTC+3.
     expect(told.at(-1)).toEqual({ meeting: notice().events[0], start: Date.UTC(2026, 10, 6, 12) / 1000, end: Date.UTC(2026, 10, 6, 13) / 1000, account_id: letter.account_id });
   });
@@ -483,21 +486,85 @@ describe("a line a plugin adds to the card", () => {
     registry.add("meetingNotes", "test", () => probe("second"));
     const t = draw(notice());
     expect(t.querySelector(".cal-t")?.textContent).toBe("Планёрка по выпуску: сроки, заявки");
-    expect(t.querySelector(".cr.strong")!.nextElementSibling!.classList.contains("second")).toBe(true);
+    expect(t.querySelector(".cal-d")!.previousElementSibling!.classList.contains("second")).toBe(true);
     expect(logged).toHaveBeenCalledWith("plugin test:", expect.any(Error));
     logged.mockRestore();
   });
 
-  it("is not asked for a cancelled meeting", () => {
+  it("is not asked for a cancelled meeting or for an answer to an invitation", () => {
     const asked = vi.fn(() => probe("first"));
     registry.add("meetingNotes", "test", asked);
-    const t = draw(notice({ method: "cancel", cancelled: true, events: [meeting({ cancelled: true })] }));
-    expect(t.querySelector(".first")).toBeNull();
+    expect(draw(notice({ method: "cancel", cancelled: true, events: [meeting({ cancelled: true })] })).querySelector(".first")).toBeNull();
+    expect(draw(notice({ method: "reply" })).querySelector(".first")).toBeNull();
     expect(asked).not.toHaveBeenCalled();
   });
 
   it("leaves the card as it was when no plugin adds one", () => {
     const t = draw(notice());
-    expect(t.querySelector(".cr.strong")!.nextElementSibling!.textContent).toContain("Переговорная 2");
+    expect(t.querySelector(".cal-d")!.previousElementSibling!.textContent).toContain("Участники: 3");
+  });
+});
+
+describe("the calendar's line about another meeting at that time", () => {
+  // A meeting still to come: the calendar says nothing about one that is over. 15:00–16:00 in Moscow.
+  const coming = () => notice({ events: [meeting({ start: wall({ year: 2030 }), end: wall({ year: 2030, hour: 16 }) })] });
+  const utc = (hour: number, minute: number): ExchangeWall => ({ year: 2030, month: 11, day: 6, hour, minute, all_day: false, zone: "UTC", offset: 0 });
+  const report: Event = {
+    account_id: "a", id: "r", change_key: null, uid: null, title: "Отчёт по складу", start: utc(11, 30), end: utc(12, 30), all_day: false,
+    location: null, organizer: null, mine: "accepted", cancelled: false,
+  };
+  const backend = vi.fn(async (): Promise<Span> => ({ events: [report], failed: [] }));
+
+  function switchOn() {
+    const ctx = {
+      lang: () => i18n.lang,
+      t: (text: { ru: string; en: string }) => (i18n.lang === "ru" ? text.ru : text.en),
+      plural: (n: number, forms: { ru: PluralForms; en: PluralForms }) => {
+        const set = i18n.lang === "ru" ? forms.ru : forms.en;
+        return (set[new Intl.PluralRules(i18n.lang).select(n) as keyof PluralForms] ?? set.other).replace("{n}", String(n));
+      },
+      mail: { accounts: () => [{ id: "a", exchange: true }] },
+      backend,
+      ui: { page: () => {}, meetingNote: (p: (m: MeetingAt) => Rendered | null) => registry.add("meetingNotes", "calendar", p) },
+    } as unknown as PluginContext;
+    calendar.activate(ctx);
+  }
+
+  const line = (t: HTMLElement) => t.querySelector(".clash")?.textContent?.replace(/\s+/g, " ").trim() ?? null;
+
+  async function settle() {
+    for (let i = 0; i < 3; i++) {
+      await vi.dynamicImportSettled();
+      await tick();
+      flushSync();
+    }
+  }
+
+  beforeEach(() => backend.mockClear());
+  afterEach(() => {
+    registry.removeOwner("calendar");
+    registry.removeOwner("test");
+  });
+
+  it("asks the calendar once and keeps the line while the card redraws", async () => {
+    switchOn();
+    const t = draw(coming());
+    await settle();
+    expect(line(t)).toBe("В это время: Отчёт по складу, 14:30–15:30");
+    registry.add("rowTags", "test", () => null);
+    await settle();
+    expect(backend).toHaveBeenCalledTimes(1);
+    expect(line(t)).toBe("В это время: Отчёт по складу, 14:30–15:30");
+  });
+
+  it("goes from the open card when the calendar is switched off", async () => {
+    switchOn();
+    const t = draw(coming());
+    await settle();
+    expect(line(t)).not.toBeNull();
+    registry.removeOwner("calendar");
+    flushSync();
+    expect(line(t)).toBeNull();
+    expect(t.querySelector(".cal-t")).not.toBeNull();
   });
 });

@@ -32,17 +32,21 @@ describe("the calendar plugin", () => {
     expect(pages[0].shown?.()).toBe(true);
   });
 
-  it("adds a line to the card of a timed meeting while a mailbox is on Exchange", () => {
+  it("adds a line to the card of a timed meeting still to come while a mailbox is on Exchange", () => {
     const notes: Note[] = [];
     let boxes = [{ id: "a", exchange: false }];
     const ctx = { t: (text: { ru: string }) => text.ru, ui: { page: () => {}, meetingNote: (n: Note) => notes.push(n) }, mail: { accounts: () => boxes } } as unknown as PluginContext;
     plugin.activate(ctx);
     expect(notes).toHaveLength(1);
-    const at = (over: Partial<Meeting> = {}) => ({ meeting: { all_day: false, ...over } as Meeting, start: 1_796_590_800, end: 1_796_594_400, account_id: "a" });
+    const now = Math.floor(Date.now() / 1000);
+    const at = (over: Partial<Meeting> = {}, start = now + 3600, end = now + 7200) => ({ meeting: { all_day: false, ...over } as Meeting, start, end, account_id: "a" });
     expect(notes[0](at())).toBeNull();
     boxes = [{ id: "b", exchange: true }];
     expect(notes[0](at())).toEqual({ component: OverlapShell, props: { ctx, at: at() } });
     // A whole day clashes with no hour of it: the whole-day meetings of the calendar are left out too.
     expect(notes[0](at({ all_day: true }))).toBeNull();
+    // A meeting that is over: Exchange is not asked about it.
+    expect(notes[0](at({}, now - 7200, now - 60))).toBeNull();
+    expect(notes[0](at({}, now - 3600, now + 60))).not.toBeNull();
   });
 });
