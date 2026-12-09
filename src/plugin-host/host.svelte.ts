@@ -121,6 +121,8 @@ function context(plugin: Plugin, disposers: (() => void)[], live: () => boolean)
       reply: (all) => app.compose.replyTo(all),
       saveDraft: (draft) => app.compose.saveDraft(draft),
       editDraft: (copy) => app.compose.editDraft(copy),
+      draftToSend: (copy) => app.compose.draftToSend(copy),
+      sendDraft: (copy, o) => app.compose.sendDraft(copy, o),
       open: async (id, view) => {
         if (app.windowOf !== null) return;
         if (view) await app.selection.setView({ kind: "plugin", id: view });

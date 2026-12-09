@@ -1,14 +1,15 @@
 // Keeping the drafts of a window when it goes (#71): every composition saves through the
 // manager (each waited for at most a moment), and the drafts kept locally when the app last
 // stopped open again as compositions.
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("./api", async (orig) => ({ ...(await orig<object>()), api: (await import("./testing")).api }));
 
 import { ComposeManager, type ComposeHost } from "./composes.svelte";
 import { bus } from "./bus";
 import { emptyDraft } from "./compose";
-import { t } from "./i18n.svelte";
+import { i18n, t } from "./i18n.svelte";
+import { registry } from "../plugin-host/registry.svelte";
 import { api } from "./testing";
 import type { CachedDraft, ComposeDraft, OpenedMessage } from "./types";
 
@@ -408,5 +409,77 @@ describe("a draft kept without a window, opened again", () => {
     const m = mgr();
     await expect(m.editDraft({ id: 5, message_id: "m5" })).rejects.toMatchObject({ kind: "not-found" });
     expect(m.windows).toEqual([]);
+  });
+});
+
+/** A saved draft to three people, as `api.open` reads it. */
+function savedDraft(message_id = "m5"): OpenedMessage {
+  const l = letter({ row: { id: 5, account_id: "a", message_id } });
+  l.view.summary.to = [{ name: "Ann", email: "ann@example.org" }, { name: null, email: "bob@example.org" }];
+  l.view.summary.cc = [{ name: null, email: "carl@example.org" }];
+  return l;
+}
+
+describe("a saved draft a plugin reads before sending it", () => {
+  afterEach(() => registry.removeOwner("careful"));
+
+  it("gives the letter as it would leave and what the checks before sending say", async () => {
+    api.open.mockResolvedValue(savedDraft());
+    registry.add("sendChecks", "careful", (_draft, email) => [`no attachment (${email})`]);
+    const out = await mgr().draftToSend({ id: 5, message_id: "m5" });
+    expect(api.open).toHaveBeenCalledWith(5, false);
+    expect(out.account_id).toBe("a");
+    expect(out.draft.to.map((a) => a.email)).toEqual(["ann@example.org", "bob@example.org"]);
+    expect(out.draft.subject).toBe("Счёт");
+    expect(out.warnings).toEqual(["no attachment (me@example.com)"]);
+  });
+
+  it("refuses a draft whose number now names another letter, and one open in a window", async () => {
+    api.open.mockResolvedValue(savedDraft("other"));
+    await expect(mgr().draftToSend({ id: 5, message_id: "m5" })).rejects.toMatchObject({ message: t("compose.draftGone") });
+    api.open.mockResolvedValue(savedDraft());
+    const m = mgr();
+    m.open({ account_id: "a", draft: emptyDraft(me), draft_id: 5, draft_message_id: "m5" });
+    await expect(m.draftToSend({ id: 5, message_id: "m5" })).rejects.toMatchObject({ message: t("compose.draftOpen") });
+  });
+});
+
+describe("a saved draft a plugin sends", () => {
+  const toast = vi.fn((_text: string, _error: boolean, _action?: { run: () => void }) => 7);
+  const toasting = () =>
+    ({
+      windowOf: null,
+      mailboxes: { account: (id: string) => (id === "a" ? acc : undefined), outbox: [] },
+      settingsCtl: { settings: {} },
+      ui: { toast, retext: () => true, fail: vi.fn() },
+    }) as unknown as ComposeHost;
+
+  it("queues it to leave after the delay, with a toast that names who sends it and whom to, and undo", async () => {
+    vi.useFakeTimers();
+    const lang = i18n.lang;
+    try {
+      vi.setSystemTime(new Date(1_000_000_000));
+      i18n.lang = "ru";
+      api.open.mockResolvedValue(savedDraft());
+      api.send.mockImplementation(async (...args: unknown[]) => ({ id: 9, at: args[4] }));
+      const out = await new ComposeManager(toasting()).sendDraft({ id: 5, message_id: "m5" }, { delaySecs: 60, by: "Claude" });
+      expect(api.send).toHaveBeenCalledWith("a", expect.anything(), 5, "m5", 1_000_060, null, null, "Claude");
+      expect(out).toEqual({ at: 1_000_060 });
+      expect(toast.mock.calls[0][0]).toBe("Claude отправит письмо для ann@example.org и ещё 2 через 60 с");
+      toast.mock.calls[0][2]?.run();
+      expect(api.outboxCancel).toHaveBeenCalledWith(9);
+    } finally {
+      i18n.lang = lang;
+      vi.useRealTimers();
+    }
+  });
+
+  it("refuses a draft open in a window and does not send it", async () => {
+    api.open.mockResolvedValue(savedDraft());
+    const m = new ComposeManager(toasting());
+    m.open({ account_id: "a", draft: emptyDraft(me), draft_id: 5, draft_message_id: "m5" });
+    await expect(m.sendDraft({ id: 5, message_id: "m5" }, { delaySecs: 60, by: "Claude" })).rejects.toMatchObject({ message: t("compose.draftOpen") });
+    expect(api.send).not.toHaveBeenCalled();
+    expect(toast).not.toHaveBeenCalled();
   });
 });

@@ -2,6 +2,10 @@
 
 Changes of `@depesha/plugin-api`, the contract plugins live by. The exact surface is `docs/plugin-api.snapshot.d.ts`; CI fails when the API differs from it. After a deliberate change run `npm run plugin-api:update` and add a line here.
 
+## 0.8.27
+
+- `ctx.mail.draftToSend` and `ctx.mail.sendDraft`: a plugin reads a saved draft as it would leave, with the warnings of the checks before sending, and sends it the way the user does, after a delay and with the countdown toast whose undo takes the letter back into a window; the toast and the Outbox row name who sent it (`by`), and a draft open in a window is refused. A plugin that does not call them is unaffected.
+
 ## 0.8.26
 
 - `NewDraft.forward`: `ctx.mail.saveDraft` keeps a forward of a letter (its files, the forwarded text and the reply signature, as «Forward» makes it) in Drafts without a window; `to` and `cc` say who gets it. A plugin that does not set it is unaffected.

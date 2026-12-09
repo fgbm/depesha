@@ -345,6 +345,23 @@ export interface PluginContext {
             id: number;
             message_id: string;
         }): Promise<void>;
+        draftToSend(copy: {
+            id: number;
+            message_id: string;
+        }): Promise<{
+            account_id: string;
+            draft: ComposeDraft;
+            warnings: string[];
+        }>;
+        sendDraft(copy: {
+            id: number;
+            message_id: string;
+        }, o: {
+            delaySecs: number;
+            by: string;
+        }): Promise<{
+            at: number;
+        }>;
         open(id: number, view?: string): Promise<void>;
         main(): boolean;
     };

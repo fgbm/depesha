@@ -12,6 +12,7 @@ import { when } from "./later";
 import { emptyDraft, formatFor, forward, forwardAttachments, fromDraft, isForward, reply, typedInto } from "./compose";
 import { defaultSignature, replySignature, withSignature } from "./signatures";
 import { dropPlan, offersZones, type DropZone } from "./images";
+import { sendWarnings } from "./sendChecks";
 import type { NewDraft, SavedDraft } from "../plugin-api";
 import type { Account, AccountView, AttachmentInfo, CachedDraft, CmdError, ComposeDraft, FollowupPlan, OpenedMessage } from "./types";
 
@@ -178,16 +179,39 @@ export class ComposeManager {
   async editDraft(copy: { id: number; message_id: string }): Promise<void> {
     const open = this.windows.find((w) => w.draft_id === copy.id);
     if (open) return this.show(open.id);
+    const { acc, draft } = await this.savedCopy(copy);
+    this.open({ account_id: acc.id, draft, draft_id: copy.id, draft_message_id: copy.message_id });
+  }
+
+  /** A saved draft read and checked to be the same letter. */
+  private async savedCopy(copy: { id: number; message_id: string }): Promise<{ acc: AccountView; draft: ComposeDraft }> {
     const msg = await api.open(copy.id, false);
     // Row numbers are handed out again: another letter may have taken the draft's number (#92).
     const acc = this.host.mailboxes.account(msg.row.account_id);
     if (msg.row.message_id !== copy.message_id || !acc) throw refusal(t("compose.draftGone"));
-    this.open({
-      account_id: acc.id,
-      draft: fromDraft(msg, { name: acc.display_name, email: acc.email }),
-      draft_id: copy.id,
-      draft_message_id: copy.message_id,
-    });
+    return { acc, draft: fromDraft(msg, { name: acc.display_name, email: acc.email }) };
+  }
+
+  /** A plugin's view of a saved draft before it sends it: the letter and what the checks before sending say. */
+  async draftToSend(copy: { id: number; message_id: string }): Promise<{ account_id: string; draft: ComposeDraft; warnings: string[] }> {
+    const { acc, draft } = await this.savedCopy(copy);
+    if (this.windows.some((w) => w.draft_id === copy.id)) throw refusal(t("compose.draftOpen"));
+    return { account_id: acc.id, draft, warnings: await sendWarnings(draft, acc.email) };
+  }
+
+  /** A plugin sends a saved draft as the user would, after `delaySecs` and with an undo toast that names `by`. */
+  async sendDraft(copy: { id: number; message_id: string }, o: { delaySecs: number; by: string }): Promise<{ at: number }> {
+    const { acc, draft } = await this.savedCopy(copy);
+    // Checked after the read: a window may have opened the draft meanwhile, and its send would race this one.
+    if (this.windows.some((w) => w.draft_id === copy.id)) throw refusal(t("compose.draftOpen"));
+    // The draft's own `send_at` is ignored: the letter leaves after the delay the user agreed to.
+    const at = Math.ceil(Date.now() / 1000) + Math.max(0, Math.round(o.delaySecs));
+    const queued = await api.send(acc.id, draft, copy.id, copy.message_id, at, null, null, o.by);
+    const undo = { label: t("undo"), run: () => void this.reopenOutbox(queued.id) };
+    const all = [...draft.to, ...draft.cc, ...draft.bcc];
+    const to = all.length > 1 ? `${all[0].email} ${tn("reader.moreRecipients", all.length - 1)}` : (all[0]?.email ?? "");
+    if (Math.round(queued.at - Date.now() / 1000) > 0) this.countdown(queued.at, undo, (n) => t("toast.sendingBy", { by: o.by, to, n }));
+    return { at: queued.at };
   }
 
   forwardOpened() {
@@ -291,16 +315,16 @@ export class ComposeManager {
     const undo = { label: t("undo"), run: () => void this.reopenOutbox(queued.id) };
     const secs = Math.round(queued.at - Date.now() / 1000);
     if (at) this.host.ui.toast(t("toast.scheduled", { when: when(queued.at) }), false, undo, 10000);
-    else if (secs > 0) this.countdown(queued.at, undo);
+    else if (secs > 0) this.countdown(queued.at, undo, (n) => tn("toast.sending", n));
   }
 
   /** The «Sending…» toast shows the seconds left to undo, and counts them down (#75). */
-  private countdown(at: number, undo: { label: string; run: () => void }) {
+  private countdown(at: number, undo: { label: string; run: () => void }, text: (left: number) => string) {
     const left = () => Math.max(1, Math.ceil(at - Date.now() / 1000));
-    const id = this.host.ui.toast(tn("toast.sending", left()), false, undo, Math.max(0, at * 1000 - Date.now()));
+    const id = this.host.ui.toast(text(left()), false, undo, Math.max(0, at * 1000 - Date.now()));
     if (typeof id !== "number") return;
     const timer = setInterval(() => {
-      if (Date.now() >= at * 1000 || !this.host.ui.retext(id, tn("toast.sending", left()))) clearInterval(timer);
+      if (Date.now() >= at * 1000 || !this.host.ui.retext(id, text(left()))) clearInterval(timer);
     }, 1000);
   }
 
