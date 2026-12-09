@@ -94,6 +94,12 @@ export async function run() {
   const pressOnPage = async (text) =>
     d.click(await d.until(`button «${text}»`, () => d.xpath(`//section[@data-plugin='mcp']//button[normalize-space(.)=${JSON.stringify(text)}]`)));
   const find = async (subject = subj) => JSON.parse(await tool(token, "search_letters", { query: `subject:"${subject}"` })).letters;
+  const ask = ".modal.ask[role='alertdialog']";
+  const asked = async () => (await d.findAll(ask)).length === 1;
+  // A new question takes no press for its first 400 ms.
+  const ready = () =>
+    d.until("question takes a press", () => d.exec("const b = [...document.querySelectorAll(arguments[0])]; return b.length === 2 && b.every((x) => x.getAttribute('aria-disabled') === 'false')", `${ask} button`), 5000);
+  const allow = async () => d.click(await d.until("«Разрешить»", () => d.xpath("//div[@role='alertdialog']//button[normalize-space(.)='Разрешить']")));
   const discardOpenDraft = async (subject) => {
     await d.exec("document.querySelectorAll('.toasts .toast .close').forEach((b) => b.click())");
     await d.click(await d.find(".compose [aria-label='Удалить черновик']"));
@@ -124,6 +130,7 @@ export async function run() {
     await d.click(await d.until("form", () => d.find(`${page} button[role='switch'][value='order']`)));
     await d.click(await d.find(`${page} button[role='switch'][value='drafts']`));
     await d.click(await d.find(`${page} button[role='switch'][value='others_drafts']`));
+    await d.click(await d.find(`${page} button[role='switch'][value='delete_forever']`));
     await d.click(await d.find(`${page} input[name='mcp-box']`));
     await screenshot("mcp-connect");
     await d.click(await d.find(`${page} button[type=submit]`));
@@ -243,8 +250,6 @@ export async function run() {
     const mark = stamp.replaceAll(":", "");
     const own = `Записка агента ${mark}`;
     const theirs = `Записка Кэрол ${mark}`;
-    const ask = ".modal.ask[role='alertdialog']";
-    const asked = async () => (await d.findAll(ask)).length === 1;
     const deleted = "Claude Code удалил 1 черновик";
     const moved = /^Moved 1 draft to the Trash\. To take it back, call undo with action \d+\.$/;
     try {
@@ -272,9 +277,6 @@ export async function run() {
       const other = (await d.until("draft found", search, 60000, 1000)).id;
       const question = `Claude Code хочет удалить ваш черновик «${theirs}»`;
       const focused = () => d.exec("return document.activeElement?.closest('.modal.ask') ? document.activeElement.innerText.trim() : ''");
-      // A new question takes no press for its first 400 ms.
-      const ready = () =>
-        d.until("question takes a press", () => d.exec("const b = [...document.querySelectorAll(arguments[0])]; return b.length === 2 && b.every((x) => x.getAttribute('aria-disabled') === 'false')", `${ask} button`), 5000);
 
       const declining = call(token, "delete_drafts", { ids: [other] });
       declining.catch(() => {});
@@ -302,7 +304,7 @@ export async function run() {
       allowing.catch(() => {});
       await d.until("question again", asked, 15000);
       await ready();
-      await d.click(await d.until("«Разрешить»", () => d.xpath("//div[@role='alertdialog']//button[normalize-space(.)='Разрешить']")));
+      await allow();
       const allowed = await allowing;
       if (allowed.refused || !moved.test(allowed.text)) throw new Error(`ответ агенту после «Разрешить»: ${allowed.text}`);
       await toastButton(deleted);
@@ -316,6 +318,67 @@ export async function run() {
         return !rows.some((r) => r.subject === own || r.subject === theirs);
       };
       await d.until("drafts gone from the cache", left, 30000, 1000);
+    }
+  });
+
+  await step("10.10.5.4", "агент стирает письмо насовсем: только после «Разрешить», без возврата", async () => {
+    const extra = `Лишнее письмо ${stamp.replaceAll(":", "")}`;
+    const erased = "Claude Code удалил насовсем 1 письмо";
+    try {
+      helper("deliver", extra);
+      const id = (await d.until("letter found", async () => (await find(extra))[0], 60000, 1000)).id;
+
+      const declining = call(token, "delete_forever", { ids: [id] });
+      declining.catch(() => {});
+      await d.until("question", asked, 15000);
+      const title = (await textOf(`${ask} h3`)).trim();
+      if (title !== "Claude Code хочет удалить насовсем 1 письмо") throw new Error(`вопрос: «${title}»`);
+      const kv = await d.exec("return [...document.querySelectorAll(arguments[0])].map((x) => x.innerText.trim())", `${ask} .kv dt, ${ask} .kv dd`);
+      if (kv.length !== 4 || kv[0] !== "Ящик" || !kv[1].includes("carol@local.test") || kv[2] !== "Папка" || kv[3] !== "Входящие") throw new Error(`строки вопроса: ${JSON.stringify(kv)}`);
+      const line = (await textOf(`${ask} .items li`)).trim();
+      if (line !== `${extra} · Пётр Сидоров`) throw new Error(`письмо в вопросе: «${line}»`);
+      const note = (await textOf(`${ask} .note`)).trim();
+      if (note !== "Вернуть его будет нельзя. Claude Code ждёт ответа.") throw new Error(`строка под письмом: «${note}»`);
+      await ready();
+      await screenshot("mcp-erase-question");
+      await d.pressKey("\uE007");
+      const declined = await declining;
+      if (!declined.refused || !declined.text.includes("The user declined. Nothing was deleted.")) throw new Error(`ответ агенту после отказа: ${JSON.stringify(declined)}`);
+      await d.until("question closed", async () => !(await asked()), 5000);
+      if (helper("count", "INBOX", extra) !== "1") throw new Error("отклонённое письмо пропало из «Входящих» на сервере");
+
+      const allowing = call(token, "delete_forever", { ids: [id] });
+      allowing.catch(() => {});
+      await d.until("question again", asked, 15000);
+      await ready();
+      await allow();
+      const allowed = await allowing;
+      if (allowed.refused || allowed.text !== "Deleted 1 letter for good.") throw new Error(`ответ агенту после «Разрешить»: ${allowed.text}`);
+      const acts = await d.until(`toast «${erased}»`, async () => {
+        const found = await d.exec("return [...document.querySelectorAll('.toasts .toast')].filter((t) => t.innerText.includes(arguments[0])).map((t) => t.querySelectorAll('.act').length)", erased);
+        return found.length ? found : null;
+      }, 15000);
+      if (acts[0] !== 0) throw new Error("у тоста стирания есть кнопка: вернуть письмо нельзя");
+      if (helper("count", "INBOX", extra) !== "0") throw new Error("стёртое письмо осталось во «Входящих» на сервере");
+      if (helper("count", "Trash", extra) !== "0") throw new Error("стёртое письмо попало в «Корзину» на сервере");
+      await screenshot("mcp-erased", { toasts: true });
+      await openPage();
+      await d.click(await d.find(`${page} summary`));
+      const rows = await d.until("erasing in the journal", async () => {
+        const all = await d.exec("return [...document.querySelectorAll(arguments[0])].map((r) => r.innerText)", `${page} table tr`);
+        return all.some((r) => r.includes("удалил насовсем 1 письмо") && r.includes("готово")) ? all : null;
+      });
+      if (!rows.some((r) => r.includes("удалял письма насовсем") && r.includes("вы отклонили"))) throw new Error(`в журнале нет отклонённого стирания: ${JSON.stringify(rows)}`);
+      await closeSettings();
+    } finally {
+      // «Очистить Корзину» of section second counts every letter in the Trash.
+      for (const folder of ["INBOX", "Trash"]) helper("delete", folder, extra);
+      await invoke("sync_now", {});
+      const left = async () => {
+        const rows = [...(await invoke("messages", { query: { role: "inbox", limit: 2000 } })), ...(await invoke("messages", { query: { role: "trash", limit: 500 } }))];
+        return !rows.some((r) => r.subject === extra);
+      };
+      await d.until("letter gone from the cache", left, 30000, 1000);
     }
   });
 
