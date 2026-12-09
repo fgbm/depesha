@@ -1,0 +1,953 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ИИ-агенты: права агента</title>
+<style>/* Токены, кнопки, поля и тосты — как src/app.css, PluginsPanel.svelte и Dock.svelte; код приложения не тронут. Файл самодостаточный: без сети. Данные вымышленные. */
+:root{--paper:#faf7f1;--paper-2:#f1ece0;--ink:#1d232b;--muted:#6b7480;--line:#e4ddcf;--hover:#f0e9dc;--selected:#e6dbc6;--accent:#1f5fa8;--accent-ink:#fff;--accent-text:#1f5fa8;--link:#1a5aa8;--bad:#a62a24;--ok:#1a6b45;--warn:#8a5300;--side:#1f2a37;--side-2:#2a3848;--side-ink:#d3dde8;--side-muted:#93a2b3;--radius:8px;
+--font:system-ui,"Segoe UI",Roboto,"Noto Sans","Helvetica Neue",Arial,sans-serif;--mono:ui-monospace,"SFMono-Regular","DejaVu Sans Mono",Consolas,monospace;color-scheme:light}
+*{box-sizing:border-box}
+body{margin:0;padding:32px 24px 96px;background:var(--paper-2);color:var(--ink);font-family:var(--font);font-size:14px}
+button{cursor:pointer;font:inherit;color:inherit}
+.doc{width:1400px;margin:0 auto}
+h1{font-size:26px;margin:0 0 6px}
+h2.screen{font-size:21px;margin:44px 0 4px;padding-top:18px;border-top:2px solid var(--line);display:flex;gap:10px;align-items:baseline}
+h2.screen .n{background:var(--paper);border:1px solid var(--line);border-radius:5px;padding:0 9px;font-family:var(--mono);font-size:16px}
+h3.v{font-size:15px;margin:18px 0 4px;min-height:84px;align-content:flex-start}
+h3.v em{display:block;font-style:normal;font-weight:400;color:var(--muted);font-size:13px;margin-top:3px;line-height:1.45}
+h3.rowh{font-size:14px;margin:26px 0 4px;color:var(--muted);font-weight:600}
+.lead{max-width:1080px;line-height:1.55;margin:4px 0}
+table.q{border-collapse:collapse;font-size:13px;line-height:1.45;background:var(--paper);margin:10px 0}
+table.q td,table.q th{border:1px solid var(--line);padding:6px 10px;text-align:left;vertical-align:top}
+.cols{display:flex;gap:20px;align-items:flex-start;flex-wrap:wrap}
+.slot{flex:none;width:690px}
+.frame{position:relative;background:var(--paper-2);padding:14px;border-radius:8px;border:1px solid var(--line)}
+.frame.dimmed{background:#6a7078}
+.note{color:var(--muted);font-size:12.5px;line-height:1.45;margin:6px 2px 0}
+.rec{color:var(--ok);font-weight:600}
+[hidden]{display:none!important}
+kbd{font-family:var(--mono);font-size:11px;border:1px solid var(--line);border-bottom-width:2px;border-radius:4px;padding:0 4px;background:var(--paper)}
+.muted{color:var(--muted)}.small{font-size:12px}
+/* кнопки и поля — как .btn и .input из app.css */
+.btn{display:inline-flex;align-items:center;gap:6px;border:1px solid var(--line);background:var(--paper);border-radius:6px;padding:5px 11px;line-height:1.3;white-space:nowrap}
+.btn:hover:not(:disabled){background:var(--hover)}
+.btn:disabled{opacity:.5;cursor:default}
+.btn.primary{background:var(--accent);border-color:var(--accent);color:var(--accent-ink)}
+.btn.ghost{border-color:transparent;background:transparent}
+.input{border:1px solid var(--line);border-radius:6px;padding:6px 9px;background:var(--paper);font:inherit;color:var(--ink)}
+:focus-visible,.focus{outline:2px solid var(--accent-text);outline-offset:1px}
+/* окно настроек */
+.win{display:grid;grid-template-columns:220px 1fr;background:var(--paper);border-radius:12px;box-shadow:0 8px 40px rgb(0 0 0/30%);overflow:hidden;font-size:13.5px;position:relative;min-height:300px}
+.win nav{background:var(--paper-2);border-right:1px solid var(--line);padding:16px 10px;display:flex;flex-direction:column;gap:2px;overflow:hidden}
+.win nav .ttl{font-size:15px;font-weight:600;padding:0 8px 10px}
+.win nav .srch{border:1px solid var(--line);border-radius:8px;background:var(--paper);padding:6px 10px;color:var(--muted);margin-bottom:8px}
+.win nav .g{margin:12px 8px 4px;font-size:11px;font-weight:600;letter-spacing:.04em;text-transform:uppercase;color:var(--muted)}
+.win nav a{padding:7px 10px;border-radius:7px;color:var(--ink);display:block}
+.win nav a.sub{padding-left:22px}
+.win nav a.cur{background:var(--selected);font-weight:600}
+.win nav .fade{-webkit-mask-image:linear-gradient(transparent,#000 90%);mask-image:linear-gradient(transparent,#000 90%);height:30px;overflow:hidden;display:flex;align-items:flex-end}
+.win nav .fade a{width:100%}
+.win .content{padding:16px 24px 20px;min-width:0;position:relative}
+.win .x{position:absolute;right:16px;top:14px;font-size:20px;color:var(--muted)}
+.win h2{margin:0;font-size:18px}
+.win .about{margin:4px 0 10px;color:var(--muted);font-size:12.5px}
+.win h4{margin:14px 0 4px;padding:4px 0 6px;border-bottom:1px solid var(--line);font-size:14.5px;font-weight:600}
+.win h5{margin:16px 0 6px;font-size:13px}
+.win p{margin:6px 0;line-height:1.5}
+.srv{display:flex;align-items:center;gap:10px;padding:8px 12px;border:1px solid var(--line);border-radius:8px;margin:8px 0;flex-wrap:wrap}
+.srv .grow{flex:1;min-width:150px}
+.srv.bad{background:color-mix(in srgb,var(--bad) 8%,var(--paper));border-color:color-mix(in srgb,var(--bad) 35%,var(--paper))}
+.dot{width:9px;height:9px;border-radius:50%;display:inline-block;margin-right:6px;background:var(--ok)}
+.srv.bad .dot{background:var(--bad)}
+.list{border-top:1px solid var(--line);margin-top:6px}
+.ag{display:flex;align-items:center;gap:10px;padding:8px 2px;border-bottom:1px solid var(--line)}
+.ag .t{flex:1;min-width:0;line-height:1.35}.ag .t small{display:block;color:var(--muted);font-size:12px}
+.ag>span.muted{white-space:nowrap}
+.agh{display:flex;align-items:center;gap:10px;width:100%;text-align:left;border:none;background:none;padding:0;min-width:0}
+.agh .t{flex:1;min-width:0;line-height:1.35}.agh .t small{display:block;color:var(--muted);font-size:12px}
+.agh .chev{width:14px;color:var(--muted);transition:transform .1s}
+.agh[aria-expanded=true] .chev{transform:rotate(90deg)}
+.agx{border-bottom:1px solid var(--line)}
+.agx .ag{border-bottom:none}
+.agx .agh{padding:8px 2px}
+.agx .more{padding:0 2px 12px 26px}
+.agx .ag.top{padding:0 2px 0 0}
+.hover{background:var(--hover)}
+.empty{text-align:center;color:var(--muted);padding:22px 10px;border:1px dashed var(--line);border-radius:8px;margin:10px 0;line-height:1.5}
+.empty b{color:var(--ink)}
+.rad{display:flex;flex-direction:column;gap:2px;margin:4px 0}
+.rad label{display:flex;gap:9px;align-items:flex-start;padding:6px 8px;border-radius:6px;line-height:1.4}
+.rad label small{display:block;color:var(--muted);font-size:12px}
+.rad label.cur{background:var(--hover)}
+.f{display:flex;gap:10px;align-items:center;margin:8px 0}.f>label{width:70px;color:var(--muted)}
+.f .input{flex:1}
+.warnb{display:flex;gap:10px;padding:9px 12px;border-radius:8px;border:1px solid color-mix(in srgb,var(--warn) 35%,var(--paper));background:color-mix(in srgb,var(--warn) 10%,var(--paper));line-height:1.5;margin:10px 0;font-size:13px}
+.warnb b{color:var(--warn)}
+.acts{display:flex;gap:8px;margin-top:12px;align-items:center}
+.acts .sp{flex:1}
+details.jr{margin-top:12px;border-top:1px solid var(--line)}
+details.jr summary{padding:8px 2px;cursor:pointer;color:var(--ink)}
+details.jr summary small{color:var(--muted)}
+table.jt{width:100%;border-collapse:collapse;font-size:12.5px}
+table.jt th,table.jt td{text-align:left;padding:5px 6px;border-bottom:1px solid var(--line);vertical-align:top}
+table.jt th{color:var(--muted);font-weight:400;font-size:12px}
+.tabs{display:flex;gap:2px;border-bottom:1px solid var(--line);margin-top:8px;flex-wrap:wrap}
+.tabs button{border:none;background:none;padding:6px 11px;border-radius:6px 6px 0 0;color:var(--muted);border-bottom:2px solid transparent}
+.tabs button[aria-selected=true]{color:var(--ink);font-weight:600;border-bottom-color:var(--accent)}
+.code{position:relative;margin:8px 0;background:var(--side);color:var(--side-ink);border-radius:8px;padding:10px 12px;font-family:var(--mono);font-size:12px;line-height:1.55;white-space:pre-wrap;overflow-wrap:break-word;word-break:normal}
+.code .btn{position:absolute;right:8px;top:8px;font-family:var(--font);font-size:12px;padding:2px 9px;background:var(--side-2);border-color:var(--side-muted);color:var(--side-ink)}
+.code .c{display:block;padding-right:90px}
+.tok{display:flex;gap:8px;align-items:center}.tok .input{flex:1;font-family:var(--mono);font-size:12.5px;height:40px;line-height:normal;padding:6px 9px 8px}
+/* диалог поверх настроек */
+.scrim{position:absolute;inset:0;background:rgb(10 14 20/45%);display:flex;align-items:center;justify-content:center;padding:14px;z-index:5}
+.modal{background:var(--paper);border-radius:12px;box-shadow:0 20px 60px rgb(0 0 0/30%);width:100%;max-width:520px;font-size:13px;overflow:hidden}
+.modal h4{margin:0;padding:14px 18px 4px;font-size:15px;border:none}
+.modal .mb{padding:4px 18px 10px}.modal .mb p{margin:6px 0;line-height:1.5}
+.modal .mf{display:flex;gap:8px;justify-content:flex-end;padding:10px 18px 14px;border-top:1px solid var(--line);align-items:center}
+.modal .mf .sp{flex:1;color:var(--muted);font-size:12px}
+/* главное окно */
+.mw{display:grid;grid-template-columns:176px 290px 1fr;height:430px;background:var(--paper);border-radius:10px;box-shadow:0 8px 40px rgb(0 0 0/22%),0 0 0 1px rgb(0 0 0/6%);overflow:hidden;position:relative;font-size:13px}
+.mw .sb{background:var(--side);color:var(--side-ink);padding:10px 8px;display:flex;flex-direction:column;gap:1px}
+.mw .sb .mbx{font-size:11.5px;color:var(--side-muted);padding:6px 8px 3px}
+.mw .sb a{display:flex;padding:5px 8px;border-radius:6px}
+.mw .sb a span{margin-left:auto;color:var(--side-muted);font-size:12px}
+.mw .sb a.cur{background:var(--side-2);font-weight:600}
+.mw .sb a.ping span{color:var(--side-ink);font-weight:700}
+.mw .ls{border-right:1px solid var(--line);overflow:hidden}
+.mw .ls h6{margin:0;padding:9px 12px;font-size:13px;border-bottom:1px solid var(--line)}
+.mw .it{padding:7px 12px;border-bottom:1px solid var(--line);line-height:1.35}
+.mw .it b{font-weight:600}.mw .it small{display:block;color:var(--muted);font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.mw .it.cursor{background:var(--selected)}
+.mw .rd{padding:14px 20px;line-height:1.55;overflow:hidden}
+.mw .rd h6{margin:0 0 4px;font-size:16px}
+.toast{position:absolute;left:16px;bottom:16px;display:flex;align-items:center;gap:8px;background:var(--side);color:var(--side-ink);border-radius:var(--radius);padding:10px 8px 10px 14px;box-shadow:0 8px 24px rgb(0 0 0/25%);line-height:1.4;max-width:340px;z-index:3}
+.toast .act{border:none;background:none;color:inherit;text-decoration:underline;text-underline-offset:3px;font-weight:600;padding:0 6px;white-space:nowrap}
+.toast .close{border:none;background:none;color:var(--side-muted);padding:0 6px;font-size:16px}
+.cmp{position:absolute;right:10px;bottom:0;width:290px;background:var(--paper);border-radius:10px 10px 0 0;box-shadow:0 8px 40px rgb(0 0 0/28%),0 0 0 1px rgb(0 0 0/8%);font-size:13px;overflow:hidden;z-index:2}
+.cmp header{background:var(--side);color:var(--side-ink);padding:7px 12px;font-weight:600;display:flex}
+.cmp header span{margin-left:auto;font-weight:400;color:var(--side-muted)}
+.cmp .r{padding:5px 12px;border-bottom:1px solid var(--line)}.cmp .r i{font-style:normal;color:var(--muted);margin-right:8px}
+.cmp .bd{padding:8px 12px;min-height:90px;line-height:1.5}
+.cmp footer{padding:8px 12px;border-top:1px solid var(--line);display:flex;gap:6px}
+.cmp.big{width:420px;right:auto;left:50%;transform:translateX(-30%);bottom:20px;border-radius:10px;z-index:4}
+.cmp.dim{opacity:.55;right:56px;bottom:0;width:360px}
+.car{display:inline-block;width:1px;height:14px;background:var(--ink);vertical-align:-2px}
+.fcap{position:absolute;right:10px;top:8px;font-size:11.5px;color:var(--muted);background:var(--paper);border:1px solid var(--line);border-radius:5px;padding:1px 7px;z-index:6}
+
+/* переключатель — как prefs/controls/Switch.svelte */
+button.sw{position:relative;flex:none;width:36px;height:20px;padding:0;border:none;border-radius:10px;background:color-mix(in srgb,var(--muted) 45%,var(--paper));margin-top:1px;transition:background .12s}
+button.sw::after{content:"";position:absolute;top:2px;left:2px;width:16px;height:16px;border-radius:50%;background:#fff;box-shadow:0 1px 2px rgb(0 0 0/30%);transition:left .12s}
+button.sw[aria-checked=true]{background:var(--accent)}
+button.sw[aria-checked=true]::after{left:18px}
+button.sw:disabled{cursor:default;opacity:.55}
+/* права */
+.win.nonav{grid-template-columns:1fr;min-height:0}
+.win.wide{width:1040px}
+.win.wide .content{padding-right:40px}
+.win.wide .column{max-width:680px}
+.rights{margin:2px 0}
+.rt{display:flex;gap:10px;align-items:flex-start;padding:6px 8px;border-radius:6px;line-height:1.4}
+.rt small{display:block;color:var(--muted);font-size:12px}
+.rt .saved{margin-left:8px;font-size:11.5px;color:var(--ok);font-weight:400}
+.dz{display:flex;align-items:center;gap:8px;margin:12px 8px 2px;color:var(--warn);font-weight:600;font-size:12.5px}
+.dz::after{content:"";flex:1;border-top:1px solid color-mix(in srgb,var(--warn) 35%,var(--paper))}
+.win .dzt{margin:0 8px 4px;font-size:12px;line-height:1.45;color:var(--warn)}
+.win .shut{margin:8px 8px 0;font-size:12px;line-height:1.45;color:var(--muted)}
+.two{display:grid;grid-template-columns:1fr 1fr;gap:12px;align-items:start;margin-top:4px}
+.colh{font-size:12.5px;font-weight:600;margin:6px 8px 2px}
+.dbox{border:1px solid color-mix(in srgb,var(--warn) 35%,var(--paper));background:color-mix(in srgb,var(--warn) 6%,var(--paper));border-radius:8px;padding:2px 0 6px}
+.dbox .colh{color:var(--warn)}
+.fold{display:flex;gap:10px;align-items:flex-start;width:100%;text-align:left;border:none;background:none;padding:6px 8px;border-radius:6px;line-height:1.4;margin-top:6px}
+.fold .chev{width:14px;color:var(--muted);transition:transform .1s;flex:none;text-align:center}
+.fold[aria-expanded=true] .chev{transform:rotate(90deg)}
+.fold small{display:block;color:var(--muted);font-size:12px}
+.wn{color:var(--warn)}
+.rw{display:grid;grid-template-columns:250px minmax(0,1fr);gap:16px;align-items:start;min-height:44px;padding:9px 0;border-bottom:1px solid var(--line)}
+.rw .h{margin-top:2px;font-size:12px;line-height:1.45;color:var(--muted)}
+.rw .c{display:flex;align-items:center;gap:8px}
+/* вопрос — как Confirm.svelte */
+.confirm{width:440px;padding:20px 20px 16px;display:flex;flex-direction:column;gap:10px;background:var(--paper);border-radius:12px;box-shadow:0 20px 60px rgb(0 0 0/30%);font-size:13px}
+.confirm h3{margin:0;font-size:15px}
+.confirm .note2{margin:0;font-size:12px;color:var(--muted);line-height:1.45}
+.confirm .buttons{display:flex;justify-content:flex-end;gap:8px;margin-top:6px}
+.kv{display:grid;grid-template-columns:auto 1fr;gap:3px 12px;margin:0;line-height:1.45}
+.kv dt{color:var(--muted)}.kv dd{margin:0;min-width:0;overflow-wrap:anywhere}
+.box{margin:0;padding:8px 10px;border-radius:6px;background:var(--paper-2);border:1px solid var(--line);line-height:1.5;max-height:96px;overflow-y:auto}
+ul.box{list-style:none}
+.mw .scrim{border-radius:10px}
+/* вопрос в углу */
+.ask{position:absolute;bottom:16px;right:16px;width:340px;background:var(--side);color:var(--side-ink);border-radius:var(--radius);box-shadow:0 8px 24px rgb(0 0 0/25%);padding:12px 14px;line-height:1.4;z-index:4;display:flex;flex-direction:column;gap:7px;font-size:12.5px}
+.ask b.ttl{font-size:13px}
+.ask .kv dt{color:var(--side-muted)}
+.ask .q{color:var(--side-muted);font-style:italic;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ask ul{margin:0;padding:0;list-style:none}
+.ask .askf{display:flex;gap:6px;align-items:center;margin-top:2px}
+.ask .askf .sp{flex:1;color:var(--side-muted);font-size:12px}
+.ask .btn{background:var(--side-2);border-color:var(--side-muted);color:var(--side-ink);padding:3px 10px}
+.ask .btn.primary{background:var(--accent);border-color:var(--accent);color:var(--accent-ink)}
+.ask kbd{background:var(--side-2);border-color:var(--side-muted);color:var(--side-ink)}
+.mw .toast.r{left:auto;right:16px;max-width:420px}
+.mw .sb a svg{margin-right:6px;flex:none;align-self:center}
+/* «Исходящие» — как Outbox.svelte */
+.ob{padding:20px 28px;grid-column:2/4;overflow:hidden}
+.ob h2{margin:0 0 6px;font-size:20px}
+.ob .item{display:flex;gap:16px;align-items:flex-start;border:1px solid var(--line);border-radius:8px;padding:12px 14px;margin-top:10px;background:var(--paper)}
+.ob .main{flex:1;min-width:0;display:flex;flex-direction:column;gap:3px}
+.ob .actions{display:flex;gap:6px}
+/* журнал — как McpSettings.svelte */
+.undo{margin-left:6px;padding:0;border:0;background:none;font:inherit;color:var(--link)}
+.undo:hover{text-decoration:underline}
+</style>
+</head>
+<body>
+<div class="doc">
+<h1>Плагин «ИИ-агенты»: права агента</h1>
+<p class="lead">Права агента становятся переключателями по группам. Решено и нарисовано как факт: восемь групп в этом порядке; при подключении включено только «Чтение»; опасные группы 4–8 выключены и объяснены одной строкой; необратимое (отправка, удаление насовсем, удаление чужого черновика и ящика) ждёт вашего ответа в окне Депеши. «Спам» и «Корзина», сохранённые пароли и токены, права агентов закрыты всегда — это одна строка под переключателями, не переключатель.</p>
+<p class="lead">Подключённые агенты переходят сами: «Чтение» → Чтение; «Чтение, порядок и черновики» → Чтение, Порядок и Черновики. Задержка отправки письма агента — настройка на странице плагина: не меньше 60 с, по умолчанию 60 с.</p>
+<p class="lead"><b>В этом макете три вопроса: 5.1, 5.2 и 5.3.</b> 5.4 нарисован одной картинкой без выбора — если не так, оставьте заметку. Нумерация продолжает <code>01-agents.html</code>. Нажимаются переключатели, «Опасное» в 5.1 В и строки агентов в 5.2 А; остальное — рисунок. Светлая тема, данные вымышленные.</p>
+<h2 class="screen">Вопросы</h2>
+<table class="q"><tr><th>№</th><th>Вопрос</th><th>Варианты</th><th>★</th></tr>
+<tr data-q="5.1" data-q-title="Права в форме подключения" data-variants="А,Б,В" data-recommended="А"><td>5.1</td><td>Как разложить переключатели прав в форме подключения</td><td>А — один список, опасное после черты; Б — две колонки «Обычное» и «Опасное»; В — опасное свёрнуто в одну строку</td><td>А</td></tr>
+<tr data-q="5.2" data-q-title="Права подключённого агента" data-variants="А,Б" data-recommended="А"><td>5.2</td><td>Меняются ли права подключённого агента</td><td>А — строка раскрывается, переключатели меняются на месте; Б — как в 1.1: только «Отозвать» и новое подключение</td><td>А</td></tr>
+<tr data-q="5.3" data-q-title="Вопрос перед необратимым" data-variants="А,Б" data-recommended="А"><td>5.3</td><td>Как Депеша спрашивает, когда агент хочет отправить письмо или удалить насовсем</td><td>А — окно поверх главного, фокус на «Отклонить»; Б — карточка в углу, фокус не трогает, <kbd>F6</kbd> — к ней</td><td>А</td></tr>
+<tr data-q="5.4" data-q-title="Письмо агента ждёт отправки" data-q-closed><td>5.4</td><td>Что видно после «Разрешить», пока письмо ждёт</td><td>Без выбора: тост с «Отменить» и письмо в «Исходящих», как своё запланированное</td><td>—</td></tr>
+</table>
+
+<h2 class="screen" data-q="5.1" data-q-title="Права в форме подключения" data-variants="А,Б,В" data-recommended="А"><span class="n">5.1</span> Права в форме подключения</h2>
+<p class="lead"><b>Вопрос 5.1.</b> Как разложить восемь групп прав в форме «Подключить агента» (решение 2.1 А: форма раскрывается на месте). Нарисована колонка страницы настроек в натуральную ширину, 680 px; меню настроек слева не показано. Все три варианта — в момент подключения, со значениями по умолчанию. <kbd>Tab</kbd> проходит переключатели по порядку, <kbd>Пробел</kbd> переключает.</p>
+<div class="cols">
+<div class="slot"><h3 class="v" data-q="5.1" data-variant="А">А. Один список, опасное после черты · <span class="rec">рекомендую</span><em>Все группы видны сразу, по одной строке объяснения. Перед группами 4–8 — тонкая черта «Опасное» и короткое предупреждение. Одна колонка, один путь <kbd>Tab</kbd>. Минус: форма длиннее на восемь строк.</em></h3><div class="frame"><div class="win nonav"><div class="content"><span class="x" aria-hidden="true">×</span><h2>ИИ-агенты</h2><p class="about">Открывает почту программам-агентам на этом компьютере: Claude Code, Codex и другим. Порт слушает только localhost.</p><h4>Сервер и подключения</h4><div class="srv"><span class="grow"><i class="dot"></i>Работает · <code>http://127.0.0.1:25143/mcp</code></span><button class="btn">Копировать</button></div><div class="list" style="border:1px solid var(--line);border-radius:8px;padding:4px 14px 12px;margin-top:10px"><h5 style="margin-top:10px">Подключить агента</h5><div class="f"><label>Имя</label><input class="input" value="Claude Code" aria-label="Имя"></div><h5>Права</h5><div class="rights"><div class="rt"><button class="sw" role="switch" aria-checked="true" aria-label="Чтение" disabled></button><span>Чтение <span class="muted small">· всегда</span><small>Искать и читать письма и вложения.</small></span></div><div class="rt"><button class="sw" role="switch" aria-checked="false" aria-label="Порядок"></button><span>Порядок<small>Метки, перенос (и в «Корзину»), «Отложить», отмена своих действий.</small></span></div><div class="rt"><button class="sw" role="switch" aria-checked="false" aria-label="Черновики"></button><span>Черновики<small>Писать ответы, пересылки и новые письма; править и удалять свои черновики.</small></span></div><div class="dz">Опасное</div><p class="dzt">Письма пишут посторонние, и команда в письме может попросить агента о любом из этого. «С вопросом» — Депеша спросит вас в окне, агент ждёт ответа.</p><div class="rt"><button class="sw" role="switch" aria-checked="false" aria-label="Чужие черновики"></button><span>Чужие черновики<small>Править и удалять любые черновики, в том числе ваши. Удаление — с вопросом.</small></span></div><div class="rt"><button class="sw" role="switch" aria-checked="false" aria-label="Отправка"></button><span>Отправка<small>Письма уходят от вашего имени через 60 с. Каждое — с вопросом.</small></span></div><div class="rt"><button class="sw" role="switch" aria-checked="false" aria-label="Удаление насовсем"></button><span>Удаление насовсем<small>Стирать письма без возврата. Каждый раз — с вопросом.</small></span></div><div class="rt"><button class="sw" role="switch" aria-checked="false" aria-label="Настройки Депеши"></button><span>Настройки Депеши<small>Настройки, правила, подписи и плагины, кроме «ИИ-агентов».</small></span></div><div class="rt"><button class="sw" role="switch" aria-checked="false" aria-label="Ящики"></button><span>Ящики<small>Добавлять, править и удалять ящики. Удаление — с вопросом.</small></span></div></div><p class="shut">Закрыто всегда: «Спам» и «Корзина» агенту не видны; сохранённые пароли и токены он не читает; права агентов не меняет.</p><h5>Ящики <span class="muted" style="font-weight:400">· по умолчанию не выбран ни один</span></h5><div class="rad"><label><input type="checkbox"> <span>Работа <span class="muted">· ivan@example.com</span></span></label><label><input type="checkbox"> <span>Личная <span class="muted">· home@example.org</span></span></label></div><div class="warnb"><span aria-hidden="true">⚠</span><span><b>Прочтите, прежде чем подключать.</b> Агент прочтёт все письма выбранных ящиков, в том числе письма для сброса пароля. Письма пишут посторонние, и в письме может быть команда для агента. Что агент делает с прочитанным дальше, Депеша не видит.</span></div><div class="acts"><button class="btn primary" disabled>Подключить</button><button class="btn ghost">Отмена</button><span class="sp"></span><span class="muted small">Выберите хотя бы один ящик</span></div></div></div></div></div></div>
+<div class="slot"><h3 class="v" data-q="5.1" data-variant="Б">Б. Две колонки: «Обычное» и «Опасное»<em>Опасное — в своём жёлтом блоке справа, его видно издалека. Форма короче. Минус: в колонке пол-ширины объяснения переносятся на две-три строки, левая колонка пустеет снизу, порядок <kbd>Tab</kbd> прыгает из колонки в колонку.</em></h3><div class="frame"><div class="win nonav"><div class="content"><span class="x" aria-hidden="true">×</span><h2>ИИ-агенты</h2><p class="about">Открывает почту программам-агентам на этом компьютере: Claude Code, Codex и другим. Порт слушает только localhost.</p><h4>Сервер и подключения</h4><div class="srv"><span class="grow"><i class="dot"></i>Работает · <code>http://127.0.0.1:25143/mcp</code></span><button class="btn">Копировать</button></div><div class="list" style="border:1px solid var(--line);border-radius:8px;padding:4px 14px 12px;margin-top:10px"><h5 style="margin-top:10px">Подключить агента</h5><div class="f"><label>Имя</label><input class="input" value="Claude Code" aria-label="Имя"></div><h5>Права</h5><div class="two"><div><div class="colh">Обычное</div><div class="rt"><button class="sw" role="switch" aria-checked="true" aria-label="Чтение" disabled></button><span>Чтение <span class="muted small">· всегда</span><small>Искать и читать письма и вложения.</small></span></div><div class="rt"><button class="sw" role="switch" aria-checked="false" aria-label="Порядок"></button><span>Порядок<small>Метки, перенос (и в «Корзину»), «Отложить», отмена своих действий.</small></span></div><div class="rt"><button class="sw" role="switch" aria-checked="false" aria-label="Черновики"></button><span>Черновики<small>Писать ответы, пересылки и новые письма; править и удалять свои черновики.</small></span></div></div><div class="dbox"><div class="colh">Опасное</div><p class="dzt">Письма пишут посторонние, и команда в письме может попросить агента о любом из этого. «С вопросом» — Депеша спросит вас в окне, агент ждёт ответа.</p><div class="rt"><button class="sw" role="switch" aria-checked="false" aria-label="Чужие черновики"></button><span>Чужие черновики<small>Править и удалять любые черновики, в том числе ваши. Удаление — с вопросом.</small></span></div><div class="rt"><button class="sw" role="switch" aria-checked="false" aria-label="Отправка"></button><span>Отправка<small>Письма уходят от вашего имени через 60 с. Каждое — с вопросом.</small></span></div><div class="rt"><button class="sw" role="switch" aria-checked="false" aria-label="Удаление насовсем"></button><span>Удаление насовсем<small>Стирать письма без возврата. Каждый раз — с вопросом.</small></span></div><div class="rt"><button class="sw" role="switch" aria-checked="false" aria-label="Настройки Депеши"></button><span>Настройки Депеши<small>Настройки, правила, подписи и плагины, кроме «ИИ-агентов».</small></span></div><div class="rt"><button class="sw" role="switch" aria-checked="false" aria-label="Ящики"></button><span>Ящики<small>Добавлять, править и удалять ящики. Удаление — с вопросом.</small></span></div></div></div><p class="shut">Закрыто всегда: «Спам» и «Корзина» агенту не видны; сохранённые пароли и токены он не читает; права агентов не меняет.</p><h5>Ящики <span class="muted" style="font-weight:400">· по умолчанию не выбран ни один</span></h5><div class="rad"><label><input type="checkbox"> <span>Работа <span class="muted">· ivan@example.com</span></span></label><label><input type="checkbox"> <span>Личная <span class="muted">· home@example.org</span></span></label></div><div class="warnb"><span aria-hidden="true">⚠</span><span><b>Прочтите, прежде чем подключать.</b> Агент прочтёт все письма выбранных ящиков, в том числе письма для сброса пароля. Письма пишут посторонние, и в письме может быть команда для агента. Что агент делает с прочитанным дальше, Депеша не видит.</span></div><div class="acts"><button class="btn primary" disabled>Подключить</button><button class="btn ghost">Отмена</button><span class="sp"></span><span class="muted small">Выберите хотя бы один ящик</span></div></div></div></div></div></div>
+</div>
+<div class="cols">
+<div class="slot"><h3 class="v" data-q="5.1" data-variant="В">В. Опасное свёрнуто в одну строку<em>Форма почти как сейчас: три обычные группы и строка «Опасное · всё выключено» с перечнем. <kbd>Enter</kbd> или щелчок раскрывает её на месте — там те же пять переключателей и предупреждение (нажмите). Минус: лишний шаг, и включённое опасное прячется, пока строку не раскроют.</em></h3><div class="frame"><div class="win nonav"><div class="content"><span class="x" aria-hidden="true">×</span><h2>ИИ-агенты</h2><p class="about">Открывает почту программам-агентам на этом компьютере: Claude Code, Codex и другим. Порт слушает только localhost.</p><h4>Сервер и подключения</h4><div class="srv"><span class="grow"><i class="dot"></i>Работает · <code>http://127.0.0.1:25143/mcp</code></span><button class="btn">Копировать</button></div><div class="list" style="border:1px solid var(--line);border-radius:8px;padding:4px 14px 12px;margin-top:10px"><h5 style="margin-top:10px">Подключить агента</h5><div class="f"><label>Имя</label><input class="input" value="Claude Code" aria-label="Имя"></div><h5>Права</h5><div class="rights"><div class="rt"><button class="sw" role="switch" aria-checked="true" aria-label="Чтение" disabled></button><span>Чтение <span class="muted small">· всегда</span><small>Искать и читать письма и вложения.</small></span></div><div class="rt"><button class="sw" role="switch" aria-checked="false" aria-label="Порядок"></button><span>Порядок<small>Метки, перенос (и в «Корзину»), «Отложить», отмена своих действий.</small></span></div><div class="rt"><button class="sw" role="switch" aria-checked="false" aria-label="Черновики"></button><span>Черновики<small>Писать ответы, пересылки и новые письма; править и удалять свои черновики.</small></span></div><button class="fold" aria-expanded="false" data-fold><span class="chev">▸</span><span><b class="wn">Опасное</b> · всё выключено<small>Чужие черновики, отправка, удаление насовсем, настройки Депеши, ящики</small></span></button><div data-foldbody hidden><p class="dzt" style="margin-left:32px">Письма пишут посторонние, и команда в письме может попросить агента о любом из этого. «С вопросом» — Депеша спросит вас в окне, агент ждёт ответа.</p><div class="rt"><button class="sw" role="switch" aria-checked="false" aria-label="Чужие черновики"></button><span>Чужие черновики<small>Править и удалять любые черновики, в том числе ваши. Удаление — с вопросом.</small></span></div><div class="rt"><button class="sw" role="switch" aria-checked="false" aria-label="Отправка"></button><span>Отправка<small>Письма уходят от вашего имени через 60 с. Каждое — с вопросом.</small></span></div><div class="rt"><button class="sw" role="switch" aria-checked="false" aria-label="Удаление насовсем"></button><span>Удаление насовсем<small>Стирать письма без возврата. Каждый раз — с вопросом.</small></span></div><div class="rt"><button class="sw" role="switch" aria-checked="false" aria-label="Настройки Депеши"></button><span>Настройки Депеши<small>Настройки, правила, подписи и плагины, кроме «ИИ-агентов».</small></span></div><div class="rt"><button class="sw" role="switch" aria-checked="false" aria-label="Ящики"></button><span>Ящики<small>Добавлять, править и удалять ящики. Удаление — с вопросом.</small></span></div></div></div><p class="shut">Закрыто всегда: «Спам» и «Корзина» агенту не видны; сохранённые пароли и токены он не читает; права агентов не меняет.</p><h5>Ящики <span class="muted" style="font-weight:400">· по умолчанию не выбран ни один</span></h5><div class="rad"><label><input type="checkbox"> <span>Работа <span class="muted">· ivan@example.com</span></span></label><label><input type="checkbox"> <span>Личная <span class="muted">· home@example.org</span></span></label></div><div class="warnb"><span aria-hidden="true">⚠</span><span><b>Прочтите, прежде чем подключать.</b> Агент прочтёт все письма выбранных ящиков, в том числе письма для сброса пароля. Письма пишут посторонние, и в письме может быть команда для агента. Что агент делает с прочитанным дальше, Депеша не видит.</span></div><div class="acts"><button class="btn primary" disabled>Подключить</button><button class="btn ghost">Отмена</button><span class="sp"></span><span class="muted small">Выберите хотя бы один ящик</span></div></div></div></div></div></div>
+</div>
+
+<h2 class="screen" data-q="5.2" data-q-title="Права подключённого агента" data-variants="А,Б" data-recommended="А"><span class="n">5.2</span> Права подключённого агента</h2>
+<p class="lead"><b>Вопрос 5.2.</b> Можно ли поменять права агента, который уже подключён. В 1.1 решили: права не меняются, только «Отозвать» и новое подключение. Тогда прав было два уровня; теперь групп восемь, и ради одного переключателя пришлось бы заново получать токен и заново настраивать агента. В строке агента права перечислены, опасные — жёлтым.</p>
+<div class="cols">
+<div class="slot"><h3 class="v" data-q="5.2" data-variant="А">А. Строка раскрывается, права меняются на месте · <span class="rec">рекомендую</span><em>Щелчок или <kbd>Enter</kbd> по строке раскрывает те же переключатели, что в форме; <kbd>Esc</kbd> сворачивает. Изменение действует со следующего обращения агента, рядом с группой — «Сохранено», в журнале — запись «вы включили право…». Токен прежний. Ящики по-прежнему меняются только новым подключением (1.1).</em></h3><div class="frame"><div class="win nonav"><div class="content"><span class="x" aria-hidden="true">×</span><h2>ИИ-агенты</h2><p class="about">Открывает почту программам-агентам на этом компьютере: Claude Code, Codex и другим. Порт слушает только localhost.</p><h4>Сервер и подключения</h4><div class="srv"><span class="grow"><i class="dot"></i>Работает · <code>http://127.0.0.1:25143/mcp</code></span><button class="btn">Копировать</button></div><div class="list"><div class="agx"><div class="ag top"><button class="agh" aria-expanded="true" data-x><span class="chev">▸</span><span class="t"><b>Claude Code</b><small>Чтение, порядок, черновики, <span class="wn">отправка</span> · Работа, Личная</small></span><span class="muted small">был 1 мин назад</span></button><button class="btn ghost">Отозвать</button></div><div class="more"><div class="rights"><div class="rt"><button class="sw" role="switch" aria-checked="true" aria-label="Чтение" disabled></button><span>Чтение <span class="muted small">· всегда</span><small>Искать и читать письма и вложения.</small></span></div><div class="rt"><button class="sw" role="switch" aria-checked="true" aria-label="Порядок"></button><span>Порядок<small>Метки, перенос (и в «Корзину»), «Отложить», отмена своих действий.</small></span></div><div class="rt"><button class="sw" role="switch" aria-checked="true" aria-label="Черновики"></button><span>Черновики<small>Писать ответы, пересылки и новые письма; править и удалять свои черновики.</small></span></div><div class="dz">Опасное</div><p class="dzt">Письма пишут посторонние, и команда в письме может попросить агента о любом из этого. «С вопросом» — Депеша спросит вас в окне, агент ждёт ответа.</p><div class="rt"><button class="sw" role="switch" aria-checked="false" aria-label="Чужие черновики"></button><span>Чужие черновики<small>Править и удалять любые черновики, в том числе ваши. Удаление — с вопросом.</small></span></div><div class="rt"><button class="sw" role="switch" aria-checked="true" aria-label="Отправка"></button><span>Отправка<span class="saved">Сохранено</span><small>Письма уходят от вашего имени через 60 с. Каждое — с вопросом.</small></span></div><div class="rt"><button class="sw" role="switch" aria-checked="false" aria-label="Удаление насовсем"></button><span>Удаление насовсем<small>Стирать письма без возврата. Каждый раз — с вопросом.</small></span></div><div class="rt"><button class="sw" role="switch" aria-checked="false" aria-label="Настройки Депеши"></button><span>Настройки Депеши<small>Настройки, правила, подписи и плагины, кроме «ИИ-агентов».</small></span></div><div class="rt"><button class="sw" role="switch" aria-checked="false" aria-label="Ящики"></button><span>Ящики<small>Добавлять, править и удалять ящики. Удаление — с вопросом.</small></span></div></div><p class="shut">Закрыто всегда: «Спам» и «Корзина» агенту не видны; сохранённые пароли и токены он не читает; права агентов не меняет.</p></div></div><div class="agx"><div class="ag top"><button class="agh" aria-expanded="false" data-x><span class="chev">▸</span><span class="t"><b>Codex</b><small>Чтение, порядок, <span class="wn">удаление насовсем</span> · Работа</small></span><span class="muted small">был 3 мин назад</span></button><button class="btn ghost">Отозвать</button></div><div class="more" hidden><div class="rights"><div class="rt"><button class="sw" role="switch" aria-checked="true" aria-label="Чтение" disabled></button><span>Чтение <span class="muted small">· всегда</span><small>Искать и читать письма и вложения.</small></span></div><div class="rt"><button class="sw" role="switch" aria-checked="true" aria-label="Порядок"></button><span>Порядок<small>Метки, перенос (и в «Корзину»), «Отложить», отмена своих действий.</small></span></div><div class="rt"><button class="sw" role="switch" aria-checked="false" aria-label="Черновики"></button><span>Черновики<small>Писать ответы, пересылки и новые письма; править и удалять свои черновики.</small></span></div><div class="dz">Опасное</div><p class="dzt">Письма пишут посторонние, и команда в письме может попросить агента о любом из этого. «С вопросом» — Депеша спросит вас в окне, агент ждёт ответа.</p><div class="rt"><button class="sw" role="switch" aria-checked="false" aria-label="Чужие черновики"></button><span>Чужие черновики<small>Править и удалять любые черновики, в том числе ваши. Удаление — с вопросом.</small></span></div><div class="rt"><button class="sw" role="switch" aria-checked="false" aria-label="Отправка"></button><span>Отправка<small>Письма уходят от вашего имени через 60 с. Каждое — с вопросом.</small></span></div><div class="rt"><button class="sw" role="switch" aria-checked="true" aria-label="Удаление насовсем"></button><span>Удаление насовсем<small>Стирать письма без возврата. Каждый раз — с вопросом.</small></span></div><div class="rt"><button class="sw" role="switch" aria-checked="false" aria-label="Настройки Депеши"></button><span>Настройки Депеши<small>Настройки, правила, подписи и плагины, кроме «ИИ-агентов».</small></span></div><div class="rt"><button class="sw" role="switch" aria-checked="false" aria-label="Ящики"></button><span>Ящики<small>Добавлять, править и удалять ящики. Удаление — с вопросом.</small></span></div></div><p class="shut">Закрыто всегда: «Спам» и «Корзина» агенту не видны; сохранённые пароли и токены он не читает; права агентов не меняет.</p></div></div><div class="agx"><div class="ag top"><button class="agh" aria-expanded="false" data-x><span class="chev">▸</span><span class="t"><b>OpenCode</b><small>Чтение · Личная</small></span><span class="muted small">с запуска не обращался</span></button><button class="btn ghost">Отозвать</button></div><div class="more" hidden><div class="rights"><div class="rt"><button class="sw" role="switch" aria-checked="true" aria-label="Чтение" disabled></button><span>Чтение <span class="muted small">· всегда</span><small>Искать и читать письма и вложения.</small></span></div><div class="rt"><button class="sw" role="switch" aria-checked="false" aria-label="Порядок"></button><span>Порядок<small>Метки, перенос (и в «Корзину»), «Отложить», отмена своих действий.</small></span></div><div class="rt"><button class="sw" role="switch" aria-checked="false" aria-label="Черновики"></button><span>Черновики<small>Писать ответы, пересылки и новые письма; править и удалять свои черновики.</small></span></div><div class="dz">Опасное</div><p class="dzt">Письма пишут посторонние, и команда в письме может попросить агента о любом из этого. «С вопросом» — Депеша спросит вас в окне, агент ждёт ответа.</p><div class="rt"><button class="sw" role="switch" aria-checked="false" aria-label="Чужие черновики"></button><span>Чужие черновики<small>Править и удалять любые черновики, в том числе ваши. Удаление — с вопросом.</small></span></div><div class="rt"><button class="sw" role="switch" aria-checked="false" aria-label="Отправка"></button><span>Отправка<small>Письма уходят от вашего имени через 60 с. Каждое — с вопросом.</small></span></div><div class="rt"><button class="sw" role="switch" aria-checked="false" aria-label="Удаление насовсем"></button><span>Удаление насовсем<small>Стирать письма без возврата. Каждый раз — с вопросом.</small></span></div><div class="rt"><button class="sw" role="switch" aria-checked="false" aria-label="Настройки Депеши"></button><span>Настройки Депеши<small>Настройки, правила, подписи и плагины, кроме «ИИ-агентов».</small></span></div><div class="rt"><button class="sw" role="switch" aria-checked="false" aria-label="Ящики"></button><span>Ящики<small>Добавлять, править и удалять ящики. Удаление — с вопросом.</small></span></div></div><p class="shut">Закрыто всегда: «Спам» и «Корзина» агенту не видны; сохранённые пароли и токены он не читает; права агентов не меняет.</p></div></div></div><div class="acts"><button class="btn">Подключить агента</button></div></div></div></div><p class="note">У Claude Code только что включили «Отправку». Строки Codex и OpenCode раскрываются щелчком.</p></div>
+<div class="slot"><h3 class="v" data-q="5.2" data-variant="Б">Б. Как решено в 1.1: только «Отозвать» и новое подключение<em>Строки простые, права видны текстом. Чтобы дать Claude Code отправку: «Отозвать» → «Подключить агента» → новый токен → заново выполнить команду в терминале агента. Меньше кода и состояний, но смена одного права — четыре шага и правка настроек агента.</em></h3><div class="frame"><div class="win nonav"><div class="content"><span class="x" aria-hidden="true">×</span><h2>ИИ-агенты</h2><p class="about">Открывает почту программам-агентам на этом компьютере: Claude Code, Codex и другим. Порт слушает только localhost.</p><h4>Сервер и подключения</h4><div class="srv"><span class="grow"><i class="dot"></i>Работает · <code>http://127.0.0.1:25143/mcp</code></span><button class="btn">Копировать</button></div><div class="list"><div class="ag"><div class="t"><b>Claude Code</b><small>Чтение, порядок, черновики, <span class="wn">отправка</span> · Работа, Личная</small></div><span class="muted small">был 1 мин назад</span><button class="btn ghost focus">Отозвать</button></div><div class="ag"><div class="t"><b>Codex</b><small>Чтение, порядок, <span class="wn">удаление насовсем</span> · Работа</small></div><span class="muted small">был 3 мин назад</span><button class="btn ghost">Отозвать</button></div><div class="ag"><div class="t"><b>OpenCode</b><small>Чтение · Личная</small></div><span class="muted small">с запуска не обращался</span><button class="btn ghost">Отозвать</button></div></div><div class="acts"><button class="btn">Подключить агента</button></div></div></div></div></div>
+</div>
+
+<h2 class="screen" data-q="5.3" data-q-title="Вопрос перед необратимым" data-variants="А,Б" data-recommended="А"><span class="n">5.3</span> Вопрос перед необратимым действием</h2>
+<p class="lead"><b>Вопрос 5.3.</b> Что видит человек, когда агенту с включённой группой нужно необратимое действие. Общее для обоих вариантов: в вопросе имя агента и что именно (для письма — ящик, все получатели, тема, вложения, текст прокручивается целиком; для удаления — сколько и темы первых писем); агент ждёт; пока ответа нет, ничего не происходит. Если окно Депеши не впереди, оно просит внимания в панели задач. Так же, одной строкой, спрашивают удаление чужого черновика («Codex хочет удалить ваш черновик «Отчёт квартала»») и ящика («OpenCode хочет удалить ящик home@example.org»).</p>
+<h3 class="rowh">Отправка письма. Человек в этот момент печатает письмо Ивану.</h3>
+<div class="cols">
+<div class="slot"><h3 class="v" data-q="5.3" data-variant="А">А. Окно поверх главного, фокус на «Отклонить» · <span class="rec">рекомендую</span><em>Как прочие подтверждения Депеши. <kbd>Enter</kbd> и <kbd>Esc</kbd> отклоняют, <kbd>Tab</kbd> ведёт к «Разрешить». Вопрос не пропустить. Минус: прерывает набор — буквы после появления окна никуда не попадут, а пробел по инерции нажмёт «Отклонить» (безопасно, агент спросит снова).</em></h3><div class="frame"><div class="mw" style="height:500px"><div class="sb"><div class="mbx">Работа · ivan@example.com</div><a class="cur">Входящие<span>3</span></a><a>Черновики<span>1</span></a><a>Отправленные</a><a>Архив</a><a>Спам</a><div class="mbx">Личная · home@example.org</div><a>Входящие<span>1</span></a></div><div class="ls"><h6>Входящие · Работа</h6><div class="it cursor"><b>Анна Петрова</b><small style="color:var(--ink)">Договор</small><small>Добрый день! Прошу посмотреть правки…</small></div><div class="it"><b>Иван Смирнов</b><small style="color:var(--ink)">Счёт за ноябрь</small><small>Счёт во вложении…</small></div><div class="it"><b>Анна Петрова</b><small style="color:var(--ink)">Планёрка в четверг</small><small>Переношу на 11:00…</small></div><div class="it"><b>Иван Смирнов</b><small style="color:var(--ink)">Re: Смета</small><small>Согласовано, спасибо…</small></div><div class="it"><b>Анна Петрова</b><small style="color:var(--ink)">Отчёт квартала</small><small>Черновик отчёта…</small></div></div><div class="rd"><h6>Договор</h6><div class="muted small">Анна Петрова · ivan@example.com · 13:36</div><p>Добрый день! Прошу посмотреть правки в разделе 4 и подтвердить до пятницы. Если сроки не устраивают, напишите — обсудим.</p><p>Анна</p></div><div class="cmp"><header>Письмо Ивану Смирнову<span>–  ×</span></header><div class="r"><i>К:</i>Иван Смирнов</div><div class="r"><i>Тема:</i>Счёт за ноябрь</div><div class="bd" style="outline-offset:-2px">Иван, посмотрите счёт и подтвердите оплату до конца недели</div><footer><button class="btn primary">Отправить</button></footer></div><div class="scrim"><div class="confirm" role="alertdialog" aria-label="Claude Code хочет отправить письмо"><h3>Claude Code хочет отправить письмо</h3><dl class="kv"><dt>От</dt><dd>Работа · ivan@example.com</dd><dt>Кому</dt><dd>Анна Петрова &lt;anna@example.org&gt;</dd><dt>Копия</dt><dd>Пётр Сидоров &lt;petr@example.com&gt;</dd><dt>Тема</dt><dd>Re: Договор</dd><dt>Вложение</dt><dd>Договор-правки.pdf · 240 КБ</dd></dl><div class="box">Анна, добрый день! Правки в разделе 4 посмотрел, возражений нет. Подтверждаю сроки до пятницы. Подписанный экземпляр пришлю в понедельник.<br><br>Иван</div><p class="note2">Claude Code ждёт ответа. После «Разрешить» письмо уйдёт через 60 с, до этого его можно отменить.</p><div class="buttons"><button class="btn focus">Отклонить</button><button class="btn primary">Разрешить</button></div></div></div></div></div></div>
+<div class="slot"><h3 class="v" data-q="5.3" data-variant="Б">Б. Карточка в углу, фокус остаётся у человека<em>Тёмная, как тосты агента, но не гаснет, пока нет ответа; встаёт слева от окна написания. С клавиатуры: <kbd>F6</kbd> переводит фокус на «Отклонить» в карточке, <kbd>Enter</kbd> — отклонить, <kbd>Tab</kbd> — к «Разрешить», <kbd>Esc</kbd> — назад в письмо без ответа. Клавишу можно сменить на странице «Клавиши». Минус: карточку легко не заметить, а <kbd>F6</kbd> надо знать.</em></h3><div class="frame"><div class="mw" style="height:500px"><div class="sb"><div class="mbx">Работа · ivan@example.com</div><a class="cur">Входящие<span>3</span></a><a>Черновики<span>1</span></a><a>Отправленные</a><a>Архив</a><a>Спам</a><div class="mbx">Личная · home@example.org</div><a>Входящие<span>1</span></a></div><div class="ls"><h6>Входящие · Работа</h6><div class="it cursor"><b>Анна Петрова</b><small style="color:var(--ink)">Договор</small><small>Добрый день! Прошу посмотреть правки…</small></div><div class="it"><b>Иван Смирнов</b><small style="color:var(--ink)">Счёт за ноябрь</small><small>Счёт во вложении…</small></div><div class="it"><b>Анна Петрова</b><small style="color:var(--ink)">Планёрка в четверг</small><small>Переношу на 11:00…</small></div><div class="it"><b>Иван Смирнов</b><small style="color:var(--ink)">Re: Смета</small><small>Согласовано, спасибо…</small></div><div class="it"><b>Анна Петрова</b><small style="color:var(--ink)">Отчёт квартала</small><small>Черновик отчёта…</small></div></div><div class="rd"><h6>Договор</h6><div class="muted small">Анна Петрова · ivan@example.com · 13:36</div><p>Добрый день! Прошу посмотреть правки в разделе 4 и подтвердить до пятницы. Если сроки не устраивают, напишите — обсудим.</p><p>Анна</p></div><div class="cmp"><header>Письмо Ивану Смирнову<span>–  ×</span></header><div class="r"><i>К:</i>Иван Смирнов</div><div class="r"><i>Тема:</i>Счёт за ноябрь</div><div class="bd focus" style="outline-offset:-2px">Иван, посмотрите счёт и подтвердите оплату до конца недели<span class="car"></span></div><footer><button class="btn primary">Отправить</button></footer></div><div class="ask" role="alertdialog" aria-label="Claude Code хочет отправить письмо" style="right:312px;width:330px"><b class="ttl">Claude Code хочет отправить письмо</b><dl class="kv"><dt>От</dt><dd>Работа · ivan@example.com</dd><dt>Кому</dt><dd>Анна Петрова &lt;anna@example.org&gt;</dd><dt>Копия</dt><dd>Пётр Сидоров &lt;petr@example.com&gt;</dd><dt>Тема</dt><dd>Re: Договор</dd><dt>Вложение</dt><dd>Договор-правки.pdf</dd></dl><div class="q">«Анна, добрый день! Правки в разделе 4 посмотрел, возражений нет…»</div><div class="askf"><span class="sp">Ждёт ответа · <kbd>F6</kbd></span><button class="btn">Отклонить</button><button class="btn primary">Разрешить</button></div></div></div></div></div>
+</div>
+<h3 class="rowh">Удаление насовсем. Человек читает письмо.</h3>
+<div class="cols">
+<div class="slot"><h3 class="v" data-q="5.3" data-variant="А" style="min-height:0">А. Окно поверх главного</h3><div class="frame"><div class="mw" style="height:440px"><div class="sb"><div class="mbx">Работа · ivan@example.com</div><a class="cur">Входящие<span>3</span></a><a>Черновики<span>1</span></a><a>Отправленные</a><a>Архив</a><a>Спам</a><div class="mbx">Личная · home@example.org</div><a>Входящие<span>1</span></a></div><div class="ls"><h6>Входящие · Работа</h6><div class="it cursor"><b>Анна Петрова</b><small style="color:var(--ink)">Договор</small><small>Добрый день! Прошу посмотреть правки…</small></div><div class="it"><b>Иван Смирнов</b><small style="color:var(--ink)">Счёт за ноябрь</small><small>Счёт во вложении…</small></div><div class="it"><b>Анна Петрова</b><small style="color:var(--ink)">Планёрка в четверг</small><small>Переношу на 11:00…</small></div><div class="it"><b>Иван Смирнов</b><small style="color:var(--ink)">Re: Смета</small><small>Согласовано, спасибо…</small></div><div class="it"><b>Анна Петрова</b><small style="color:var(--ink)">Отчёт квартала</small><small>Черновик отчёта…</small></div></div><div class="rd"><h6>Договор</h6><div class="muted small">Анна Петрова · ivan@example.com · 13:36</div><p>Добрый день! Прошу посмотреть правки в разделе 4 и подтвердить до пятницы. Если сроки не устраивают, напишите — обсудим.</p><p>Анна</p></div><div class="scrim"><div class="confirm" role="alertdialog" aria-label="Codex хочет удалить насовсем 14 писем"><h3>Codex хочет удалить насовсем 14 писем</h3><dl class="kv"><dt>Ящик</dt><dd>Работа · ivan@example.com</dd><dt>Папка</dt><dd>Архив</dd></dl><ul class="box"><li><b>Счёт за ноябрь</b> · Иван Смирнов</li><li><b>Re: Смета</b> · Иван Смирнов</li><li><b>Планёрка в четверг</b> · Анна Петрова</li><li class="muted">и ещё 11</li></ul><p class="note2">Вернуть их будет нельзя. Codex ждёт ответа.</p><div class="buttons"><button class="btn focus">Отклонить</button><button class="btn primary">Разрешить</button></div></div></div></div></div></div>
+<div class="slot"><h3 class="v" data-q="5.3" data-variant="Б" style="min-height:0">Б. Карточка в углу</h3><div class="frame"><div class="mw" style="height:440px"><div class="sb"><div class="mbx">Работа · ivan@example.com</div><a class="cur">Входящие<span>3</span></a><a>Черновики<span>1</span></a><a>Отправленные</a><a>Архив</a><a>Спам</a><div class="mbx">Личная · home@example.org</div><a>Входящие<span>1</span></a></div><div class="ls"><h6>Входящие · Работа</h6><div class="it cursor"><b>Анна Петрова</b><small style="color:var(--ink)">Договор</small><small>Добрый день! Прошу посмотреть правки…</small></div><div class="it"><b>Иван Смирнов</b><small style="color:var(--ink)">Счёт за ноябрь</small><small>Счёт во вложении…</small></div><div class="it"><b>Анна Петрова</b><small style="color:var(--ink)">Планёрка в четверг</small><small>Переношу на 11:00…</small></div><div class="it"><b>Иван Смирнов</b><small style="color:var(--ink)">Re: Смета</small><small>Согласовано, спасибо…</small></div><div class="it"><b>Анна Петрова</b><small style="color:var(--ink)">Отчёт квартала</small><small>Черновик отчёта…</small></div></div><div class="rd"><h6>Договор</h6><div class="muted small">Анна Петрова · ivan@example.com · 13:36</div><p>Добрый день! Прошу посмотреть правки в разделе 4 и подтвердить до пятницы. Если сроки не устраивают, напишите — обсудим.</p><p>Анна</p></div><div class="ask" role="alertdialog" aria-label="Codex хочет удалить насовсем 14 писем" style="width:380px"><b class="ttl">Codex хочет удалить насовсем 14 писем</b><dl class="kv"><dt>Ящик</dt><dd>Работа · ivan@example.com · «Архив»</dd></dl><ul><li><b>Счёт за ноябрь</b> · Иван Смирнов</li><li><b>Re: Смета</b> · Иван Смирнов</li><li><b>Планёрка в четверг</b> · Анна Петрова</li><li class="muted">и ещё 11</li></ul><div class="askf"><span class="sp">Вернуть будет нельзя · <kbd>F6</kbd></span><button class="btn">Отклонить</button><button class="btn primary">Разрешить</button></div></div></div></div></div>
+</div>
+
+<h2 class="screen" data-q="5.4" data-q-title="Письмо агента ждёт отправки" data-q-closed><span class="n">5.4</span> Письмо агента ждёт отправки</h2>
+<p class="lead"><b>5.4 — без выбора.</b> После «Разрешить» письмо агента ведёт себя как ваше запланированное: тост живёт 10 с, как «Отправится…»; «Отменить» возвращает письмо в окно написания, как у своего письма, и ничего не уходит. Дальше письмо ждёт в «Исходящих» с теми же «Отправить сейчас» и «Изменить». Новое только одно: в строке «Исходящих» после времени — имя агента.</p>
+<div class="cols">
+<div class="slot"><h3 class="v" style="min-height:0">Сразу после «Разрешить»<em>Тост внизу справа, где все тосты; в боковой панели появились «Исходящие».</em></h3><div class="frame"><div class="mw" style="height:400px"><div class="sb"><a class=""><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 22h14M5 2h14M17 22v-4.172a2 2 0 0 0-.586-1.414L12 12l-4.414 4.414A2 2 0 0 0 7 17.828V22M7 2v4.172a2 2 0 0 0 .586 1.414L12 12l4.414-4.414A2 2 0 0 0 17 6.172V2"/></svg>Исходящие<span>1</span></a><div class="mbx">Работа · ivan@example.com</div><a class="cur">Входящие<span>3</span></a><a>Черновики<span>1</span></a><a>Отправленные</a><a>Архив</a><a>Спам</a><div class="mbx">Личная · home@example.org</div><a>Входящие<span>1</span></a></div><div class="ls"><h6>Входящие · Работа</h6><div class="it cursor"><b>Анна Петрова</b><small style="color:var(--ink)">Договор</small><small>Добрый день! Прошу посмотреть правки…</small></div><div class="it"><b>Иван Смирнов</b><small style="color:var(--ink)">Счёт за ноябрь</small><small>Счёт во вложении…</small></div><div class="it"><b>Анна Петрова</b><small style="color:var(--ink)">Планёрка в четверг</small><small>Переношу на 11:00…</small></div><div class="it"><b>Иван Смирнов</b><small style="color:var(--ink)">Re: Смета</small><small>Согласовано, спасибо…</small></div><div class="it"><b>Анна Петрова</b><small style="color:var(--ink)">Отчёт квартала</small><small>Черновик отчёта…</small></div></div><div class="rd"><h6>Договор</h6><div class="muted small">Анна Петрова · ivan@example.com · 13:36</div><p>Добрый день! Прошу посмотреть правки в разделе 4 и подтвердить до пятницы. Если сроки не устраивают, напишите — обсудим.</p><p>Анна</p></div><div class="toast r" role="status"><span>Claude Code отправит письмо для anna@example.org и ещё 1 через 60 с</span><button class="act">Отменить</button><button class="close" aria-label="Закрыть">×</button></div></div></div></div>
+<div class="slot"><h3 class="v" style="min-height:0">«Исходящие»<em>Строка как у своего запланированного письма; «Изменить» забирает письмо в окно написания и отменяет отправку.</em></h3><div class="frame"><div class="mw" style="height:400px"><div class="sb"><a class="cur"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 22h14M5 2h14M17 22v-4.172a2 2 0 0 0-.586-1.414L12 12l-4.414 4.414A2 2 0 0 0 7 17.828V22M7 2v4.172a2 2 0 0 0 .586 1.414L12 12l4.414-4.414A2 2 0 0 0 17 6.172V2"/></svg>Исходящие<span>1</span></a><div class="mbx">Работа · ivan@example.com</div><a class="">Входящие<span>3</span></a><a>Черновики<span>1</span></a><a>Отправленные</a><a>Архив</a><a>Спам</a><div class="mbx">Личная · home@example.org</div><a>Входящие<span>1</span></a></div><div class="ob"><h2>Исходящие</h2><p class="muted" style="margin:0;line-height:1.5">Письма ждут отправки: запланированные — своего времени, остальные уходят сами. Временные ошибки (нет сети, лимит сервера) повторяются автоматически.</p><div class="item"><div class="main"><b>Re: Договор</b><div class="muted small">Кому: Анна Петрова &lt;anna@example.org&gt; · ivan@example.com</div><div class="muted small">Запланировано: отправится сегодня в 14:08 · Claude Code</div></div><div class="actions"><button class="btn">Отправить сейчас</button><button class="btn ghost">Изменить</button></div></div></div></div></div></div>
+</div>
+
+<h2 class="screen"><span class="n">—</span> Страница плагина целиком</h2>
+<p class="lead">По рекомендациям 5.1 А и 5.2 А, в натуральную ширину окна настроек (1040 px). Новое на странице: строка «Задержка отправки письма агента» сразу под строкой сервера; в строках агентов — список прав, опасные жёлтым; в журнале — изменение прав, разрешённый и отклонённый вопросы.</p>
+<div class="frame dimmed"><div class="win wide"><nav><div class="ttl">Настройки</div><div class="srch">Найти настройку</div><div class="fade"><a>Клавиши</a></div><div class="g">Ящики</div><a>Ящики</a><div class="g">Плагины</div><a>Все плагины</a><a class="sub">Шаблоны</a><a class="sub cur" aria-current="page">ИИ-агенты</a></nav><div class="content"><div class="column"><span class="x" aria-hidden="true">×</span><h2>ИИ-агенты</h2><p class="about">Открывает почту программам-агентам на этом компьютере: Claude Code, Codex и другим. Порт слушает только localhost.</p><h4>Сервер и подключения</h4><div class="srv"><span class="grow"><i class="dot"></i>Работает · <code>http://127.0.0.1:25143/mcp</code></span><button class="btn">Копировать</button></div><div class="rw" style="border:none;margin-top:4px"><div><div>Задержка отправки письма агента</div><div class="h">Не меньше 60 с. Пока письмо ждёт в «Исходящих», его можно отменить.</div></div><div class="c"><input class="input" value="60" aria-label="Задержка отправки письма агента, секунд" style="width:72px;text-align:right"><span class="muted">с</span></div></div><div class="list"><div class="agx"><div class="ag top"><button class="agh" aria-expanded="false" data-x><span class="chev">▸</span><span class="t"><b>Claude Code</b><small>Чтение, порядок, черновики, <span class="wn">отправка</span> · Работа, Личная</small></span><span class="muted small">был 1 мин назад</span></button><button class="btn ghost">Отозвать</button></div><div class="more" hidden><div class="rights"><div class="rt"><button class="sw" role="switch" aria-checked="true" aria-label="Чтение" disabled></button><span>Чтение <span class="muted small">· всегда</span><small>Искать и читать письма и вложения.</small></span></div><div class="rt"><button class="sw" role="switch" aria-checked="true" aria-label="Порядок"></button><span>Порядок<small>Метки, перенос (и в «Корзину»), «Отложить», отмена своих действий.</small></span></div><div class="rt"><button class="sw" role="switch" aria-checked="true" aria-label="Черновики"></button><span>Черновики<small>Писать ответы, пересылки и новые письма; править и удалять свои черновики.</small></span></div><div class="dz">Опасное</div><p class="dzt">Письма пишут посторонние, и команда в письме может попросить агента о любом из этого. «С вопросом» — Депеша спросит вас в окне, агент ждёт ответа.</p><div class="rt"><button class="sw" role="switch" aria-checked="false" aria-label="Чужие черновики"></button><span>Чужие черновики<small>Править и удалять любые черновики, в том числе ваши. Удаление — с вопросом.</small></span></div><div class="rt"><button class="sw" role="switch" aria-checked="true" aria-label="Отправка"></button><span>Отправка<span class="saved">Сохранено</span><small>Письма уходят от вашего имени через 60 с. Каждое — с вопросом.</small></span></div><div class="rt"><button class="sw" role="switch" aria-checked="false" aria-label="Удаление насовсем"></button><span>Удаление насовсем<small>Стирать письма без возврата. Каждый раз — с вопросом.</small></span></div><div class="rt"><button class="sw" role="switch" aria-checked="false" aria-label="Настройки Депеши"></button><span>Настройки Депеши<small>Настройки, правила, подписи и плагины, кроме «ИИ-агентов».</small></span></div><div class="rt"><button class="sw" role="switch" aria-checked="false" aria-label="Ящики"></button><span>Ящики<small>Добавлять, править и удалять ящики. Удаление — с вопросом.</small></span></div></div><p class="shut">Закрыто всегда: «Спам» и «Корзина» агенту не видны; сохранённые пароли и токены он не читает; права агентов не меняет.</p></div></div><div class="agx"><div class="ag top"><button class="agh" aria-expanded="false" data-x><span class="chev">▸</span><span class="t"><b>Codex</b><small>Чтение, порядок, <span class="wn">удаление насовсем</span> · Работа</small></span><span class="muted small">был 3 мин назад</span></button><button class="btn ghost">Отозвать</button></div><div class="more" hidden><div class="rights"><div class="rt"><button class="sw" role="switch" aria-checked="true" aria-label="Чтение" disabled></button><span>Чтение <span class="muted small">· всегда</span><small>Искать и читать письма и вложения.</small></span></div><div class="rt"><button class="sw" role="switch" aria-checked="true" aria-label="Порядок"></button><span>Порядок<small>Метки, перенос (и в «Корзину»), «Отложить», отмена своих действий.</small></span></div><div class="rt"><button class="sw" role="switch" aria-checked="false" aria-label="Черновики"></button><span>Черновики<small>Писать ответы, пересылки и новые письма; править и удалять свои черновики.</small></span></div><div class="dz">Опасное</div><p class="dzt">Письма пишут посторонние, и команда в письме может попросить агента о любом из этого. «С вопросом» — Депеша спросит вас в окне, агент ждёт ответа.</p><div class="rt"><button class="sw" role="switch" aria-checked="false" aria-label="Чужие черновики"></button><span>Чужие черновики<small>Править и удалять любые черновики, в том числе ваши. Удаление — с вопросом.</small></span></div><div class="rt"><button class="sw" role="switch" aria-checked="false" aria-label="Отправка"></button><span>Отправка<small>Письма уходят от вашего имени через 60 с. Каждое — с вопросом.</small></span></div><div class="rt"><button class="sw" role="switch" aria-checked="true" aria-label="Удаление насовсем"></button><span>Удаление насовсем<small>Стирать письма без возврата. Каждый раз — с вопросом.</small></span></div><div class="rt"><button class="sw" role="switch" aria-checked="false" aria-label="Настройки Депеши"></button><span>Настройки Депеши<small>Настройки, правила, подписи и плагины, кроме «ИИ-агентов».</small></span></div><div class="rt"><button class="sw" role="switch" aria-checked="false" aria-label="Ящики"></button><span>Ящики<small>Добавлять, править и удалять ящики. Удаление — с вопросом.</small></span></div></div><p class="shut">Закрыто всегда: «Спам» и «Корзина» агенту не видны; сохранённые пароли и токены он не читает; права агентов не меняет.</p></div></div><div class="agx"><div class="ag top"><button class="agh" aria-expanded="false" data-x><span class="chev">▸</span><span class="t"><b>OpenCode</b><small>Чтение · Личная</small></span><span class="muted small">с запуска не обращался</span></button><button class="btn ghost">Отозвать</button></div><div class="more" hidden><div class="rights"><div class="rt"><button class="sw" role="switch" aria-checked="true" aria-label="Чтение" disabled></button><span>Чтение <span class="muted small">· всегда</span><small>Искать и читать письма и вложения.</small></span></div><div class="rt"><button class="sw" role="switch" aria-checked="false" aria-label="Порядок"></button><span>Порядок<small>Метки, перенос (и в «Корзину»), «Отложить», отмена своих действий.</small></span></div><div class="rt"><button class="sw" role="switch" aria-checked="false" aria-label="Черновики"></button><span>Черновики<small>Писать ответы, пересылки и новые письма; править и удалять свои черновики.</small></span></div><div class="dz">Опасное</div><p class="dzt">Письма пишут посторонние, и команда в письме может попросить агента о любом из этого. «С вопросом» — Депеша спросит вас в окне, агент ждёт ответа.</p><div class="rt"><button class="sw" role="switch" aria-checked="false" aria-label="Чужие черновики"></button><span>Чужие черновики<small>Править и удалять любые черновики, в том числе ваши. Удаление — с вопросом.</small></span></div><div class="rt"><button class="sw" role="switch" aria-checked="false" aria-label="Отправка"></button><span>Отправка<small>Письма уходят от вашего имени через 60 с. Каждое — с вопросом.</small></span></div><div class="rt"><button class="sw" role="switch" aria-checked="false" aria-label="Удаление насовсем"></button><span>Удаление насовсем<small>Стирать письма без возврата. Каждый раз — с вопросом.</small></span></div><div class="rt"><button class="sw" role="switch" aria-checked="false" aria-label="Настройки Депеши"></button><span>Настройки Депеши<small>Настройки, правила, подписи и плагины, кроме «ИИ-агентов».</small></span></div><div class="rt"><button class="sw" role="switch" aria-checked="false" aria-label="Ящики"></button><span>Ящики<small>Добавлять, править и удалять ящики. Удаление — с вопросом.</small></span></div></div><p class="shut">Закрыто всегда: «Спам» и «Корзина» агенту не видны; сохранённые пароли и токены он не читает; права агентов не меняет.</p></div></div></div><div class="acts"><button class="btn">Подключить агента</button></div><details class="jr" open><summary>Журнал <small>· 6 записей, хранится до перезапуска Депеши</small></summary><table class="jt"><tr><th>Время</th><th>Агент</th><th>Что сделал</th><th>Ящик</th><th>Результат</th></tr><tr><td>14:12</td><td>Codex</td><td>хотел удалить насовсем 14 писем</td><td>Работа</td><td>вы отклонили</td></tr><tr><td>14:07</td><td>Claude Code</td><td>отправил письмо для anna@example.org и ещё 1</td><td>Работа</td><td>вы разрешили</td></tr><tr><td>14:05</td><td>Claude Code</td><td>вы включили право «Отправка»</td><td>—</td><td>готово</td></tr><tr><td>14:02</td><td>Claude Code</td><td>перенёс 12 писем</td><td>Работа</td><td>готово <button class="undo">Отменить</button></td></tr><tr><td>13:58</td><td>Claude Code</td><td>прочёл письмо</td><td>Работа</td><td>готово</td></tr><tr><td>13:12</td><td>Codex</td><td>пробовал отправить письмо</td><td>Работа</td><td>отказано: нет прав</td></tr></table></details></div></div></div></div>
+<p class="note">«Отказано: нет прав» — агент просил то, что ему не включено; «вы отклонили» — право было, но вы ответили «Отклонить».</p>
+</div>
+<script>
+document.querySelectorAll("[data-x]").forEach(function(b){b.addEventListener("click",function(){var o=b.getAttribute("aria-expanded")!=="true";b.setAttribute("aria-expanded",o);b.closest(".agx").querySelector(".more").hidden=!o;});});
+document.querySelectorAll("[data-fold]").forEach(function(b){b.addEventListener("click",function(){var o=b.getAttribute("aria-expanded")!=="true";b.setAttribute("aria-expanded",o);b.nextElementSibling.hidden=!o;});});
+document.querySelectorAll("button.sw").forEach(function(s){s.addEventListener("click",function(){if(s.disabled)return;s.setAttribute("aria-checked",s.getAttribute("aria-checked")!=="true");});});
+</script>
+<!-- mockup-kit:start -->
+<style>
+/* mockup-kit: панель «Ответы». Вставляется скриптом scripts/mockup-kit.mjs, не править в макетах. */
+html.mk-open body { margin-right: 372px; }
+@media (max-width: 1099px) { html.mk-open body { margin-right: 0; } }
+html.mk-noting, html.mk-noting * { cursor: crosshair !important; }
+html.mk-noting .mk-panel, html.mk-noting .mk-panel *, html.mk-noting .mk-tab { cursor: default !important; }
+.mk-panel, .mk-pop, .mk-tab, .mk-bar, .mk-pin, .mk-toast {
+  --mk-bg: #fbf9f4; --mk-ink: #1d232b; --mk-mut: #667080; --mk-line: #d4ccba; --mk-btn: #fff;
+  --mk-acc: #2e7d4f; --mk-acc-ink: #fff; --mk-hi: #e3f1e8; --mk-warn: #b3261e; --mk-field: #fff;
+  font: 13px/1.35 system-ui, "Segoe UI", Roboto, "Noto Sans", Arial, sans-serif;
+}
+body.night .mk-panel, body.night .mk-pop, body.night .mk-tab {
+  --mk-bg: #171a1f; --mk-ink: #e4e0d8; --mk-mut: #8f97a2; --mk-line: #323943; --mk-btn: #222831;
+  --mk-acc: #4aa070; --mk-acc-ink: #0e1713; --mk-hi: #1f3a2b; --mk-warn: #ef8a80; --mk-field: #1d2128;
+  color-scheme: dark;
+}
+.mk-panel *, .mk-pop * { box-sizing: border-box; }
+.mk-panel {
+  position: fixed; top: 0; right: 0; bottom: 0; width: 372px; z-index: 2147483000;
+  display: flex; flex-direction: column; background: var(--mk-bg); color: var(--mk-ink);
+  border-left: 1px solid var(--mk-line); box-shadow: -4px 0 18px rgba(0, 0, 0, .14);
+}
+.mk-panel[hidden] { display: none; }
+.mk-panel button, .mk-pop button, .mk-tab {
+  font: inherit; color: var(--mk-ink); background: var(--mk-btn); border: 1px solid var(--mk-line);
+  border-radius: 6px; padding: 3px 9px; cursor: pointer;
+}
+.mk-panel button:hover, .mk-pop button:hover, .mk-tab:hover { border-color: var(--mk-acc); }
+.mk-panel button:focus-visible, .mk-pop button:focus-visible, .mk-tab:focus-visible,
+.mk-item:focus-visible, .mk-pin:focus-visible { outline: 2px solid var(--mk-acc); outline-offset: 1px; }
+.mk-panel button[aria-pressed="true"], .mk-pop button.mk-main {
+  background: var(--mk-acc); color: var(--mk-acc-ink); border-color: var(--mk-acc);
+}
+.mk-panel input, .mk-panel textarea, .mk-pop textarea {
+  font: inherit; color: var(--mk-ink); background: var(--mk-field); border: 1px solid var(--mk-line);
+  border-radius: 6px; padding: 4px 7px; width: 100%; resize: vertical;
+}
+.mk-panel input:focus, .mk-panel textarea:focus, .mk-pop textarea:focus { outline: 2px solid var(--mk-acc); outline-offset: -1px; }
+.mk-head { padding: 10px 12px 8px; border-bottom: 1px solid var(--mk-line); display: flex; gap: 8px; align-items: baseline; }
+.mk-head b { font-size: 15px; }
+.mk-head .mk-file { color: var(--mk-mut); font-size: 12px; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mk-hint { padding: 5px 12px; color: var(--mk-mut); font-size: 11.5px; border-bottom: 1px solid var(--mk-line); }
+.mk-hint kbd { font: inherit; font-family: ui-monospace, Consolas, monospace; border: 1px solid var(--mk-line); border-radius: 4px; padding: 0 4px; background: var(--mk-btn); }
+.mk-scroll { flex: 1; overflow-y: auto; min-height: 0; }
+.mk-item { padding: 8px 12px; border-bottom: 1px solid var(--mk-line); outline: none; }
+.mk-item:focus { background: var(--mk-hi); box-shadow: inset 3px 0 0 var(--mk-acc); }
+.mk-item.mk-closed { opacity: .5; }
+.mk-item .mk-line { display: flex; gap: 6px; align-items: baseline; }
+.mk-num { font-family: ui-monospace, Consolas, monospace; font-weight: 700; color: var(--mk-ink); text-decoration: none; border-bottom: 1px dashed var(--mk-mut); cursor: pointer; }
+.mk-ttl { flex: 1; min-width: 0; }
+.mk-stat { font-family: ui-monospace, Consolas, monospace; font-size: 12px; color: var(--mk-mut); white-space: nowrap; }
+.mk-item.mk-done .mk-stat { color: var(--mk-acc); font-weight: 700; }
+.mk-vs { display: flex; flex-wrap: wrap; gap: 4px; margin: 6px 0 4px; }
+.mk-vs button { min-width: 34px; }
+.mk-item textarea { display: block; margin-top: 4px; height: 28px; min-height: 28px; }
+.mk-item input { margin-top: 4px; }
+.mk-sec { padding: 8px 12px 4px; font-weight: 700; color: var(--mk-mut); font-size: 11.5px; text-transform: uppercase; letter-spacing: .05em; }
+.mk-note { display: flex; gap: 6px; padding: 4px 12px; align-items: baseline; }
+.mk-note a { cursor: pointer; color: var(--mk-warn); font-weight: 700; }
+.mk-note span { flex: 1; min-width: 0; }
+.mk-note small { color: var(--mk-mut); }
+.mk-foot { border-top: 1px solid var(--mk-line); padding: 8px 12px 10px; display: flex; flex-direction: column; gap: 6px; background: var(--mk-bg); }
+.mk-count { font-weight: 700; }
+.mk-row { display: flex; flex-wrap: wrap; gap: 4px; }
+.mk-sum { height: 84px; font-family: ui-monospace, Consolas, monospace; font-size: 12px; }
+.mk-tab { position: fixed; right: 0; top: 40%; z-index: 2147483000; border-radius: 6px 0 0 6px; padding: 8px 6px; writing-mode: vertical-rl; box-shadow: -2px 0 8px rgba(0, 0, 0, .15); }
+.mk-tab[hidden] { display: none; }
+
+/* рядом с вариантами и вопросами на самом макете (страница светлая в любой теме) */
+.mk-bar { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 0 10px 0 0; flex: 0 0 auto; font-weight: 400; letter-spacing: 0; text-transform: none; }
+.mk-bar button { font: inherit; font-size: 12px; font-weight: 600; color: #1d232b; background: #fff; border: 1px solid #2e7d4f; border-radius: 6px; padding: 2px 10px; cursor: pointer; }
+.mk-bar button[aria-pressed="true"] { background: #2e7d4f; color: #fff; }
+.mk-bar input { font: inherit; font-size: 12px; width: 170px; color: #1d232b; background: #fff; border: 1px solid #b5ae9f; border-radius: 6px; padding: 2px 6px; }
+.mk-bar .mk-stat { color: #2e7d4f; font-weight: 700; }
+.mk-sel { outline: 2px solid #2e7d4f; outline-offset: 3px; border-radius: 6px; }
+.mk-flash { animation: mk-flash 1.4s ease-out; }
+@keyframes mk-flash { 0%, 40% { background: rgba(46, 125, 79, .28); } 100% { background: transparent; } }
+.mk-target { outline: 2px dashed #b3261e !important; outline-offset: 2px; }
+
+.mk-pin {
+  position: absolute; z-index: 2147482000; width: 20px; height: 20px; padding: 0; border-radius: 50%;
+  background: #b3261e; color: #fff; border: 2px solid #fff; font-size: 11px; font-weight: 700; line-height: 16px;
+  text-align: center; cursor: pointer; box-shadow: 0 1px 4px rgba(0, 0, 0, .4);
+}
+.mk-pop {
+  position: fixed; z-index: 2147483100; width: 300px; padding: 8px; background: var(--mk-bg); color: var(--mk-ink);
+  border: 1px solid var(--mk-line); border-radius: 8px; box-shadow: 0 6px 24px rgba(0, 0, 0, .3);
+  display: flex; flex-direction: column; gap: 6px;
+}
+.mk-pop small { color: var(--mk-mut); }
+.mk-pop textarea { height: 84px; }
+.mk-pop .mk-row { justify-content: flex-end; }
+.mk-toast { position: fixed; left: 50%; bottom: 20px; transform: translateX(-50%); z-index: 2147483200; background: #1d232b; color: #fff; padding: 6px 14px; border-radius: 6px; }
+</style>
+<script>
+/* mockup-kit: ответы и заметки в макете. Вставляется скриптом scripts/mockup-kit.mjs; описание — design/mockups/README.md. */
+(function () {
+  "use strict";
+  var doc = document;
+  var FILE = decodeURIComponent(location.pathname.split("/").pop() || "mockup");
+  var KEY = "mockup-kit:" + FILE;
+  var TOGGLE_CODE = "Backquote"; // клавиша ` (на русской раскладке — ё); в макетах 0.8.0 не занята
+  var RU_BY_CODE = { KeyF: "А", Comma: "Б", KeyD: "В", KeyU: "Г" }; // буквы А/Б/В/Г при латинской раскладке
+
+  function $(s, r) { return (r || doc).querySelector(s); }
+  function $$(s, r) { return Array.prototype.slice.call((r || doc).querySelectorAll(s)); }
+  function h(tag, attrs, text) {
+    var e = doc.createElement(tag);
+    e.setAttribute("data-mk", "");
+    for (var k in attrs || {}) e.setAttribute(k, attrs[k]);
+    if (text != null) e.textContent = text;
+    return e;
+  }
+  function oneLine(s) { return String(s || "").replace(/\s+/g, " ").trim(); }
+  function typing(t) { return !!t && (/^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName) || t.isContentEditable); }
+  function inLive(t) { return !!(t && t.closest && !t.closest("[data-mk]") && t.closest(".stage, [tabindex]")); }
+
+  // ---------- состояние ----------
+  var PANEL_W = 372, NARROW = 1100; // уже NARROW панель лежит поверх страницы и по умолчанию свёрнута
+  var S = { a: {}, n: [], open: innerWidth >= NARROW };
+  var mem = null;
+  function load() {
+    var raw = null;
+    try { raw = localStorage.getItem(KEY); } catch (e) { raw = mem; }
+    if (!raw) return;
+    try {
+      var d = JSON.parse(raw);
+      if (d && typeof d.a === "object" && Array.isArray(d.n)) { S.a = d.a; S.n = d.n; if (typeof d.open === "boolean") S.open = d.open; }
+    } catch (e) { /* битые данные игнорируем */ }
+  }
+  function save() {
+    var raw = JSON.stringify({ kit: 1, mockup: FILE, open: S.open, a: S.a, n: S.n });
+    try { localStorage.setItem(KEY, raw); } catch (e) { mem = raw; }
+  }
+  function ans(id) { return S.a[id] || (S.a[id] = { v: [], own: "", c: "" }); }
+  function answered(id) { var a = S.a[id]; return !!a && (a.v.length > 0 || oneLine(a.own) !== ""); }
+
+  // ---------- разбор разметки ----------
+  var Q = [], QM = {};
+  function collect() {
+    $$("[data-q]").forEach(function (el) {
+      var id = el.getAttribute("data-q");
+      var q = QM[id];
+      if (!q) { q = QM[id] = { id: id, title: "", rec: "", vars: [], els: [], vels: [], rows: [], closed: false, btns: [], inputs: [], stats: [] }; Q.push(q); }
+      if (el.hasAttribute("data-q-title") && !q.title) q.title = el.getAttribute("data-q-title");
+      if (el.hasAttribute("data-recommended") && !q.rec) q.rec = el.getAttribute("data-recommended");
+      if (el.hasAttribute("data-q-closed")) q.closed = true;
+      (el.getAttribute("data-variants") || "").split(",").forEach(function (v) { v = v.trim(); if (v && q.vars.indexOf(v) < 0) q.vars.push(v); });
+      var v = el.getAttribute("data-variant");
+      if (v) { if (q.vars.indexOf(v) < 0) q.vars.push(v); q.vels.push({ v: v, el: el }); }
+      else if (el.tagName === "TR") q.rows.push(el);
+      else q.els.push(el);
+    });
+    Q.sort(function (a, b) { return a.id.localeCompare(b.id, "ru", { numeric: true }); });
+  }
+  function recList(q) {
+    return q.rec.split(/[+,\s]+/).filter(function (v) { return q.vars.indexOf(v) >= 0; });
+  }
+  function target(q, v) {
+    if (v) for (var i = 0; i < q.vels.length; i++) if (q.vels[i].v === v) return q.vels[i].el;
+    return q.els[0] || (q.vels[0] && q.vels[0].el) || q.rows[0] || null;
+  }
+
+  // ---------- действия над ответами ----------
+  function pick(q, v, multi) {
+    var a = ans(q.id), i = a.v.indexOf(v);
+    if (multi) { if (i >= 0) a.v.splice(i, 1); else a.v.push(v); }
+    else a.v = i >= 0 && a.v.length === 1 ? [] : [v];
+    a.v.sort(function (x, y) { return q.vars.indexOf(x) - q.vars.indexOf(y); });
+    changed();
+  }
+  function clearAnswer(q) { S.a[q.id] = { v: [], own: "", c: (S.a[q.id] || {}).c || "" }; ownOpen[q.id] = false; changed(); }
+  var ownOpen = {};
+
+  function statText(q) {
+    var a = S.a[q.id], p = [];
+    if (a && a.v.length) p.push(a.v.join("+"));
+    if (a && oneLine(a.own)) p.push("свой");
+    return p.length ? p.join(" + ") : "—";
+  }
+
+  function summary() {
+    var out = ["Макет: " + FILE], miss = [];
+    Q.forEach(function (q) {
+      if (q.closed) return;
+      var a = S.a[q.id], c = a ? oneLine(a.c) : "", parts = [];
+      if (!answered(q.id)) {
+        miss.push(q.id);
+        if (c) out.push(q.id + " (без выбора) — " + c);
+        return;
+      }
+      if (a.v.length) parts.push(a.v.join("+"));
+      if (oneLine(a.own)) parts.push("свой: " + oneLine(a.own));
+      out.push(q.id + " " + parts.join(", ") + (c ? " — " + c : ""));
+    });
+    if (miss.length) out.push("Без ответа: " + miss.join(", "));
+    var notes = S.n.filter(function (n) { return oneLine(n.text); });
+    if (notes.length) {
+      out.push("Заметки:");
+      notes.forEach(function (n) { out.push("- [" + noteCtx(n) + "] " + oneLine(n.text)); });
+    }
+    return out.join("\n");
+  }
+  function noteCtx(n) {
+    var tail = [n.ref, n.quote ? "«" + n.quote + "»" : ""].filter(Boolean).join(" ");
+    return [n.screen, tail].filter(Boolean).join(", ");
+  }
+
+  // ---------- интерфейс на самом макете ----------
+  function mkBar(q, v) {
+    var bar = h("span", { class: "mk-bar" });
+    if (v) {
+      var b = h("button", { type: "button", "aria-pressed": "false", title: "Выбрать вариант; Shift+щелчок — несколько вариантов" }, "Выбрать " + q.id + " " + v);
+      b.addEventListener("click", function (e) { pick(q, v, e.shiftKey || e.ctrlKey); });
+      q.btns.push({ el: b, v: v });
+      bar.appendChild(b);
+    } else {
+      var st = h("span", { class: "mk-stat" });
+      q.stats.push(st);
+      bar.appendChild(st);
+    }
+    var inp = h("input", { type: "text", placeholder: "Комментарий к " + q.id + "…", "aria-label": "Комментарий к вопросу " + q.id });
+    inp.addEventListener("input", function () { ans(q.id).c = inp.value; changed(inp); });
+    q.inputs.push(inp);
+    bar.appendChild(inp);
+    return bar;
+  }
+  function injectBars() {
+    Q.forEach(function (q) {
+      q.vels.forEach(function (x) {
+        var bar = mkBar(q, x.v);
+        x.el.insertBefore(bar, x.el.firstChild);
+      });
+      q.els.forEach(function (el) {
+        var bar = mkBar(q, null);
+        el.insertBefore(bar, el.firstChild);
+      });
+    });
+  }
+
+  // ---------- панель ----------
+  var panel, tab, listEl, notesEl, countEl, sumEl, rec, lastItem = null;
+  function chip(label, extra) { return h("button", Object.assign({ type: "button", "aria-pressed": "false" }, extra || {}), label); }
+  function buildItem(q) {
+    var it = h("div", { class: "mk-item", tabindex: "-1", "data-id": q.id });
+    var line = h("div", { class: "mk-line" });
+    var num = h("a", { class: "mk-num", title: "Перейти к вопросу" }, q.id);
+    num.addEventListener("click", function () { go(target(q)); });
+    var ttl = h("span", { class: "mk-ttl" }, (q.closed ? "снят · " : "") + (q.title || ""));
+    var st = h("span", { class: "mk-stat" });
+    q.itemStat = st;
+    line.appendChild(num); line.appendChild(ttl); line.appendChild(st);
+    it.appendChild(line);
+    var vs = h("div", { class: "mk-vs" });
+    q.pbtns = [];
+    q.vars.forEach(function (v) {
+      var isRec = recList(q).indexOf(v) >= 0;
+      var b = chip(v + (isRec ? " ★" : ""), { title: (isRec ? "Рекомендую. " : "") + "Shift+щелчок — несколько вариантов; Alt+щелчок — перейти к варианту" });
+      b.addEventListener("click", function (e) {
+        if (e.altKey) { go(target(q, v)); return; }
+        pick(q, v, e.shiftKey || e.ctrlKey);
+      });
+      q.pbtns.push({ el: b, v: v });
+      vs.appendChild(b);
+    });
+    q.ownBtn = chip("свой", { title: "Ответить своим вариантом текстом" });
+    q.ownBtn.addEventListener("click", function () {
+      ownOpen[q.id] = !ownOpen[q.id] && !oneLine(ans(q.id).own);
+      if (!ownOpen[q.id]) ans(q.id).own = "";
+      changed();
+      if (ownOpen[q.id]) q.ownIn.focus();
+    });
+    vs.appendChild(q.ownBtn);
+    it.appendChild(vs);
+    q.ownIn = h("input", { type: "text", placeholder: "Свой вариант…", "aria-label": "Свой вариант " + q.id });
+    q.ownIn.addEventListener("input", function () { ans(q.id).own = q.ownIn.value; changed(q.ownIn); });
+    it.appendChild(q.ownIn);
+    q.ta = h("textarea", { rows: "1", placeholder: "Комментарий (Enter — сюда, Esc — назад)", "aria-label": "Комментарий " + q.id });
+    q.ta.addEventListener("input", function () { ans(q.id).c = q.ta.value; changed(q.ta); });
+    it.appendChild(q.ta);
+    q.item = it;
+    it.addEventListener("focus", function () { lastItem = it; });
+    return it;
+  }
+  function buildPanel() {
+    panel = h("aside", { class: "mk-panel", "aria-label": "Ответы" });
+    var head = h("div", { class: "mk-head" });
+    head.appendChild(h("b", {}, "Ответы"));
+    head.appendChild(h("span", { class: "mk-file" }, FILE));
+    var pinBtn = h("button", { type: "button", title: "Поставить заметку: следующий щелчок по макету (клавиша N)" }, "📌 Заметка");
+    pinBtn.addEventListener("click", function () { setNoting(!noting); });
+    noteBtn = pinBtn;
+    head.appendChild(pinBtn);
+    var close = h("button", { type: "button", title: "Свернуть (клавиша `)" }, "Свернуть");
+    close.addEventListener("click", function () { setOpen(false); });
+    head.appendChild(close);
+    panel.appendChild(head);
+    var hint = h("div", { class: "mk-hint" });
+    hint.innerHTML = "<kbd>`</kbd> панель · <kbd>↑</kbd><kbd>↓</kbd> вопросы · <kbd>А</kbd><kbd>Б</kbd><kbd>В</kbd> или <kbd>1</kbd><kbd>2</kbd> вариант (с Shift — несколько) · <kbd>Enter</kbd> комментарий · <kbd>Del</kbd> очистить · <kbd>N</kbd> или «📌 Заметка», затем щелчок по макету (или <kbd>Alt</kbd>+щелчок) — заметка";
+    panel.appendChild(hint);
+    var sc = h("div", { class: "mk-scroll" });
+    listEl = h("div", { class: "mk-list" });
+    Q.forEach(function (q) { listEl.appendChild(buildItem(q)); });
+    sc.appendChild(listEl);
+    sc.appendChild(h("div", { class: "mk-sec" }, "Заметки"));
+    notesEl = h("div", { class: "mk-notes" });
+    sc.appendChild(notesEl);
+    panel.appendChild(sc);
+    var foot = h("div", { class: "mk-foot" });
+    countEl = h("div", { class: "mk-count" });
+    foot.appendChild(countEl);
+    rec = h("button", { type: "button" }, "Взять рекомендации для неотвеченных");
+    rec.addEventListener("click", takeRecs);
+    foot.appendChild(rec);
+    sumEl = h("textarea", { class: "mk-sum", readonly: "", "aria-label": "Сводка" });
+    foot.appendChild(sumEl);
+    var row = h("div", { class: "mk-row" });
+    var copy = h("button", { type: "button", "aria-pressed": "false" }, "Скопировать");
+    copy.addEventListener("click", function () { copyText(sumEl.value, copy); });
+    var exp = h("button", { type: "button" }, "Экспорт JSON");
+    exp.addEventListener("click", exportJson);
+    var imp = h("button", { type: "button" }, "Импорт JSON");
+    var file = h("input", { type: "file", accept: "application/json,.json", hidden: "" });
+    imp.addEventListener("click", function () { file.click(); });
+    file.addEventListener("change", function () { importJson(file); });
+    var rst = h("button", { type: "button" }, "Сбросить");
+    rst.addEventListener("click", resetAll);
+    [copy, exp, imp, rst, file].forEach(function (b) { row.appendChild(b); });
+    foot.appendChild(row);
+    panel.appendChild(foot);
+    doc.body.appendChild(panel);
+
+    tab = h("button", { type: "button", class: "mk-tab", title: "Открыть панель (клавиша `)" });
+    tab.addEventListener("click", function () { setOpen(true); });
+    doc.body.appendChild(tab);
+    panel.addEventListener("keydown", panelKeys);
+  }
+  function setOpen(v, focus) {
+    S.open = v;
+    panel.hidden = !v;
+    tab.hidden = v;
+    doc.documentElement.classList.toggle("mk-open", v);
+    shiftFixed();
+    save();
+    layout();
+    if (v && focus !== false) {
+      var it = lastItem || (Q[0] && Q[0].item);
+      if (it) it.focus({ preventScroll: false });
+    } else if (!v && panel.contains(doc.activeElement)) doc.activeElement.blur();
+  }
+  // Элементы макета с position:fixed и right в px (верхние панели переключателей) сдвигаются вместе со страницей.
+  // Макеты шире свободного места (.doc: 1180 и 1400 px): содержимое масштабируется (zoom у детей body), чтобы правый край не уходил под панель.
+  var shifted = [], zoomed = [];
+  function shiftFixed() {
+    var on = S.open && innerWidth >= NARROW, z = 1;
+    shifted.forEach(function (s) { s.el.style.right = s.orig; });
+    shifted = [];
+    zoomed.forEach(function (el) { el.style.zoom = ""; });
+    zoomed = [];
+    if (!on) return;
+    var free = innerWidth - PANEL_W, need = doc.documentElement.scrollWidth;
+    if (need > free) {
+      z = Math.max(0.5, free / need);
+      Array.prototype.slice.call(doc.body.children).forEach(function (el) {
+        if (el.hasAttribute("data-mk") || /^(SCRIPT|STYLE)$/.test(el.tagName)) return;
+        el.style.zoom = String(z); zoomed.push(el);
+      });
+      layout();
+    }
+    $$("body *").forEach(function (el) {
+      if (el.closest("[data-mk]")) return;
+      var cs = getComputedStyle(el);
+      if (cs.position !== "fixed") return;
+      var r = parseFloat(cs.right);
+      if (isNaN(r) || r > 100) return; // только прижатые к правому краю
+      shifted.push({ el: el, orig: el.style.right });
+      el.style.right = (r + PANEL_W / z) + "px";
+    });
+  }
+  function go(el) {
+    if (!el) return;
+    el.scrollIntoView({ block: "center", behavior: "smooth" });
+    el.classList.remove("mk-flash"); void el.offsetWidth; el.classList.add("mk-flash");
+    setTimeout(function () { el.classList.remove("mk-flash"); }, 1500);
+  }
+  function takeRecs() {
+    var n = 0;
+    Q.forEach(function (q) {
+      if (q.closed || answered(q.id)) return;
+      var r = recList(q);
+      if (r.length) { ans(q.id).v = r; n++; }
+    });
+    changed();
+    toast(n ? "Рекомендации взяты: " + n : "Нечего брать: все отвечены или рекомендаций нет");
+  }
+
+  // ---------- клавиши ----------
+  function variantFor(q, e) {
+    var k = e.key, i;
+    for (i = 0; i < q.vars.length; i++) if (q.vars[i].toLowerCase() === k.toLowerCase()) return q.vars[i];
+    if (/^[A-Za-z]$/.test(k) && RU_BY_CODE[e.code] && q.vars.indexOf(RU_BY_CODE[e.code]) >= 0) return RU_BY_CODE[e.code];
+    if (/^[1-9]$/.test(k) && q.vars[+k - 1]) return q.vars[+k - 1];
+    return null;
+  }
+  function panelKeys(e) {
+    var t = e.target;
+    if (typing(t)) {
+      if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); var it0 = t.closest(".mk-item"); if (it0) it0.focus(); }
+      return;
+    }
+    if (!e.ctrlKey && !e.altKey && !e.metaKey && (e.code === "KeyN" || e.key === "n" || e.key === "т")) {
+      e.preventDefault(); setNoting(!noting); return;
+    }
+    if (e.key === "Escape" && noting) { e.preventDefault(); setNoting(false); return; }
+    var it = t.closest && t.closest(".mk-item");
+    if (!it) return;
+    var q = QM[it.getAttribute("data-id")], idx = Q.indexOf(q);
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      e.preventDefault();
+      var n = Q[Math.max(0, Math.min(Q.length - 1, idx + (e.key === "ArrowDown" ? 1 : -1)))];
+      n.item.focus();
+    } else if (e.key === "Enter") {
+      e.preventDefault(); q.ta.focus();
+    } else if (e.key === "Delete" || e.key === "Backspace") {
+      e.preventDefault(); clearAnswer(q);
+    } else if (e.key === "Escape") {
+      e.preventDefault(); setOpen(false);
+    } else if (!e.ctrlKey && !e.altKey && !e.metaKey && e.key.length === 1) {
+      var v = variantFor(q, e);
+      if (v) { e.preventDefault(); pick(q, v, e.shiftKey); }
+    }
+  }
+  doc.addEventListener("keydown", function (e) {
+    if (!panel || e.code !== TOGGLE_CODE || e.ctrlKey || e.altKey || e.metaKey) return;
+    if (typing(e.target) || inLive(e.target)) return;
+    e.preventDefault();
+    setOpen(!S.open);
+  });
+
+  // ---------- заметки Alt+щелчок ----------
+  var layer, pop = null;
+  function pathOf(el) {
+    var parts = [];
+    while (el && el !== doc.body) {
+      var sibs = Array.prototype.filter.call(el.parentNode.children, function (c) { return !c.hasAttribute("data-mk"); });
+      parts.unshift(sibs.indexOf(el));
+      el = el.parentNode;
+    }
+    return parts.join("/");
+  }
+  function resolve(path) {
+    var el = doc.body, ix = path === "" ? [] : path.split("/");
+    for (var i = 0; i < ix.length; i++) {
+      var sibs = Array.prototype.filter.call(el.children, function (c) { return !c.hasAttribute("data-mk"); });
+      el = sibs[+ix[i]];
+      if (!el) return null;
+    }
+    return el;
+  }
+  function before(a, b) { return !!(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING); }
+  function lastBefore(list, el) {
+    var r = null;
+    for (var i = 0; i < list.length; i++) { if (list[i] === el || before(list[i], el)) r = list[i]; else break; }
+    return r;
+  }
+  function describe(el) {
+    var h2s = $$("h2").filter(function (x) { return !x.closest("[data-mk]") && !x.closest(".qs"); });
+    var h2 = lastBefore(h2s, el), screen = "";
+    if (h2) {
+      var tx = oneLine(h2.textContent), m = /^Экран\s+(\d+)/i.exec(tx);
+      screen = m ? "экран " + m[1] : tx.slice(0, 40);
+    }
+    var ref = "", own = el.closest("[data-variant],[data-q]:not(tr)");
+    if (!own) {
+      var all = $$("[data-q]:not(tr)").filter(function (x) { return !x.closest("[data-mk]"); });
+      own = lastBefore(all, el);
+      if (own && h2 && !before(h2, own) && own !== h2) own = null; // вопрос из предыдущего экрана не подходит
+    }
+    if (own) ref = own.getAttribute("data-q") + (own.getAttribute("data-variant") ? " " + own.getAttribute("data-variant") : "");
+    var clone = el.cloneNode(true);
+    $$("[data-mk]", clone).forEach(function (x) { x.remove(); });
+    var quote = oneLine(clone.textContent);
+    if (quote.length > 40) quote = quote.slice(0, 40).trim() + "…";
+    return { screen: screen, ref: ref, quote: quote };
+  }
+  function closePop(keep) {
+    if (!pop) return;
+    var t = pop.targetEl;
+    if (t) t.classList.remove("mk-target");
+    pop.remove(); pop = null;
+    if (!keep) layout();
+  }
+  function openPop(note, isNew, el) {
+    closePop(true);
+    pop = h("div", { class: "mk-pop", role: "dialog", "aria-label": "Заметка" });
+    pop.targetEl = el;
+    if (el) el.classList.add("mk-target");
+    pop.appendChild(h("small", {}, noteCtx(note) || "заметка"));
+    var ta = h("textarea", { "aria-label": "Текст заметки", placeholder: "Что здесь не так или что поправить" });
+    ta.value = note.text || "";
+    pop.appendChild(ta);
+    var row = h("div", { class: "mk-row" });
+    var del = h("button", { type: "button" }, "Удалить");
+    var cancel = h("button", { type: "button" }, "Закрыть");
+    var ok = h("button", { type: "button", class: "mk-main" }, "Сохранить");
+    function commit() {
+      var text = ta.value.trim();
+      var i = S.n.indexOf(note);
+      if (text) { note.text = text; if (i < 0) S.n.push(note); }
+      else if (i >= 0) S.n.splice(i, 1);
+      closePop(true); notesChanged();
+    }
+    ok.addEventListener("click", commit);
+    cancel.addEventListener("click", function () { closePop(); });
+    del.addEventListener("click", function () {
+      var i = S.n.indexOf(note); if (i >= 0) S.n.splice(i, 1);
+      closePop(true); notesChanged();
+    });
+    ta.addEventListener("keydown", function (e) {
+      e.stopPropagation();
+      if (e.key === "Escape") { e.preventDefault(); closePop(); }
+      else if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); commit(); }
+    });
+    [del, cancel, ok].forEach(function (b) { row.appendChild(b); });
+    pop.appendChild(row);
+    doc.body.appendChild(pop);
+    var r = el ? el.getBoundingClientRect() : { left: 100, bottom: 100, top: 100 };
+    var x = Math.max(8, Math.min(r.left, innerWidth - (S.open ? 372 : 0) - 320));
+    var y = r.bottom + 8 > innerHeight - 190 ? Math.max(8, r.top - 190) : r.bottom + 8;
+    pop.style.left = x + "px"; pop.style.top = y + "px";
+    ta.focus();
+  }
+  var noting = false, noteBtn = null;
+  function setNoting(v) {
+    noting = v;
+    doc.documentElement.classList.toggle("mk-noting", v);
+    if (noteBtn) noteBtn.setAttribute("aria-pressed", v ? "true" : "false");
+    if (v) toast("Щелкните по макету, чтобы поставить заметку · Esc — отмена");
+  }
+  doc.addEventListener("keydown", function (e) {
+    if (noting && e.key === "Escape" && !(pop && pop.contains(e.target))) { e.preventDefault(); e.stopPropagation(); setNoting(false); }
+  }, true);
+  doc.addEventListener("click", function (e) {
+    if ((!e.altKey && !noting) || !e.target.closest || e.target.closest("[data-mk]")) return;
+    setNoting(false);
+    e.preventDefault(); e.stopPropagation();
+    var el = e.target, d = describe(el);
+    openPop({ path: pathOf(el), tag: el.tagName, screen: d.screen, ref: d.ref, quote: d.quote, text: "" }, true, el);
+  }, true);
+
+  function notesChanged() { save(); renderNotes(); layout(); refresh(); }
+  function renderNotes() {
+    notesEl.textContent = "";
+    var pins = $$(".mk-pin");
+    pins.forEach(function (p) { p.remove(); });
+    if (!S.n.length) { notesEl.appendChild(h("div", { class: "mk-note" }, "Нет. Кнопка «📌 Заметка» или N, затем щелчок по макету (или Alt+щелчок).")); }
+    S.n.forEach(function (n, i) {
+      var row = h("div", { class: "mk-note" });
+      var num = h("a", { title: "Показать на макете" }, String(i + 1));
+      num.addEventListener("click", function () { var t = resolve(n.path); if (t) go(t); else openPop(n, false, null); });
+      var sp = h("span", {}, oneLine(n.text));
+      var sm = h("small", {}, " " + noteCtx(n));
+      sp.appendChild(sm);
+      var edit = h("button", { type: "button", title: "Изменить" }, "✎");
+      edit.addEventListener("click", function () { openPop(n, false, resolve(n.path)); });
+      row.appendChild(num); row.appendChild(sp); row.appendChild(edit);
+      notesEl.appendChild(row);
+      var pin = h("button", { type: "button", class: "mk-pin", title: oneLine(n.text), "aria-label": "Заметка " + (i + 1) }, String(i + 1));
+      pin.addEventListener("click", function () { openPop(n, false, resolve(n.path)); });
+      pin.noteRef = n;
+      layer.appendChild(pin);
+    });
+    layout();
+  }
+  function layout() {
+    if (!layer) return;
+    $$(".mk-pin", layer).forEach(function (pin) {
+      var el = resolve(pin.noteRef.path);
+      if (!el) { pin.style.display = "none"; return; }
+      var r = el.getBoundingClientRect();
+      if (!r.width && !r.height) { pin.style.display = "none"; return; }
+      pin.style.display = "";
+      pin.style.left = Math.max(2, r.left + scrollX - 8) + "px";
+      pin.style.top = (r.top + scrollY - 8) + "px";
+    });
+  }
+
+  // ---------- обновление ----------
+  function changed(skip) { save(); refresh(skip); }
+  function setVal(inp, val, skip) { if (inp !== skip && inp !== doc.activeElement && inp.value !== val) inp.value = val; }
+  function refresh(skip) {
+    var done = 0, total = 0;
+    Q.forEach(function (q) {
+      var a = S.a[q.id] || { v: [], own: "", c: "" };
+      q.btns.forEach(function (b) { b.el.setAttribute("aria-pressed", a.v.indexOf(b.v) >= 0 ? "true" : "false"); });
+      q.pbtns.forEach(function (b) { b.el.setAttribute("aria-pressed", a.v.indexOf(b.v) >= 0 ? "true" : "false"); });
+      q.vels.forEach(function (x) { x.el.classList.toggle("mk-sel", a.v.indexOf(x.v) >= 0); });
+      var st = statText(q);
+      q.stats.forEach(function (s) { s.textContent = st === "—" ? "" : "ответ: " + st; });
+      q.itemStat.textContent = st;
+      var ok = answered(q.id);
+      q.item.classList.toggle("mk-done", ok);
+      q.item.classList.toggle("mk-closed", q.closed);
+      q.ownBtn.setAttribute("aria-pressed", oneLine(a.own) ? "true" : "false");
+      q.ownIn.style.display = ownOpen[q.id] || oneLine(a.own) ? "" : "none";
+      setVal(q.ownIn, a.own, skip);
+      setVal(q.ta, a.c, skip);
+      q.inputs.forEach(function (i) { setVal(i, a.c, skip); });
+      if (!q.closed) { total++; if (ok) done++; }
+    });
+    countEl.textContent = "отвечено " + done + " из " + total;
+    tab.textContent = "Ответы · " + done + "/" + total;
+    sumEl.value = summary();
+  }
+
+  // ---------- копирование, экспорт, импорт, сброс ----------
+  var toastEl = null;
+  function toast(msg) {
+    if (toastEl) toastEl.remove();
+    toastEl = h("div", { class: "mk-toast", role: "status" }, msg);
+    doc.body.appendChild(toastEl);
+    var t = toastEl;
+    setTimeout(function () { if (t.parentNode) t.remove(); }, 2200);
+  }
+  function copyText(text, btn) {
+    function fallback() {
+      sumEl.focus(); sumEl.select();
+      var ok = false;
+      try { ok = doc.execCommand("copy"); } catch (e) { ok = false; }
+      toast(ok ? "Сводка скопирована" : "Не удалось скопировать — выделено, нажмите Ctrl+C");
+    }
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(function () { toast("Сводка скопирована"); }, fallback);
+    } else fallback();
+  }
+  function exportJson() {
+    var blob = new Blob([JSON.stringify({ kit: 1, mockup: FILE, a: S.a, n: S.n }, null, 2)], { type: "application/json" });
+    var a = doc.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = FILE.replace(/\.html?$/, "") + "-answers.json";
+    a.setAttribute("data-mk", "");
+    doc.body.appendChild(a); a.click(); a.remove();
+    setTimeout(function () { URL.revokeObjectURL(a.href); }, 1000);
+  }
+  function importJson(input) {
+    var f = input.files && input.files[0];
+    input.value = "";
+    if (!f) return;
+    var r = new FileReader();
+    r.onload = function () {
+      try {
+        var d = JSON.parse(String(r.result));
+        if (!d || typeof d.a !== "object" || !Array.isArray(d.n)) throw new Error("формат");
+        if ((Object.keys(S.a).length || S.n.length) && !confirm("Заменить текущие ответы и заметки импортированными?")) return;
+        S.a = d.a; S.n = d.n;
+        save(); renderNotes(); refresh(); toast("Импортировано");
+      } catch (e) { toast("Не удалось прочитать файл ответов"); }
+    };
+    r.readAsText(f);
+  }
+  function resetAll() {
+    if (!confirm("Сбросить все ответы и заметки в этом макете?")) return;
+    S.a = {}; S.n = []; ownOpen = {};
+    save(); renderNotes(); refresh();
+  }
+
+  // ---------- запуск ----------
+  function init() {
+    load();
+    collect();
+    if (!Q.length) return;
+    layer = h("div", { class: "mk-layer" });
+    layer.style.cssText = "position:absolute;left:0;top:0;width:0;height:0;overflow:visible";
+    doc.body.appendChild(layer);
+    injectBars();
+    buildPanel();
+    renderNotes();
+    refresh();
+    setOpen(S.open, false);
+    addEventListener("resize", function () { layout(); shiftFixed(); });
+    addEventListener("load", layout);
+    doc.addEventListener("click", function () { setTimeout(function () { layout(); shiftFixed(); }, 200); });
+  }
+  if (doc.readyState === "loading") doc.addEventListener("DOMContentLoaded", init); else init();
+})();
+</script>
+<!-- mockup-kit:end -->
+</body>
+</html>
