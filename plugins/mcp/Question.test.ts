@@ -5,6 +5,7 @@ import type { PluginContext } from "@depesha/plugin-api";
 import Question from "./Question.svelte";
 import { mcp, type McpView, type Question as Asked } from "./state.svelte";
 import { say } from "./fixtures";
+import { i18n } from "../../src/lib/i18n.svelte";
 
 let view: ReturnType<typeof mount> | null = null;
 const backend = vi.fn(async (_command: string, _args?: unknown): Promise<unknown> => true);
@@ -19,12 +20,16 @@ const LETTERS = [
   { subject: "", from: "Анна Петрова" },
   { subject: "Планёрка в четверг", from: "" },
 ];
-const forever = (patch: Partial<Forever> = {}): Forever => ({ id: 1, client: "Codex", kind: "delete_forever", count: 14, account_id: "a", folder: "Archive", letters: LETTERS, at: 0, until: 300, ...patch });
+const forever = (patch: Partial<Forever> = {}): Forever => ({ id: 1, client: "Codex", kind: "delete_forever", count: 14, account_id: "a", folder: "INBOX", letters: LETTERS, at: 0, until: 300, ...patch });
 const ACCOUNTS = [
   { id: "a", email: "ivan@example.com", display_name: "Работа" },
   { id: "b", email: "home@example.org", display_name: "" },
 ];
-const FOLDERS = [{ account_id: "a", name: "Archive", display_name: "Архив" }];
+// As the core gives them: a folder with a role keeps the server's name in `display_name`.
+const FOLDERS = [
+  { account_id: "a", name: "INBOX", display_name: "INBOX", role: "inbox" },
+  { account_id: "a", name: "&BB8EQAQ+BDUEOgRCBEs-", display_name: "Проекты", role: null },
+];
 const state = (questions: Asked[]) => ({ status: "running", error: null, port: 25143, url: "", clients: [], journal: [], questions }) as McpView;
 
 // The button that had the focus before the question.
@@ -64,6 +69,7 @@ const answers = () => backend.mock.calls.filter((c) => c[0] === "mcp_answer").ma
 const held = () => [button("Отклонить"), button("Разрешить")].map((b) => b.getAttribute("aria-disabled"));
 
 beforeEach(() => {
+  i18n.lang = "ru";
   vi.useFakeTimers();
   backend.mockReset();
   backend.mockResolvedValue(true);
@@ -132,9 +138,12 @@ describe("the question about deleting letters permanently", () => {
     await show(forever());
     expect(rows()).toEqual([
       ["Ящик", "Работа · ivan@example.com"],
-      ["Папка", "Архив"],
+      ["Папка", "Входящие"],
     ]);
-    mcp.view = state([forever({ id: 2, account_id: "b", folder: "Work/2024" })]);
+    mcp.view = state([forever({ id: 2, folder: "&BB8EQAQ+BDUEOgRCBEs-" })]);
+    flushSync();
+    expect(rows()[1]).toEqual(["Папка", "Проекты"]);
+    mcp.view = state([forever({ id: 3, account_id: "b", folder: "Work/2024" })]);
     flushSync();
     expect(rows()).toEqual([
       ["Ящик", "home@example.org"],
@@ -164,6 +173,18 @@ describe("the question about deleting letters permanently", () => {
     await settle();
     expect(answers()).toEqual([{ id: 21, allow: false }]);
     expect(document.activeElement).toBe(outside);
+  });
+});
+
+describe("what a screen reader hears when the question opens", () => {
+  const described = () => dialog()!.getAttribute("aria-describedby")!.split(" ").map((id) => document.getElementById(id)?.tagName);
+
+  it("is the mailbox, the folder and the letters with the note, and only the note about drafts", async () => {
+    await show(forever());
+    expect(described()).toEqual(["DL", "UL", "P"]);
+    mcp.view = state([ask({ id: 2, count: 3, subjects: ["Смета", "План", "Счёт"] })]);
+    flushSync();
+    expect(described()).toEqual(["P"]);
   });
 });
 

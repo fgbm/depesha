@@ -193,16 +193,20 @@ pub(super) async fn ask(
     Ok(answer)
 }
 
+/// A letter as the cache has it, with the UIDVALIDITY of its folder.
+pub(super) type Fresh = (MessageRow, u32);
+
 /// Asks the user and, after the yes, checks that the client and the letters are as they were
-/// asked about; `open_refusal` is the answer when a window has one of them open.
+/// asked about. `open_refusal` is the answer when a window has one of them open; `None` when
+/// none of them can be. Answers the letters as they were checked.
 pub(super) async fn allowed(
     state: &AppState,
     client: &Grant,
     what: Question,
     rows: &[MessageRow],
     cancelled: &CancellationToken,
-    open_refusal: &'static str,
-) -> Result<(), NotDone> {
+    open_refusal: Option<&'static str>,
+) -> Result<Vec<Fresh>, NotDone> {
     let asked = ask(state, client, what, cancelled).await;
     match asked.map_err(|why| NotDone::Refused(why.to_owned()))? {
         Answer::Allowed => {}
@@ -213,30 +217,33 @@ pub(super) async fn allowed(
     Ok(checked_again(state, client, rows, open_refusal)?)
 }
 
-/// The client and the letters are as they were when the user was asked or the agent called;
-/// `fresh` is how the cache has the letters now, and `open` the letters a window has open.
+/// The client and the letters are as they were when the user was asked or the agent called:
+/// answers `fresh`, how the cache has them now, in the order of `asked`. `open` holds the
+/// letters a window has open and the answer when one of `asked` is among them.
 fn as_asked(
     member: bool,
     asked: &[MessageRow],
-    fresh: &[MessageRow],
-    open: &[i64],
-    open_refusal: &'static str,
-) -> Result<(), &'static str> {
+    fresh: &[Fresh],
+    open: Option<(&[i64], &'static str)>,
+) -> Result<Vec<Fresh>, &'static str> {
     if !member {
         return Err(REVOKED);
     }
-    // The question named the letters by their subjects.
-    let same = |row: &MessageRow| {
-        let now = fresh.iter().find(|f| f.id == row.id);
-        unchanged(row, now) && now.is_some_and(|f| f.subject == row.subject)
-    };
-    if !asked.iter().all(same) {
-        return Err(CHANGED_MEANWHILE);
+    let mut kept = Vec::with_capacity(asked.len());
+    for row in asked {
+        let now = fresh.iter().find(|(f, _)| f.id == row.id);
+        // The question named the letters by their subjects.
+        match now {
+            Some(found) if unchanged(row, Some(&found.0)) && found.0.subject == row.subject => kept.push(found.clone()),
+            _ => return Err(CHANGED_MEANWHILE),
+        }
     }
-    if asked.iter().any(|r| open.contains(&r.id)) {
-        return Err(open_refusal);
+    if let Some((ids, why)) = open
+        && asked.iter().any(|r| ids.contains(&r.id))
+    {
+        return Err(why);
     }
-    Ok(())
+    Ok(kept)
 }
 
 /// `as_asked` against the app now. A paused mailbox is refused by the change that follows.
@@ -244,18 +251,20 @@ pub(super) fn checked_again(
     state: &AppState,
     client: &Grant,
     rows: &[MessageRow],
-    open_refusal: &'static str,
-) -> Result<(), String> {
+    open_refusal: Option<&'static str>,
+) -> Result<Vec<Fresh>, String> {
     let ids: Vec<i64> = rows.iter().map(|r| r.id).collect();
-    let fresh: Vec<MessageRow> = match state.store.get_many_at(&ids) {
-        Ok(found) => found.into_iter().map(|(row, _)| row).collect(),
+    let fresh = match state.store.get_many_at(&ids) {
+        Ok(found) => found,
         Err(e) => {
             tracing::debug!(error = %e, "mcp: the letters were not read again");
             return Err(CHANGED_MEANWHILE.to_owned());
         }
     };
     let member = still_member(state, client);
-    as_asked(member, rows, &fresh, &state.clearing.open_ids(), open_refusal).map_err(str::to_owned)
+    let open_ids = open_refusal.map(|_| state.clearing.open_ids()).unwrap_or_default();
+    let open = open_refusal.map(|why| (open_ids.as_slice(), why));
+    as_asked(member, rows, &fresh, open).map_err(str::to_owned)
 }
 
 /// Adds the question; `None` when the call is already withdrawn, so nobody is asked.
@@ -575,39 +584,54 @@ mod tests {
         [sample_row(1, 1, Some("m1")), sample_row(2, 2, Some("m2"))]
     }
 
+    /// As the cache has the letters, in its own order, with the UIDVALIDITY of their folder.
+    fn fresh(rows: &[MessageRow]) -> Vec<Fresh> {
+        rows.iter().rev().map(|r| (r.clone(), 7)).collect()
+    }
+
     #[test]
-    fn letters_as_the_user_was_asked_go() {
-        assert_eq!(as_asked(true, &asked(), &asked(), &[], OPEN), Ok(()));
+    fn letters_as_the_user_was_asked_go_as_the_cache_has_them() {
+        let kept = as_asked(true, &asked(), &fresh(&asked()), Some((&[], OPEN))).unwrap();
+        assert_eq!(kept, asked().map(|r| (r, 7)));
+        assert_eq!(as_asked(true, &asked(), &fresh(&asked()), None), Ok(kept));
     }
 
     #[test]
     fn a_revoked_client_changes_nothing() {
-        assert_eq!(as_asked(false, &asked(), &asked(), &[], OPEN), Err(REVOKED));
+        assert_eq!(as_asked(false, &asked(), &fresh(&asked()), None), Err(REVOKED));
     }
 
     #[test]
     fn a_letter_opened_after_the_yes_is_refused_in_the_words_of_the_caller() {
-        assert_eq!(as_asked(true, &asked(), &asked(), &[2], OPEN), Err(OPEN));
+        let open = Some((&[2][..], OPEN));
+        assert_eq!(as_asked(true, &asked(), &fresh(&asked()), open), Err(OPEN));
     }
 
     #[test]
     fn a_changed_or_gone_letter_changes_nothing() {
         let mut renumbered = asked();
         renumbered[1].uid = 9;
-        assert_eq!(as_asked(true, &asked(), &renumbered, &[], OPEN), Err(CHANGED_MEANWHILE));
-        let mut moved = asked();
-        moved[0].folder = "Archive".into();
-        assert_eq!(as_asked(true, &asked(), &moved, &[], OPEN), Err(CHANGED_MEANWHILE));
         assert_eq!(
-            as_asked(true, &asked(), &asked()[..1], &[], OPEN),
+            as_asked(true, &asked(), &fresh(&renumbered), None),
             Err(CHANGED_MEANWHILE)
         );
+        let mut moved = asked();
+        moved[0].folder = "Archive".into();
+        assert_eq!(as_asked(true, &asked(), &fresh(&moved), None), Err(CHANGED_MEANWHILE));
+        assert_eq!(
+            as_asked(true, &asked(), &fresh(&asked()[..1]), None),
+            Err(CHANGED_MEANWHILE)
+        );
+        // A sync gave the number of an erased letter to another one.
+        let mut reused = asked();
+        reused[0].message_id = Some("other".into());
+        assert_eq!(as_asked(true, &asked(), &fresh(&reused), None), Err(CHANGED_MEANWHILE));
     }
 
     #[test]
     fn a_letter_with_another_subject_than_the_question_named_is_refused() {
         let mut renamed = asked();
         renamed[0].subject = "Other".into();
-        assert_eq!(as_asked(true, &asked(), &renamed, &[], OPEN), Err(CHANGED_MEANWHILE));
+        assert_eq!(as_asked(true, &asked(), &fresh(&renamed), None), Err(CHANGED_MEANWHILE));
     }
 }

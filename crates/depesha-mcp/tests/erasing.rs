@@ -147,6 +147,11 @@ async fn letters_of_one_folder_go_to_the_host_and_the_journal_has_no_undo() {
     assert_eq!(call.mailbox.as_deref(), Some("a"));
     let said = erase(&server, &ids[..1]).await;
     assert_eq!(said.text, "Deleted 1 letter for good.");
+    *fake.erased.lock().unwrap() = Some(Ok(1));
+    let said = erase(&server, &ids).await;
+    assert_eq!(said.text, "Deleted 1 of 2 letters for good. The rest stayed.");
+    let call = fake.calls.lock().unwrap().pop().unwrap();
+    assert_eq!((call.outcome, call.letters), (Outcome::Done, 1));
     server.stop().await;
 }
 

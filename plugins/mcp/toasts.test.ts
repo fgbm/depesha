@@ -1,9 +1,14 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { PluginContext } from "@depesha/plugin-api";
 import { sayIn } from "./fixtures";
+import { i18n } from "../../src/lib/i18n.svelte";
 import { follow, undo, type Moved } from "./toasts";
 
-const FOLDERS = [{ account_id: "a", name: "Work/2024", display_name: "Проекты" }];
+// As the core gives them: a folder with a role keeps the server's name in `display_name`.
+const FOLDERS = [
+  { account_id: "a", name: "INBOX", display_name: "INBOX", role: "inbox" },
+  { account_id: "a", name: "Work/2024", display_name: "Проекты", role: null },
+];
 let handlers: Record<string, (p: unknown) => void> = {};
 const backend = vi.fn(async (command: string, _args?: unknown): Promise<unknown> => (command === "mcp_state" ? { journal: [] } : undefined));
 const toast = vi.fn();
@@ -28,6 +33,7 @@ const tell = (m: Moved, lang: "ru" | "en" = "ru") => {
 };
 
 beforeEach(() => {
+  i18n.lang = "ru";
   handlers = {};
   main = true;
   backend.mockClear();
@@ -51,6 +57,10 @@ describe("the toast about a move", () => {
   it("names a folder as the user sees it, or as the server does", () => {
     expect(tell(moved({ to: "folder", folder: { account_id: "a", name: "Work/2024" } }))[0]).toContain("в «Проекты»");
     expect(tell(moved({ to: "folder", folder: { account_id: "b", name: "Other" } }))[0]).toContain("в «Other»");
+  });
+
+  it("names a folder with a role as the sidebar does", () => {
+    expect(tell(moved({ to: "folder", folder: { account_id: "a", name: "INBOX" } }))[0]).toBe("Claude Code перенёс 12 писем в «Входящие»");
   });
 
   it("says until when a snooze lasts", () => {

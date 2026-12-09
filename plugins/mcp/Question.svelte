@@ -101,16 +101,22 @@
 
 {#if q}
   <div class="modal-backdrop ask-backdrop" role="presentation" onpointerdown={(e) => e.target === e.currentTarget && answer(false)}>
-    <div class="modal ask" role="alertdialog" aria-modal="true" aria-labelledby="mcp-ask-title" aria-describedby="mcp-ask-note">
+    <div
+      class="modal ask"
+      role="alertdialog"
+      aria-modal="true"
+      aria-labelledby="mcp-ask-title"
+      aria-describedby={q.kind === "delete_forever" ? "mcp-ask-where mcp-ask-letters mcp-ask-note" : "mcp-ask-note"}
+    >
       <h3 id="mcp-ask-title" class="selectable">{title(q)}</h3>
       {#if q.kind === "delete_forever"}
-        <dl class="kv selectable">
+        <dl id="mcp-ask-where" class="kv selectable">
           <dt>{ctx.t(S.askMailbox)}</dt>
           <dd>{mailbox(q.account_id)}</dd>
           <dt>{ctx.t(S.askFolder)}</dt>
           <dd>{folderName(ctx, q.account_id, q.folder)}</dd>
         </dl>
-        <ul class="items selectable">
+        <ul id="mcp-ask-letters" class="items selectable">
           {#each q.letters as l, i (i)}<li><b>{subject(l.subject)}</b>{l.from ? ` · ${l.from}` : ""}</li>{/each}
           {@render more(q.letters.length, q.count)}
         </ul>

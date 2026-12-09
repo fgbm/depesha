@@ -1391,13 +1391,8 @@ pub(crate) async fn move_group(
         })
         .await?;
     let message_ids: Vec<String> = rows.iter().filter_map(|r| r.message_id.clone()).collect();
-    // "Done" or a move out of "Waiting for reply": the wait is over, or its rest comes
-    // back; the waits touched are kept so an undo can park them again.
-    let waits = state
-        .store
-        .followups_left(account_id, from, &message_ids, chrono::Utc::now().timestamp())?;
-    // A snoozed letter moved by hand stays where it was put: its time is gone.
-    let snoozed = state.store.snooze_drop_in_folder(account_id, from, &message_ids)?;
+    // Kept so an undo can park the waits and set the snoozes again.
+    let (waits, snoozed) = left_folder(&state.store, account_id, from, &message_ids)?;
     if !waits.is_empty() || !snoozed.is_empty() {
         state.emit("counters-changed", serde_json::json!({}));
     }
@@ -1410,6 +1405,20 @@ pub(crate) async fn move_group(
         unseen,
         snoozed,
     })
+}
+
+/// Letters gone from `folder`, moved or erased: their waits end, or the rest of a wait comes
+/// back, and their snoozes are dropped, as a snoozed letter moved by hand stays where it was put.
+/// Answers the Message-IDs of the waits touched and the snoozes dropped.
+fn left_folder(
+    store: &depesha_core::store::Store,
+    account_id: &str,
+    folder: &str,
+    message_ids: &[String],
+) -> depesha_core::Result<(Vec<String>, Vec<Snooze>)> {
+    let waits = store.followups_left(account_id, folder, message_ids, chrono::Utc::now().timestamp())?;
+    let snoozed = store.snooze_drop_in_folder(account_id, folder, message_ids)?;
+    Ok((waits, snoozed))
 }
 
 /// Creates a folder on the server, inside `parent` (a folder name as the cache keeps it)
@@ -2007,15 +2016,8 @@ pub async fn delete_messages(state: St<'_>, ids: Vec<i64>, own: Option<Vec<i64>>
     Ok(done)
 }
 
-/// Deletes the letters for good, in whatever folder they are; nothing brings them back.
-pub(crate) async fn erase(state: &AppState, ids: &[i64]) -> CmdResult<()> {
-    for (key, rows) in group_rows(state, ids)? {
-        erase_group(state, &key, &rows).await?;
-    }
-    Ok(())
-}
-
-async fn erase_group(
+/// Deletes the letters of one folder for good, by the UIDs of `rows`; nothing brings them back.
+pub(crate) async fn erase_group(
     state: &AppState,
     (account_id, folder, validity): &(String, String, u32),
     rows: &[MessageRow],
@@ -2029,6 +2031,16 @@ async fn erase_group(
             uids,
         })
         .await?;
+    let message_ids: Vec<String> = rows.iter().filter_map(|r| r.message_id.clone()).collect();
+    // The letters are gone already: a failure here must not report the erasing as failed.
+    let forgot = left_folder(&state.store, account_id, folder, &message_ids);
+    if forgot
+        .as_ref()
+        .is_ok_and(|(waits, snoozed)| !waits.is_empty() || !snoozed.is_empty())
+    {
+        state.emit("counters-changed", serde_json::json!({}));
+    }
+    best_effort("forget the waits and snoozes of erased letters", forgot);
     Ok(())
 }
 
@@ -4704,6 +4716,40 @@ pub async fn print_sheet(window: tauri::WebviewWindow, html: String) -> CmdResul
 #[cfg(test)]
 mod tests {
     use depesha_core::removed;
+
+    #[test]
+    fn letters_gone_from_a_folder_end_their_waits_and_lose_their_snoozes() {
+        use depesha_core::store::{Followup, Parking, Snooze, Store};
+        let store = Store::open_in_memory().unwrap();
+        let snooze = Snooze {
+            account_id: "a".into(),
+            message_id: "s@x".into(),
+            folder: "Snoozed".into(),
+            return_to: "INBOX".into(),
+            until: 100,
+            subject: "s".into(),
+        };
+        store.snooze_add(&snooze).unwrap();
+        let answer = Followup {
+            account_id: "a".into(),
+            message_id: "r@x".into(),
+            subject: "Re: s".into(),
+            recipients: "m@x".into(),
+            sent: 1,
+            ..Default::default()
+        };
+        let park = Parking {
+            from: "INBOX".into(),
+            chain: vec!["q@x".into()],
+        };
+        assert!(store.followup_start(&answer, Some("q@x"), Some(&park)).unwrap());
+        store.followup_parked("a", "r@x", "Waiting", 5).unwrap();
+        let gone = |folder: &str, mid: &str| super::left_folder(&store, "a", folder, &[mid.to_owned()]).unwrap();
+        assert_eq!(gone("Waiting", "q@x"), (vec!["r@x".to_owned()], Vec::new()));
+        assert_eq!(gone("Snoozed", "s@x"), (Vec::new(), vec![snooze]));
+        assert!(store.snoozes_due(i64::MAX).unwrap().is_empty());
+        assert_eq!(gone("Snoozed", "s@x"), (Vec::new(), Vec::new()));
+    }
 
     /// A letter of the conversation that holds `invite` as its `.ics` file, put into the cache
     /// with its body, as a sync would leave it.

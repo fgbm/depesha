@@ -203,9 +203,9 @@ async fn run(app: &tauri::AppHandle, client: &Grant, letter: NewLetter) -> Resul
 /// The draft of another, once the copy that replaces it is saved; a failed move leaves it in Drafts.
 async fn trash_replaced(app: &tauri::AppHandle, state: &AppState, client: &Grant, old: MessageRow) -> OldDraft {
     let rows = vec![old];
-    let moved = match checked_again(state, client, &rows, OPEN_TO_DELETE) {
+    let moved = match checked_again(state, client, &rows, Some(OPEN_TO_DELETE)) {
         // The window's toast of the draft tells of the move.
-        Ok(()) => trash(app, state, client, rows, Toast::Silent).await,
+        Ok(_) => trash(app, state, client, rows, Toast::Silent).await,
         Err(why) => Err(why),
     };
     match moved {
@@ -254,7 +254,7 @@ async fn delete_now(
         .map_err(|why| NotDone::Refused(why.to_owned()))?;
     if others > 0 {
         let what = Question::delete_drafts(&rows);
-        questions::allowed(&state, client, what, &rows, cancelled, OPEN_TO_DELETE).await?;
+        questions::allowed(&state, client, what, &rows, cancelled, Some(OPEN_TO_DELETE)).await?;
     }
     Ok(trash(app, &state, client, rows, Toast::Drafts).await?)
 }

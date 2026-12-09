@@ -1,4 +1,4 @@
-import type { PluginContext } from "@depesha/plugin-api";
+import { roleLabel, type PluginContext } from "@depesha/plugin-api";
 import { refresh } from "./state.svelte";
 import { S } from "./strings";
 
@@ -26,9 +26,11 @@ const WHERE = { archive: S.toArchive, inbox: S.toInbox, trash: S.toTrash, spam: 
 /** Numbers already asked for: a second press must not ask again. */
 const asked = new Set<number>();
 
-/** The name the user sees a folder by; `name` is the server's. */
+/** The name the sidebar shows for a folder; `name` is the server's. */
 export function folderName(ctx: PluginContext, account_id: string, name: string): string {
   const known = ctx.mail.folders().find((f) => f.account_id === account_id && f.name === name);
+  // `display_name` is the server's name decoded, «INBOX» for the inbox.
+  if (known?.role) return roleLabel(known.role);
   return known?.display_name || name;
 }
 

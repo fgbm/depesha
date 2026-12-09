@@ -372,13 +372,17 @@ impl Env {
         {
             Ok(erased) => {
                 self.note.letters(erased);
-                text(format!("Deleted {} for good.", count(erased)))
+                text(if erased < total {
+                    format!("Deleted {erased} of {} for good. The rest stayed.", count(total))
+                } else {
+                    format!("Deleted {} for good.", count(erased))
+                })
             }
             Err(why) => Err(self.not_done(total, why)),
         }
     }
 
-    /// The answer for the agent; a question the user did not allow goes to the journal by its end.
+    /// Returns why the change was not made, for the agent, and journals the user's no or missing answer.
     fn not_done(&self, total: usize, why: NotDone) -> String {
         let (outcome, why) = match why {
             NotDone::Refused(why) => return why,
