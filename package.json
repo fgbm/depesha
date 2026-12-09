@@ -32,7 +32,7 @@
     "dompurify": "3.4.16",
     "jszip": "3.10.2",
     "pdfjs-dist": "6.3.289",
-    "svelte": "5.57.1",
+    "svelte": "5.60.2",
     "xlsx": "https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz"
   },
   "devDependencies": {
