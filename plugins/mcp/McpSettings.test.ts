@@ -21,11 +21,16 @@ const backend = vi.fn(async (command: string, _args?: unknown): Promise<unknown>
   return undefined;
 });
 const toast = vi.fn();
+let stored: Record<string, unknown> = {};
+const settings = {
+  get: <T>(key: string, fallback: T): T => (key in stored ? (stored[key] as T) : fallback),
+  set: vi.fn((key: string, value: unknown) => (stored[key] = value)),
+};
 
 function open(state: McpView) {
   current = state;
   mcp.view = state;
-  const ctx = { ...say, lang: () => "ru", backend, toast, fail: vi.fn(), onBackend: () => {}, mail: { accounts: () => ACCOUNTS } } as unknown as PluginContext;
+  const ctx = { ...say, lang: () => "ru", backend, toast, fail: vi.fn(), onBackend: () => {}, settings, mail: { accounts: () => ACCOUNTS } } as unknown as PluginContext;
   view = mount(McpSettings, { target: document.body, props: { ctx } });
   flushSync();
 }
@@ -40,7 +45,11 @@ const type = (el: HTMLInputElement, value: string) => {
   flushSync();
 };
 
-beforeEach(() => backend.mockClear());
+beforeEach(() => {
+  backend.mockClear();
+  settings.set.mockClear();
+  stored = {};
+});
 afterEach(() => {
   if (view) unmount(view);
   view = null;
@@ -193,9 +202,9 @@ describe("the rights of an agent", () => {
 
   it("lists them in English with only the first one capitalised", () => {
     const ctx = { ...sayIn("en") } as unknown as PluginContext;
-    const names = rightNames(ctx, ["read", "order", "drafts", "others_drafts", "delete_forever"]);
-    expect(names.map((r) => r.name).join(", ")).toBe("Read, tidy up, drafts, others’ drafts, permanent deletion");
-    expect(names.filter((r) => r.danger).map((r) => r.id)).toEqual(["others_drafts", "delete_forever"]);
+    const names = rightNames(ctx, ["read", "order", "drafts", "others_drafts", "send", "delete_forever"]);
+    expect(names.map((r) => r.name).join(", ")).toBe("Read, tidy up, drafts, others’ drafts, sending, permanent deletion");
+    expect(names.filter((r) => r.danger).map((r) => r.id)).toEqual(["others_drafts", "send", "delete_forever"]);
   });
 });
 
@@ -209,7 +218,7 @@ describe("the dangerous rights", () => {
     const group = document.querySelector<HTMLElement>('[role="group"][aria-labelledby="mcp-danger"]')!;
     expect(group.querySelector(".dz")?.textContent).toBe("Опасное");
     expect(group.querySelector(".dzt")?.textContent).toMatch(/^Письма пишут посторонние.*«С вопросом» — Депеша спросит вас в окне, агент ждёт ответа\.$/);
-    expect([...group.querySelectorAll('[role="switch"]')].map((b) => b.getAttribute("value"))).toEqual(["others_drafts", "delete_forever"]);
+    expect([...group.querySelectorAll('[role="switch"]')].map((b) => b.getAttribute("value"))).toEqual(["others_drafts", "send", "delete_forever"]);
     expect(right("others_drafts").getAttribute("aria-checked")).toBe("false");
     expect(document.getElementById("mcp-right-others_drafts")?.textContent).toBe("Править и удалять любые черновики, в том числе ваши. Удаление — с вопросом.");
     expect(document.getElementById("mcp-right-drafts")?.textContent).toBe("Писать ответы, пересылки и новые письма; править и удалять свои черновики.");
@@ -263,7 +272,7 @@ describe("the right to delete letters permanently", () => {
     open({ ...base, clients: [] });
     button("Подключить агента").click();
     flushSync();
-    expect([...document.querySelectorAll('[role="switch"]')].map((b) => b.getAttribute("value"))).toEqual(["read", "order", "drafts", "others_drafts", "delete_forever"]);
+    expect([...document.querySelectorAll('[role="switch"]')].map((b) => b.getAttribute("value"))).toEqual(["read", "order", "drafts", "others_drafts", "send", "delete_forever"]);
     expect([right("delete_forever").getAttribute("aria-label"), right("delete_forever").getAttribute("aria-checked")]).toEqual(["Удаление насовсем", "false"]);
     expect(document.getElementById("mcp-right-delete_forever")?.textContent).toBe("Стирать письма без возврата. Каждый раз — с вопросом.");
     right("delete_forever").click();
@@ -274,5 +283,98 @@ describe("the right to delete letters permanently", () => {
     await settle();
     expect(backend).toHaveBeenCalledWith("mcp_connect", { name: "Claude Code", rights: ["read", "delete_forever"], accounts: ["a"] });
     expect(document.querySelector("p.first .wn")?.textContent).toBe("удаление насовсем");
+  });
+});
+
+describe("the right to send letters", () => {
+  const right = (id: Right) => document.querySelector<HTMLButtonElement>(`button[role="switch"][value="${id}"]`)!;
+  const on = (id: Right) => right(id).getAttribute("aria-checked");
+
+  it("stands after «Чужие черновики», switched off, and says the delay", async () => {
+    stored = { sendDelay: 90 };
+    open({ ...base, clients: [] });
+    button("Подключить агента").click();
+    flushSync();
+    const order = [...document.querySelectorAll('[role="switch"]')].map((b) => b.getAttribute("value"));
+    expect(order.indexOf("send")).toBe(order.indexOf("others_drafts") + 1);
+    expect([right("send").getAttribute("aria-label"), on("send")]).toEqual(["Отправка", "false"]);
+    expect(document.getElementById("mcp-right-send")?.textContent).toBe("Письма уходят от вашего имени через 90 с. Каждое — с вопросом.");
+    await settle();
+  });
+
+  it("comes with «Черновики» and goes with them", async () => {
+    open({ ...base, clients: [] });
+    button("Подключить агента").click();
+    flushSync();
+    right("send").click();
+    flushSync();
+    expect([on("drafts"), on("send")]).toEqual(["true", "true"]);
+    right("drafts").click();
+    flushSync();
+    expect([on("drafts"), on("send")]).toEqual(["false", "false"]);
+    right("send").click();
+    document.querySelector<HTMLInputElement>('input[name="mcp-box"]')!.click();
+    flushSync();
+    button("Подключить").click();
+    await settle();
+    expect(backend).toHaveBeenCalledWith("mcp_connect", { name: "Claude Code", rights: ["read", "drafts", "send"], accounts: ["a"] });
+    expect(document.querySelector("p.first .wn")?.textContent).toBe("отправка");
+  });
+});
+
+describe("the delay of an agent's letter", () => {
+  const field = () => document.querySelector<HTMLInputElement>("#mcp-delay")!;
+  const commit = (value: string) => {
+    field().value = value;
+    field().dispatchEvent(new Event("change", { bubbles: true }));
+    flushSync();
+  };
+
+  it("stands under the server with its note, a minute by default", () => {
+    open(base);
+    const label = document.querySelector<HTMLLabelElement>('label[for="mcp-delay"]');
+    expect(label?.textContent).toBe("Задержка отправки письма агента");
+    expect(document.getElementById(field().getAttribute("aria-describedby")!)?.textContent).toBe("Не меньше 60 с. Пока письмо ждёт в «Исходящих», его можно отменить.");
+    expect(document.querySelector(".srv")?.nextElementSibling?.contains(field())).toBe(true);
+    expect(field().value).toBe("60");
+  });
+
+  it("keeps what is typed", () => {
+    open(base);
+    commit("90");
+    expect(settings.set).toHaveBeenLastCalledWith("sendDelay", 90);
+    expect(field().value).toBe("90");
+  });
+
+  it("raises a shorter delay to a minute, and the field shows it", () => {
+    stored = { sendDelay: 90 };
+    open(base);
+    commit("10");
+    expect(settings.set).toHaveBeenLastCalledWith("sendDelay", 60);
+    expect(field().value).toBe("60");
+  });
+
+  it("reads a stored delay below a minute, or not a number, as a minute", () => {
+    for (const bad of [10, "90", null]) {
+      stored = { sendDelay: bad };
+      open(base);
+      expect(field().value).toBe("60");
+      unmount(view!);
+      view = null;
+    }
+  });
+
+  it("saves on Enter, and a slip of the keys keeps the delay", () => {
+    stored = { sendDelay: 120 };
+    open(base);
+    expect(field().value).toBe("120");
+    field().value = "abc";
+    field().dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+    flushSync();
+    expect(settings.set).not.toHaveBeenCalled();
+    expect(field().value).toBe("120");
+    field().value = "300";
+    field().dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+    expect(settings.set).toHaveBeenLastCalledWith("sendDelay", 300);
   });
 });

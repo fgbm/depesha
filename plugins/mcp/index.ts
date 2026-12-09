@@ -2,6 +2,7 @@ import type { Plugin } from "@depesha/plugin-api";
 import McpSettings from "./McpSettings.svelte";
 import Question from "./Question.svelte";
 import { followDrafts } from "./drafts";
+import { followSends } from "./sending";
 import { mcp, refresh, watch } from "./state.svelte";
 import { S } from "./strings";
 import { follow } from "./toasts";
@@ -12,6 +13,7 @@ export default {
     ctx.ui.settingsSection({ title: () => ctx.t(S.section), component: McpSettings, props: { ctx } });
     follow(ctx);
     followDrafts(ctx);
+    followSends(ctx);
     if (ctx.mail.main()) {
       ctx.ui.overlay({ component: Question, props: { ctx } });
       // The server starts with the app, before this window listens: a question may be waiting already.

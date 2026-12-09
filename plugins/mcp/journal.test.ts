@@ -71,6 +71,21 @@ describe("what an agent did", () => {
   });
 });
 
+describe("what an agent did with a letter to send", () => {
+  const sent = (outcome: Entry["outcome"], lang = say) => what({ ...entry("send_draft", 1), outcome }, lang);
+
+  it("says it sent the letter only when it went", () => {
+    expect(sent("done")).toBe("отправил письмо");
+    expect(["declined", "unanswered", "failed", "refused"].map((o) => sent(o as Entry["outcome"]))).toEqual(Array(4).fill("хотел отправить письмо"));
+    expect(`${sent("declined")}: ${result("declined", say)}`).toBe("хотел отправить письмо: вы отклонили");
+  });
+
+  it("speaks English", () => {
+    const en = sayIn("en") as unknown as typeof say;
+    expect([sent("done", en), sent("declined", en)]).toEqual(["sent a letter", "tried to send a letter"]);
+  });
+});
+
 describe("the rest of a row", () => {
   it("words the result", () => {
     expect(["done", "refused", "failed", "undone"].map((o) => result(o as Entry["outcome"], say))).toEqual(["готово", "отказано", "не вышло", "отменено"]);

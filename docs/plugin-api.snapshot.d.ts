@@ -610,6 +610,8 @@ export declare function roleLabel(role: FolderRole): string;
 
 export declare function sendLaterPresets(now?: Date): Preset[];
 
+export declare function size(bytes: number, digits?: number): string;
+
 export declare function toLocalInput(unix: number): string;
 
 export declare function when(unix: number, now?: Date): string;

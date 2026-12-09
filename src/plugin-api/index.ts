@@ -13,7 +13,7 @@ export { fromLocalInput, sendLaterPresets, toLocalInput, when, type Preset } fro
 export { closeWhenMenu, openWhenMenu, provideWhenMenu, whenMenuAvailable, whenMenuRequest, type WhenExtras, type WhenMenuRequest } from "./whenMenu.svelte";
 export { placeMenu, placeSide, type Anchor, type Placed } from "../lib/anchor";
 export { DEFAULT_WORK_TIME, formatClock, parseClock, type Clock, type WorkTime } from "../lib/workTime";
-export { addrName, listDate, matches, roleLabel } from "../lib/format";
+export { addrName, listDate, matches, roleLabel, size } from "../lib/format";
 export type { FileViewer, ViewedFile } from "../lib/viewer";
 import type { FileViewer } from "../lib/viewer";
 import type { Anchor } from "../lib/anchor";

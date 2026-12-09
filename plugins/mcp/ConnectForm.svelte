@@ -4,7 +4,7 @@
   import CopyButton from "./CopyButton.svelte";
   import { mailboxName } from "./journal";
   import { setups, tabFor } from "./setup";
-  import { RIGHTS, rightNames, type Right } from "./state.svelte";
+  import { RIGHTS, rightNames, sendDelay, type Right } from "./state.svelte";
   import { S } from "./strings";
 
   let { ctx, url, onclose }: { ctx: PluginContext; url: string; onclose: () => void } = $props();
@@ -24,6 +24,7 @@
   const ok = $derived(name.trim() !== "" && chosen.length > 0 && !busy);
   const tabs = $derived(made ? setups(url, made.token, ctx.t) : []);
   const active = $derived(tabs.find((s) => s.id === tab) ?? tabs[0]);
+  const delay = $derived(sendDelay(ctx));
 
   onMount(() => {
     field?.focus();
@@ -101,7 +102,7 @@
           <span>
             {ctx.t(g.name)}
             {#if always}<span class="muted small">· {ctx.t(S.always)}</span>{/if}
-            <small id={`mcp-right-${g.id}`}>{ctx.t(g.note)}</small>
+            <small id={`mcp-right-${g.id}`}>{ctx.t(g.note, { secs: delay })}</small>
           </span>
         </label>
       {/snippet}

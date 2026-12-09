@@ -2,7 +2,7 @@ import type { PluginContext, Text } from "@depesha/plugin-api";
 import type { Entry } from "./journal";
 import { S } from "./strings";
 
-export type Right = "read" | "order" | "drafts" | "others_drafts" | "delete_forever";
+export type Right = "read" | "order" | "drafts" | "others_drafts" | "send" | "delete_forever";
 
 // The order of the form; the backend lists a client's rights in the same order.
 // A `danger` group stands after the «Опасное» line; a group is on only with the one it `needs`.
@@ -11,6 +11,7 @@ export const RIGHTS: { id: Right; name: Text; note: Text; danger?: boolean; need
   { id: "order", name: S.rightOrder, note: S.rightOrderNote },
   { id: "drafts", name: S.rightDrafts, note: S.rightDraftsNote },
   { id: "others_drafts", name: S.rightOthersDrafts, note: S.rightOthersDraftsNote, danger: true, needs: "drafts" },
+  { id: "send", name: S.rightSend, note: S.rightSendNote, danger: true, needs: "drafts" },
   { id: "delete_forever", name: S.rightForever, note: S.rightForeverNote, danger: true },
 ];
 
@@ -45,7 +46,17 @@ export type Question = Asked &
   (
     | { kind: "delete_drafts"; count: number; subjects: string[] }
     | { kind: "delete_forever"; count: number; account_id: string; folder: string; letters: { subject: string; from: string }[] }
+    | { kind: "send_draft"; account_id: string; copy: { id: number; message_id: string } }
   );
+
+// Seconds. An allowed letter waits at least this long in the Outbox, where the user can still cancel it.
+const LEAST_DELAY = 60;
+
+export function atLeastMinute(secs: unknown): number {
+  return typeof secs === "number" && Number.isFinite(secs) ? Math.max(LEAST_DELAY, Math.round(secs)) : LEAST_DELAY;
+}
+
+export const sendDelay = (ctx: Pick<PluginContext, "settings">): number => atLeastMinute(ctx.settings.get<unknown>("sendDelay", LEAST_DELAY));
 
 export interface McpView {
   status: "off" | "running" | "busy" | "failed";

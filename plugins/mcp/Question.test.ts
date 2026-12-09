@@ -11,6 +11,9 @@ let view: ReturnType<typeof mount> | null = null;
 const backend = vi.fn(async (_command: string, _args?: unknown): Promise<unknown> => true);
 const fail = vi.fn();
 const toast = vi.fn();
+const draftToSend = vi.fn();
+let stored: Record<string, unknown> = {};
+const settings = { get: <T>(key: string, fallback: T): T => (key in stored ? (stored[key] as T) : fallback), set: () => {} };
 
 type Drafts = Extract<Asked, { kind: "delete_drafts" }>;
 type Forever = Extract<Asked, { kind: "delete_forever" }>;
@@ -30,6 +33,21 @@ const FOLDERS = [
   { account_id: "a", name: "INBOX", display_name: "INBOX", role: "inbox" },
   { account_id: "a", name: "&BB8EQAQ+BDUEOgRCBEs-", display_name: "Проекты", role: null },
 ];
+type Sending = Extract<Asked, { kind: "send_draft" }>;
+const sending = (patch: Partial<Sending> = {}): Sending => ({ id: 1, client: "Claude Code", kind: "send_draft", account_id: "a", copy: { id: 9, message_id: "m9" }, at: 0, until: 300, ...patch });
+const DRAFT = {
+  from: { name: "Работа", email: "ivan@example.com" },
+  to: [{ name: "Анна Петрова", email: "anna@example.org" }],
+  cc: [{ name: null, email: "petr@example.com" }],
+  bcc: [] as { name: string | null; email: string }[],
+  subject: "Re: Договор",
+  text: "Анна, добрый день!\n\nПравки посмотрел.\nИван",
+  in_reply_to: null,
+  references: [],
+  attachments: [{ kind: "file", path: "/tmp/a.pdf", name: "Договор-правки.pdf", size: 240 * 1024 }],
+};
+// What `draftToSend` answers.
+const letter = (patch: Partial<typeof DRAFT> = {}, warnings: string[] = []) => ({ account_id: "a", draft: { ...DRAFT, ...patch }, warnings });
 const state = (questions: Asked[]) => ({ status: "running", error: null, port: 25143, url: "", clients: [], journal: [], questions }) as McpView;
 
 // The button that had the focus before the question.
@@ -44,7 +62,7 @@ const wait = (ms: number) => {
 // The question as it comes, its buttons still held.
 async function open(...questions: Asked[]) {
   mcp.view = state(questions);
-  const ctx = { ...say, lang: () => "ru", backend, fail, toast, mail: { accounts: () => ACCOUNTS, folders: () => FOLDERS } } as unknown as PluginContext;
+  const ctx = { ...say, lang: () => "ru", backend, fail, toast, settings, mail: { accounts: () => ACCOUNTS, folders: () => FOLDERS, draftToSend } } as unknown as PluginContext;
   view = mount(Question, { target: document.body, props: { ctx } });
   flushSync();
   await tick();
@@ -75,6 +93,8 @@ beforeEach(() => {
   backend.mockResolvedValue(true);
   fail.mockClear();
   toast.mockClear();
+  draftToSend.mockReset();
+  stored = {};
   outside = document.createElement("button");
   outside.textContent = "снаружи";
   document.body.append(outside);
@@ -185,6 +205,15 @@ describe("what a screen reader hears when the question opens", () => {
     mcp.view = state([ask({ id: 2, count: 3, subjects: ["Смета", "План", "Счёт"] })]);
     flushSync();
     expect(described()).toEqual(["P"]);
+  });
+
+  it("is the letter to send with its warnings, and the note", async () => {
+    draftToSend.mockResolvedValue(letter({}, ["Тема пустая"]));
+    await show(sending());
+    await settle();
+    expect(described()).toEqual(["DIV", "P"]);
+    const body = document.getElementById(dialog()!.getAttribute("aria-describedby")!.split(" ")[0])!;
+    expect([body.querySelector("dl"), body.querySelector(".text"), body.querySelector(".warn")].every(Boolean)).toBe(true);
   });
 });
 
@@ -364,5 +393,140 @@ describe("a press meant for what stood there before", () => {
       { id: 14, allow: false },
       { id: 15, allow: true },
     ]);
+  });
+});
+
+describe("the question about sending a letter", () => {
+  const rows = () => [...dialog()!.querySelectorAll("dt")].map((dt) => [dt.textContent, dt.nextElementSibling?.textContent]);
+  const note = () => dialog()!.querySelector(".note")?.textContent;
+
+  it("reads the letter once and shows who gets it, the subject, the files and the whole text", async () => {
+    draftToSend.mockResolvedValue(letter());
+    await show(sending());
+    await settle();
+    expect(draftToSend).toHaveBeenCalledWith({ id: 9, message_id: "m9" });
+    expect(dialog()!.querySelector("h3")?.textContent).toBe("Claude Code хочет отправить письмо");
+    expect(rows()).toEqual([
+      ["От", "Работа · ivan@example.com"],
+      ["Кому", "Анна Петрова <anna@example.org>"],
+      ["Копия", "petr@example.com"],
+      ["Тема", "Re: Договор"],
+      ["Вложение", "Договор-правки.pdf · 240 КБ"],
+    ]);
+    expect(dialog()!.querySelector(".text")?.textContent).toBe("Анна, добрый день!\n\nПравки посмотрел.\nИван");
+    expect(note()).toBe("Claude Code ждёт ответа. После «Разрешить» письмо уйдёт через 60 с, до этого его можно отменить.");
+    mcp.view = state([sending()]);
+    flushSync();
+    await settle();
+    expect(draftToSend).toHaveBeenCalledTimes(1);
+  });
+
+  it("names the hidden copy, the missing subject and several files, and says the delay set", async () => {
+    stored = { sendDelay: 90 };
+    const files = [DRAFT.attachments[0], { kind: "message", id: 3, index: 1, name: "Смета.xlsx", size: 1.5 * 1024 * 1024 }];
+    draftToSend.mockResolvedValue(letter({ cc: [], bcc: [{ name: "Пётр", email: "petr@example.com" }], subject: "", attachments: files as typeof DRAFT.attachments }));
+    await show(sending());
+    await settle();
+    expect(rows().slice(2)).toEqual([
+      ["Скрытая копия", "Пётр <petr@example.com>"],
+      ["Тема", "(без темы)"],
+      ["Вложения", "Договор-правки.pdf · 240 КБСмета.xlsx · 1,5 МБ"],
+    ]);
+    expect(note()).toBe("Claude Code ждёт ответа. После «Разрешить» письмо уйдёт через 90 с, до этого его можно отменить.");
+  });
+
+  it("lists the warnings of the checks before the note", async () => {
+    draftToSend.mockResolvedValue(letter({}, ["Тема пустая", "Упомянуто вложение, но его нет"]));
+    await show(sending());
+    await settle();
+    const warn = dialog()!.querySelector(".warn")!;
+    expect(warn.querySelector("b")?.textContent).toBe("Проверки перед отправкой:");
+    expect([...warn.querySelectorAll("li")].map((li) => li.textContent)).toEqual(["Тема пустая", "Упомянуто вложение, но его нет"]);
+    expect(warn.compareDocumentPosition(dialog()!.querySelector(".note")!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+});
+
+describe("a long letter to send", () => {
+  it("scrolls by a line with the arrows and by its height with the page keys, the focus staying on the buttons", async () => {
+    draftToSend.mockResolvedValue(letter());
+    await show(sending());
+    await settle();
+    const box = dialog()!.querySelector<HTMLElement>(".text")!;
+    Object.defineProperty(box, "clientHeight", { value: 200 });
+    const press = (name: string) => {
+      const ev = new KeyboardEvent("keydown", { key: name, bubbles: true, cancelable: true });
+      window.dispatchEvent(ev);
+      return ev.defaultPrevented;
+    };
+    expect([press("ArrowDown"), box.scrollTop]).toEqual([true, 40]);
+    expect([press("PageDown"), box.scrollTop]).toEqual([true, 240]);
+    expect([press("ArrowUp"), box.scrollTop]).toEqual([true, 200]);
+    expect([press("PageUp"), box.scrollTop]).toEqual([true, 0]);
+    expect(focused()).toBe("Отклонить");
+    expect(press("e")).toBe(false);
+    expect(answers()).toEqual([]);
+  });
+
+  it("leaves the arrows alone on another question", async () => {
+    await show(ask());
+    const ev = new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true });
+    window.dispatchEvent(ev);
+    expect(ev.defaultPrevented).toBe(false);
+  });
+});
+
+describe("«Разрешить» on a letter not shown yet", () => {
+  it("does nothing while the letter loads, and allows once it is there", async () => {
+    let come: (v: unknown) => void = () => {};
+    draftToSend.mockReturnValue(new Promise((done) => (come = done)));
+    await show(sending({ id: 31 }));
+    expect(dialog()!.textContent).toContain("Загружаю письмо…");
+    expect(held()).toEqual(["false", "true"]);
+    button("Разрешить").click();
+    key("Tab");
+    expect(focused()).toBe("Разрешить");
+    key("Enter");
+    await settle();
+    expect(answers()).toEqual([]);
+    come(letter());
+    await settle();
+    expect(held()).toEqual(["false", "false"]);
+    key("Enter");
+    await settle();
+    expect(answers()).toEqual([{ id: 31, allow: true }]);
+  });
+
+  it("shows why the letter did not load, keeps «Разрешить» off and declines", async () => {
+    draftToSend.mockRejectedValue({ kind: "not-found", message: "Черновик изменён или удалён" });
+    await show(sending({ id: 32 }));
+    await settle();
+    expect(dialog()!.querySelector('[role="alert"]')?.textContent).toBe("Черновик изменён или удалён");
+    expect(held()).toEqual(["false", "true"]);
+    button("Разрешить").click();
+    key("Tab");
+    key("Enter");
+    await settle();
+    expect(answers()).toEqual([]);
+    key("Escape");
+    await settle();
+    expect(answers()).toEqual([{ id: 32, allow: false }]);
+  });
+
+  it("waits for its own letter after another one was allowed", async () => {
+    draftToSend.mockResolvedValueOnce(letter()).mockReturnValueOnce(new Promise(() => {}));
+    await show(sending({ id: 33 }), sending({ id: 34, copy: { id: 10, message_id: "m10" } }));
+    await settle();
+    button("Разрешить").click();
+    await settle();
+    wait(HOLD);
+    expect(draftToSend.mock.calls.map((c) => c[0])).toEqual([
+      { id: 9, message_id: "m9" },
+      { id: 10, message_id: "m10" },
+    ]);
+    expect(held()).toEqual(["false", "true"]);
+    button("Разрешить").click();
+    await settle();
+    expect(answers()).toEqual([{ id: 33, allow: true }]);
   });
 });

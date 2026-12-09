@@ -105,6 +105,8 @@ function	src/lib/background.svelte.ts::listenBackground	11	неотправле�
 function	src/lib/background.svelte.ts::askQuit	17	вопрос при выходе называет и ответы на приглашения (0.8.24): у них своя фраза, они уходят сами при следующем запуске
 function	plugins/mcp/drafts.ts::wording	10	получателей выбрал агент (новое письмо, пересылка, их правка): тост называет первого адресата и число остальных
 function	plugins/mcp/drafts.ts::write	21	пересылка агентом: третья ветка черновика рядом с ответом и новым письмом
-function	plugins/mcp/journal.ts::what	31	удаление агентом (#57): свои ветки delete_drafts и delete_forever; отклонённый и оставшийся без ответа вызов читается как несостоявшийся
-function	plugins/mcp/Question.svelte::title	5	вопрос об удалении писем насовсем (#57): свой заголовок со счётом писем
+function	plugins/mcp/journal.ts::what	33	удаление агентом (#57): свои ветки delete_drafts и delete_forever; отклонённый и оставшийся без ответа вызов читается как несостоявшийся; ветка send_draft — отправка агентом
+function	plugins/mcp/Question.svelte::title	6	вопрос об удалении писем насовсем (#57): свой заголовок со счётом писем; вопрос об отправке письма — свой заголовок
+function	plugins/mcp/Question.svelte::note	5	вопрос об отправке (#57): строка под письмом называет задержку из настройки
+function	plugins/mcp/Question.svelte::onKey	13	вопрос об отправке (#57): ↑/↓/PgUp/PgDn листают длинное письмо, фокус остаётся на кнопках
 function	plugins/mcp/toasts.ts::follow	13	тост об удалении писем насовсем (#57): подписка mcp-erased рядом с mcp-moved, без «Отменить»

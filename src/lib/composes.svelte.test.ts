@@ -461,7 +461,7 @@ describe("a saved draft a plugin sends", () => {
       vi.setSystemTime(new Date(1_000_000_000));
       i18n.lang = "ru";
       api.open.mockResolvedValue(savedDraft());
-      api.send.mockImplementation(async (...args: unknown[]) => ({ id: 9, at: args[4] }));
+      api.send.mockImplementation(async (...args: unknown[]) => ({ id: 9, at: args[4] as number }));
       const out = await new ComposeManager(toasting()).sendDraft({ id: 5, message_id: "m5" }, { delaySecs: 60, by: "Claude" });
       expect(api.send).toHaveBeenCalledWith("a", expect.anything(), 5, "m5", 1_000_060, null, null, "Claude");
       expect(out).toEqual({ at: 1_000_060 });

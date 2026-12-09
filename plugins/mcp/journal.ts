@@ -40,6 +40,8 @@ export function what(entry: Entry, ctx: Say): string {
       return entry.letters > 0 && (entry.outcome === "done" || entry.outcome === "undone") ? ctx.plural(entry.letters, S.didDeleteDrafts) : ctx.t(S.didDeleteDraftsNone);
     case "delete_forever":
       return entry.letters > 0 && entry.outcome === "done" ? ctx.plural(entry.letters, S.didErase) : ctx.t(S.didEraseNone);
+    case "send_draft":
+      return ctx.t(entry.outcome === "done" ? S.didSend : S.didSendNone);
     case "undo":
       return ctx.t(S.didUndo);
     default:

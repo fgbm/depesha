@@ -4,7 +4,7 @@
   import ConnectForm from "./ConnectForm.svelte";
   import CopyButton from "./CopyButton.svelte";
   import { ago, mailboxName, result, what } from "./journal";
-  import { mcp, refresh, rightNames, type Client } from "./state.svelte";
+  import { atLeastMinute, mcp, refresh, rightNames, sendDelay, type Client } from "./state.svelte";
   import { S } from "./strings";
   import { undo } from "./toasts";
 
@@ -20,6 +20,7 @@
   const port = $derived(typed ?? String((view?.port ?? 25142) + 1));
   const portOk = $derived(/^\d+$/.test(port) && Number(port) >= 1024 && Number(port) <= 65535);
   const time = $derived(new Intl.DateTimeFormat(ctx.lang(), { hour: "2-digit", minute: "2-digit" }));
+  const delay = $derived(sendDelay(ctx));
 
   onMount(() => {
     refresh(ctx).catch((e) => ctx.fail(e));
@@ -51,6 +52,14 @@
     // The panel with the field is gone when the new port works: the focus fell to the page.
     await tick();
     if (!document.activeElement || document.activeElement === document.body) connect?.focus();
+  }
+
+  // A short delay is raised to the least one, and the field shows what is kept; a slip of the keys keeps the old one.
+  function setDelay(field: HTMLInputElement) {
+    const typed = field.value.trim() === "" ? NaN : Number(field.value);
+    const secs = Number.isFinite(typed) ? atLeastMinute(typed) : delay;
+    if (secs !== delay) ctx.settings.set("sendDelay", secs);
+    field.value = String(secs);
   }
 
   async function revoke(c: Client, at: number) {
@@ -118,6 +127,27 @@
       {#if view.status === "running"}<CopyButton {ctx} text={view.url} what={S.copyAddress} />{/if}
     </div>
   {/if}
+
+  <div class="delay">
+    <div>
+      <label for="mcp-delay">{ctx.t(S.delayLabel)}</label>
+      <div class="muted small hint" id="mcp-delay-note">{ctx.t(S.delayNote)}</div>
+    </div>
+    <div class="secs">
+      <input
+        id="mcp-delay"
+        class="input"
+        inputmode="numeric"
+        autocomplete="off"
+        spellcheck="false"
+        aria-describedby="mcp-delay-note"
+        value={delay}
+        onchange={(e) => setDelay(e.currentTarget)}
+        onkeydown={(e) => e.key === "Enter" && (e.preventDefault(), setDelay(e.currentTarget))}
+      />
+      <span class="muted">{ctx.t(S.seconds)}</span>
+    </div>
+  </div>
 
   {#if view.clients.length === 0}
     {#if !adding}<div class="empty"><b>{ctx.t(S.emptyTitle)}</b><br />{ctx.t(S.emptyText)}</div>{/if}
@@ -228,6 +258,34 @@
 
   .port {
     width: 84px;
+  }
+
+  /* The grid of the core's settings rows: the name takes 250 px, the field stands at its right. */
+  .delay {
+    display: grid;
+    grid-template-columns: 250px minmax(0, 1fr);
+    gap: 16px;
+    align-items: start;
+    padding: 9px 0;
+    margin-top: 4px;
+  }
+
+  .hint {
+    margin-top: 2px;
+    line-height: 1.45;
+  }
+
+  .secs {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .secs input {
+    width: 72px;
+    padding: 4px 8px;
+    font-size: 13px;
+    text-align: right;
   }
 
   .list {

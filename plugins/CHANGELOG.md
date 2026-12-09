@@ -5,6 +5,7 @@ Changes of `@depesha/plugin-api`, the contract plugins live by. The exact surfac
 ## 0.8.27
 
 - `ctx.mail.draftToSend` and `ctx.mail.sendDraft`: a plugin reads a saved draft as it would leave, with the warnings of the checks before sending, and sends it the way the user does, after a delay and with the countdown toast whose undo takes the letter back into a window; the toast and the Outbox row name who sent it (`by`), and a draft open in a window is refused. A plugin that does not call them is unaffected.
+- `size` (the byte count of a file in the user's language, as the core shows it) is exported. A plugin that does not use it is unaffected.
 
 ## 0.8.26
 
