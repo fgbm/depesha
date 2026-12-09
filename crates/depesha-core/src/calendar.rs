@@ -549,15 +549,14 @@ impl Observance {
 /// `+0300` and `-0430` as seconds east of UTC.
 fn offset(value: &str) -> Option<i32> {
     let text = value.trim().trim_start_matches("GMT").trim_matches('"');
-    let sign = match text.chars().next()? {
-        '+' => 1,
-        '-' => -1,
-        _ => return None,
+    let (sign, rest) = match text.strip_prefix('+') {
+        Some(rest) => (1, rest),
+        None => (-1, text.strip_prefix('-')?),
     };
-    let rest = &text[1..];
+    // The text comes from the letter: a cut inside a letter outside ASCII is no number.
+    let number = |from: usize, to: usize| rest.get(from..to)?.parse::<i32>().ok();
     let (hours, minutes) = match rest.len() {
-        4 => (rest[..2].parse::<i32>().ok()?, rest[2..].parse::<i32>().ok()?),
-        6 => (rest[..2].parse::<i32>().ok()?, rest[2..4].parse::<i32>().ok()?),
+        4 | 6 => (number(0, 2)?, number(2, 4)?),
         _ => return None,
     };
     Some(sign * (hours * 3600 + minutes * 60))
@@ -572,10 +571,12 @@ fn nth_weekday(year: i32, month: u32, weekday: u8, ordinal: i8) -> Option<(u32, 
         (i64::from(target.num_days_from_monday()) - i64::from(first.weekday().num_days_from_monday())).rem_euclid(7);
     let first_day = 1 + shift as u32;
     let days = days_in_month(year, month)?;
+    // An ordinal of 0 names no single day.
+    let weeks = u32::from(ordinal.unsigned_abs()).checked_sub(1)? * 7;
     let day = if ordinal > 0 {
-        first_day + (ordinal.unsigned_abs() as u32 - 1) * 7
+        first_day + weeks
     } else {
-        days - (days - first_day) % 7 - (ordinal.unsigned_abs() as u32 - 1) * 7
+        (days - (days - first_day) % 7).checked_sub(weeks)?
     };
     (1..=days).contains(&day).then_some((month, day))
 }
@@ -600,12 +601,12 @@ fn rule_parts(value: &str) -> Vec<(String, String)> {
 /// `TU` and `-1SU` as a day of the week (1 is Monday) and, when the file gives one, its ordinal.
 fn by_day(value: &str) -> Option<(i8, u8)> {
     let name = value.trim();
-    let letters = name.len();
+    let split = name.len().checked_sub(2)?;
+    // `get` and not an index: a cut inside a letter outside ASCII is no day.
+    let (number, letters) = (name.get(..split)?, name.get(split..)?);
     let days = ["MO", "TU", "WE", "TH", "FR", "SA", "SU"];
-    let at = days
-        .iter()
-        .position(|d| d.eq_ignore_ascii_case(&name[letters.saturating_sub(2)..]))?;
-    let ordinal = name[..letters.saturating_sub(2)].parse().unwrap_or(0);
+    let at = days.iter().position(|d| d.eq_ignore_ascii_case(letters))?;
+    let ordinal = number.parse().unwrap_or(0);
     Some((ordinal, at as u8 + 1))
 }
 
@@ -1124,6 +1125,81 @@ mod tests {
         assert_eq!(nth_weekday(2026, 3, 7, -1), Some((3, 29)));
         assert_eq!(nth_weekday(2026, 10, 7, -1), Some((10, 25)));
         assert_eq!(nth_weekday(2026, 11, 2, 1), Some((11, 3)));
+    }
+
+    /// A meeting at 10:00 in a zone with daylight saving whose winter block carries `standard`
+    /// lines, and the meeting's own `rule`.
+    fn odd_calendar(standard: &str, rule: &str) -> String {
+        format!(
+            "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nMETHOD:REQUEST\r\nBEGIN:VTIMEZONE\r\nTZID:Odd\r\n\
+             BEGIN:STANDARD\r\nDTSTART:19701025T030000\r\nTZOFFSETFROM:+0200\r\n{standard}END:STANDARD\r\n\
+             BEGIN:DAYLIGHT\r\nDTSTART:19700329T020000\r\nTZOFFSETFROM:+0100\r\nTZOFFSETTO:+0200\r\n\
+             RRULE:FREQ=YEARLY;BYMONTH=3;BYDAY=-1SU\r\nEND:DAYLIGHT\r\nEND:VTIMEZONE\r\n\
+             BEGIN:VEVENT\r\nUID:u1\r\nSUMMARY:Встреча\r\nDTSTART;TZID=Odd:20260114T100000\r\n\
+             {rule}END:VEVENT\r\nEND:VCALENDAR\r\n"
+        )
+    }
+
+    #[test]
+    fn a_calendar_with_odd_text_in_a_rule_or_a_zone_still_reads() {
+        let standard = "TZOFFSETTO:+0100\r\nRRULE:FREQ=YEARLY;BYMONTH=10;BYDAY=-1SU\r\n";
+        let cases = [
+            // Letters outside ASCII where a day of the week or an offset should be.
+            (standard.to_owned(), "RRULE:FREQ=WEEKLY;BYDAY=€\r\n"),
+            (standard.to_owned(), "RRULE:FREQ=WEEKLY;BYDAY=1€,TU\r\n"),
+            (standard.to_owned(), "RRULE:FREQ=WEEKLY;BYDAY=ПН\r\n"),
+            ("TZOFFSETTO:+€a\r\n".to_owned(), ""),
+            ("TZOFFSETTO:+0€\r\n".to_owned(), ""),
+            ("TZOFFSETTO:-01€0\r\n".to_owned(), ""),
+            (
+                "TZOFFSETTO:+0100\r\nRRULE:FREQ=YEARLY;BYMONTH=10;BYDAY=€\r\n".to_owned(),
+                "",
+            ),
+            // An ordinal that is none, or too large or too small for a month.
+            (
+                "TZOFFSETTO:+0100\r\nRRULE:FREQ=YEARLY;BYMONTH=10;BYDAY=SU\r\n".to_owned(),
+                "",
+            ),
+            (
+                "TZOFFSETTO:+0100\r\nRRULE:FREQ=YEARLY;BYMONTH=10;BYDAY=200SU\r\n".to_owned(),
+                "",
+            ),
+            (
+                "TZOFFSETTO:+0100\r\nRRULE:FREQ=YEARLY;BYMONTH=10;BYDAY=-10SU\r\n".to_owned(),
+                "",
+            ),
+            (
+                "TZOFFSETTO:+0100\r\nRRULE:FREQ=YEARLY;BYMONTH=10;BYDAY=9SU\r\n".to_owned(),
+                "",
+            ),
+        ];
+        for (standard, rule) in &cases {
+            let text = odd_calendar(standard, rule);
+            let notice = read(text.as_bytes(), None);
+            assert_eq!(notice.problem, None, "{standard} {rule}");
+            assert_eq!(notice.events.len(), 1, "{standard} {rule}");
+            assert_eq!(notice.events[0].start.zone.as_deref(), Some("Odd"));
+            // The letter the calendar came in opens the same way.
+            let letter = format!(
+                "From: a@example.org\r\nTo: b@example.org\r\nSubject: s\r\nMIME-Version: 1.0\r\n\
+                 Content-Type: multipart/mixed; boundary=\"m\"\r\n\r\n--m\r\nContent-Type: text/plain\r\n\r\nHi\r\n\
+                 --m\r\nContent-Type: text/calendar; charset=utf-8; name=\"invite.ics\"\r\n\
+                 Content-Disposition: attachment; filename=\"invite.ics\"\r\n\r\n{text}--m--\r\n"
+            );
+            let notice = from_message(letter.as_bytes()).expect("a calendar");
+            assert_eq!(notice.events.len(), 1, "{standard} {rule}");
+        }
+        assert_eq!(nth_weekday(2026, 10, 7, 0), None);
+        assert_eq!(nth_weekday(2026, 10, 7, -10), None);
+        assert_eq!(nth_weekday(2026, 10, 7, 9), None);
+        assert_eq!(nth_weekday(2026, 10, 7, -5), None);
+        assert_eq!(nth_weekday(2026, 11, 7, -5), Some((11, 1)));
+        assert_eq!(offset("+€a"), None);
+        assert_eq!(offset("+0300"), Some(3 * 3600));
+        assert_eq!(offset("-043000"), Some(-(4 * 3600 + 30 * 60)));
+        assert_eq!(by_day("€"), None);
+        assert_eq!(by_day("-1SU"), Some((-1, 7)));
+        assert_eq!(by_day("+2tu"), Some((2, 2)));
     }
 
     #[test]
