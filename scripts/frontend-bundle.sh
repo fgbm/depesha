@@ -18,12 +18,14 @@ SLACK=1024
 mode="${1:---check}"
 npx vite build --logLevel error >/dev/null
 
-# Главный чанк — тот, что подключает dist/index.html.
-main="dist/$(grep -o 'assets/index-[^"]*\.js' dist/index.html | head -1)"
-gz() { gzip -9c "$1" | wc -c; }
+# Главный чанк — весь JS, который dist/index.html грузит при старте: точка входа и её
+# modulepreload. Сборщик выносит общий код (рантайм Svelte) в отдельный файл, когда его
+# делят точка входа и ленивые чанки, и одна точка входа уже не показывает весь старт.
+mapfile -t main < <(grep -o 'assets/[^"]*\.js' dist/index.html | sed 's|^|dist/|')
+gz() { cat "$@" | gzip -9c | wc -c; }
 
 sizes() {
-  printf 'main\t%s\t%s\n' "$(wc -c < "$main")" "$(gz "$main")"
+  printf 'main\t%s\t%s\n' "$(cat "${main[@]}" | wc -c)" "$(gz "${main[@]}")"
   for f in dist/assets/markdownEditor-*.js; do
     [[ -e "$f" ]] && printf 'markdown-editor\t%s\t%s\n' "$(wc -c < "$f")" "$(gz "$f")"
   done
@@ -38,11 +40,11 @@ esac
 
 fail=0
 # Классы и имена узлов, без которых CodeMirror и lezer не обходятся.
-if grep -q -e 'cm-scroller' -e 'StrikethroughMark' "$main"; then
+if grep -q -e 'cm-scroller' -e 'StrikethroughMark' "${main[@]}"; then
   echo "в главном чанке код редактора Markdown: его можно грузить только через import()" >&2
   fail=1
 fi
-now=$(gz "$main")
+now=$(gz "${main[@]}")
 was=$(awk -F'\t' '$1 == "main" { print $3 }' "$BASELINE")
 if (( now > was + SLACK )); then
   echo "главный чанк вырос: gzip $was → $now байт (допуск $SLACK); если рост оправдан — $0 --save отдельным коммитом" >&2
