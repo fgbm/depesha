@@ -846,6 +846,7 @@ function	src/lib/arrivals.test.ts::acc	2
 function	src/lib/arrivals.test.ts::folder	2
 function	src/lib/arrivals.test.ts::started	7
 function	src/lib/arrivals.test.ts::letter	1
+function	src/lib/arrivals.test.ts::inArchive	9
 function	src/lib/attachFold.test.ts::chips	1
 function	src/lib/attachFold.ts::lay	15
 function	src/lib/attachFold.ts::foldChips	10
