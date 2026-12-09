@@ -19,7 +19,7 @@ use depesha_core::{
 };
 use depesha_mcp::{
     BoxFuture, Call, CancellationToken, Change, Changed, Client, Drafted, Grant, Host, Mailbox, NewLetter, NotDone,
-    Right, Sender, Server, hash,
+    Right, Sender, Sent, Server, hash,
 };
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
@@ -27,6 +27,8 @@ use tokio::{
 };
 
 pub const TOKEN: &str = "dpsh_test-token";
+/// Unix seconds: 2026-12-12 09:00 UTC.
+pub const LEAVES: i64 = 1_797_066_000;
 
 pub struct Fake {
     pub clients: Mutex<Vec<Client>>,
@@ -53,6 +55,10 @@ pub struct Fake {
     pub erases: Mutex<Vec<(String, Vec<i64>)>>,
     /// The answer of `delete_forever`; `None`: every letter erased.
     pub erased: Mutex<Option<Result<usize, NotDone>>>,
+    /// What `send_draft` was asked: the client, the row's number.
+    pub sends: Mutex<Vec<(String, i64)>>,
+    /// The answer of `send_draft`; `None`: queued to leave at `LEAVES`.
+    pub sent: Mutex<Option<Result<Sent, NotDone>>>,
     /// The answer of `change`; `None`: every letter changed, as action 1.
     pub answer: Mutex<Option<Result<Changed, String>>>,
     pub delay: Mutex<std::time::Duration>,
@@ -140,6 +146,8 @@ impl Fake {
             withdrawn: Arc::new(AtomicBool::new(false)),
             erases: Mutex::new(Vec::new()),
             erased: Mutex::new(None),
+            sends: Mutex::new(Vec::new()),
+            sent: Mutex::new(None),
             answer: Mutex::new(None),
             delay: Mutex::new(std::time::Duration::ZERO),
             same_name: Mutex::new(None),
@@ -308,6 +316,16 @@ impl Host for Fake {
             .unwrap()
             .push((client.client_id.clone(), rows.iter().map(|r| r.id).collect()));
         let answer = self.erased.lock().unwrap().clone().unwrap_or(Ok(rows.len()));
+        Box::pin(async move { answer })
+    }
+    fn send_draft(
+        &self,
+        client: &Grant,
+        row: MessageRow,
+        _cancelled: CancellationToken,
+    ) -> BoxFuture<Result<Sent, NotDone>> {
+        self.sends.lock().unwrap().push((client.client_id.clone(), row.id));
+        let answer = self.sent.lock().unwrap().clone().unwrap_or(Ok(Sent { at: LEAVES }));
         Box::pin(async move { answer })
     }
     fn undo(&self, client: &Grant, action: u64) -> BoxFuture<Result<(), String>> {

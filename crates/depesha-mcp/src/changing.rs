@@ -12,7 +12,7 @@ use serde::Deserialize;
 use crate::{
     access::Right,
     drafting::in_drafts,
-    host::{Change, Changed, NotDone, Outcome, Target},
+    host::{Change, Changed, NotDone, Outcome, Sent, Target},
     letters,
     reading::{Env, Out, blocking, failed, text},
 };
@@ -21,13 +21,16 @@ const MOST_LETTERS: usize = 50;
 const SOONEST: i64 = 60;
 const LATEST: i64 = 365 * 24 * 3600;
 // The app waits 5 minutes for the user's answer: QUESTION_WAIT.
-const UNANSWERED: &str = "The user did not answer in 5 minutes. Nothing was deleted.";
-const DECLINED: &str = "The user declined. Nothing was deleted.";
+const UNANSWERED: &str = "The user did not answer in 5 minutes.";
+const DECLINED: &str = "The user declined.";
+const NOTHING_DELETED: &str = "Nothing was deleted.";
+const NOTHING_SENT: &str = "Nothing was sent.";
 const NO_FOLDER: &str =
     "No such folder in this mailbox to move letters to. Call list_mailboxes, or use archive, inbox, trash or spam.";
 const NOT_MOVABLE: &str = "A draft cannot be moved or snoozed. Nothing was changed.";
 const NOT_ERASABLE: &str = "A draft is deleted with delete_drafts. Nothing was deleted.";
 const NOT_ONE_FOLDER: &str = "Letters of one folder of one mailbox at a time. Nothing was deleted.";
+const NOT_SENDABLE: &str = "That letter is not a draft: only a draft can be sent. Nothing was sent.";
 
 #[derive(Deserialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
@@ -67,6 +70,13 @@ pub struct SnoozeArgs {
 pub struct DeleteArgs {
     /// 1 to 50 draft ids, as the answers of search_letters, read_thread or write_draft gave them.
     pub ids: Vec<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[schemars(crate = "rmcp::schemars")]
+pub struct SendArgs {
+    /// The draft's id, as write_draft or search_letters gave it.
+    pub id: String,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -347,7 +357,27 @@ impl Env {
                 self.note.action(changed.action);
                 text(deleted(total, &changed, self.grant.may(Right::Order)))
             }
-            Err(why) => Err(self.not_done(total, why)),
+            Err(why) => Err(self.not_done(total, why, NOTHING_DELETED)),
+        }
+    }
+
+    pub async fn send_draft(&self, args: SendArgs) -> Out {
+        let reader = self.reader()?;
+        let row = self.find(&reader, &args.id).await?;
+        let folders = self.folders_of(&reader, vec![row.account_id.clone()]).await?;
+        if !in_drafts(&folders, &row) {
+            return Err(NOT_SENDABLE.to_owned());
+        }
+        self.note.mailbox(&row.account_id);
+        match self.host.send_draft(&self.grant, row, self.cancelled.clone()).await {
+            Ok(Sent { at }) => {
+                self.note.letters(1);
+                let leaves = visible::line(&letters::date(at));
+                text(format!(
+                    "Queued. It leaves {leaves} unless the user cancels it first; until then it waits in the Outbox."
+                ))
+            }
+            Err(why) => Err(self.not_done(1, why, NOTHING_SENT)),
         }
     }
 
@@ -378,12 +408,12 @@ impl Env {
                     format!("Deleted {} for good.", count(erased))
                 })
             }
-            Err(why) => Err(self.not_done(total, why)),
+            Err(why) => Err(self.not_done(total, why, NOTHING_DELETED)),
         }
     }
 
     /// Returns why the change was not made, for the agent, and journals the user's no or missing answer.
-    fn not_done(&self, total: usize, why: NotDone) -> String {
+    fn not_done(&self, total: usize, why: NotDone, nothing: &str) -> String {
         let (outcome, why) = match why {
             NotDone::Refused(why) => return why,
             NotDone::Declined => (Outcome::Declined, DECLINED),
@@ -391,7 +421,7 @@ impl Env {
         };
         self.note.outcome(outcome);
         self.note.letters(total);
-        why.to_owned()
+        format!("{why} {nothing}")
     }
 
     pub async fn undo(&self, args: UndoArgs) -> Out {

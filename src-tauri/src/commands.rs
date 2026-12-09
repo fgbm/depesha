@@ -2539,6 +2539,11 @@ pub fn mcp_drafted(state: St<'_>, ask: u64, saved: bool, copy: Option<crate::mcp
 }
 
 #[tauri::command]
+pub fn mcp_sent(state: St<'_>, ask: u64, at: Option<i64>) {
+    crate::mcp::sent(&state, ask, at);
+}
+
+#[tauri::command]
 pub fn mcp_answer(state: St<'_>, id: u64, allow: bool) -> bool {
     crate::mcp::answer(&state, id, allow)
 }

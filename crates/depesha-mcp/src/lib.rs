@@ -12,7 +12,8 @@ mod tools;
 
 pub use access::{Client, Grant, Right, hash, issue};
 pub use host::{
-    BoxFuture, Call, Change, Changed, Drafted, Host, Mailbox, NewLetter, NotDone, OldDraft, Outcome, Sender, Target,
+    BoxFuture, Call, Change, Changed, Drafted, Host, Mailbox, NewLetter, NotDone, OldDraft, Outcome, Sender, Sent,
+    Target,
 };
 pub use server::Server;
 pub use tokio_util::sync::CancellationToken;

@@ -16,15 +16,17 @@ pub enum Right {
     Drafts,
     /// Replacing and deleting drafts that the agent did not write.
     OthersDrafts,
+    /// Sending drafts, each with the user's yes.
+    Send,
     /// Erasing letters with no way back, each call with the user's yes.
     DeleteForever,
 }
 
 impl Right {
-    /// Always holds `Read`, and `Drafts` with `OthersDrafts`; each right once, in the order of declaration.
+    /// Always holds `Read`, and `Drafts` with `OthersDrafts` or `Send`; each right once, in the order of declaration.
     pub fn normalized(mut rights: Vec<Right>) -> Vec<Right> {
         rights.push(Right::Read);
-        if rights.contains(&Right::OthersDrafts) {
+        if rights.contains(&Right::OthersDrafts) || rights.contains(&Right::Send) {
             rights.push(Right::Drafts);
         }
         rights.sort_unstable();
@@ -224,6 +226,29 @@ mod tests {
             serde_json::to_string(&Right::DeleteForever).unwrap(),
             r#""delete_forever""#
         );
+    }
+
+    #[test]
+    fn the_right_to_send_brings_the_right_to_drafts_and_keeps_its_place() {
+        assert_eq!(
+            Right::normalized(vec![Right::Send]),
+            [Right::Read, Right::Drafts, Right::Send]
+        );
+        assert_eq!(
+            Right::normalized(vec![Right::DeleteForever, Right::Send, Right::OthersDrafts]),
+            [
+                Right::Read,
+                Right::Drafts,
+                Right::OthersDrafts,
+                Right::Send,
+                Right::DeleteForever
+            ]
+        );
+        assert_eq!(
+            stored(r#""rights":["send"],"#).rights,
+            [Right::Read, Right::Drafts, Right::Send]
+        );
+        assert_eq!(serde_json::to_string(&Right::Send).unwrap(), r#""send""#);
     }
 
     #[test]

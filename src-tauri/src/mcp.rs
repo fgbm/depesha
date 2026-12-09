@@ -11,7 +11,7 @@ use depesha_core::store::{MessageRow, Reader};
 use depesha_core::{Error, ErrorKind, message};
 use depesha_mcp::{
     BoxFuture, Call, CancellationToken, Change, Changed, Client, Drafted, Grant, Host, Mailbox, NewLetter, NotDone,
-    Outcome, Right, Sender, Server,
+    Outcome, Right, Sender, Sent, Server,
 };
 use serde::Serialize;
 use tauri::{AppHandle, Manager};
@@ -26,6 +26,7 @@ mod changes;
 mod drafts;
 mod erasing;
 mod questions;
+mod sending;
 
 pub use drafts::DraftCopy;
 
@@ -46,6 +47,7 @@ pub struct Service {
     undos: Mutex<changes::Undos>,
     written: Mutex<drafts::Written>,
     asks: drafts::Asks,
+    sends: sending::Sends,
     ask_last: std::sync::atomic::AtomicU64,
     questions: Mutex<questions::Questions>,
 }
@@ -363,6 +365,15 @@ impl Host for AppHost {
         Box::pin(erasing::erase(self.app.clone(), client.clone(), rows, cancelled))
     }
 
+    fn send_draft(
+        &self,
+        client: &Grant,
+        row: MessageRow,
+        cancelled: CancellationToken,
+    ) -> BoxFuture<Result<Sent, NotDone>> {
+        Box::pin(sending::send(self.app.clone(), client.clone(), row, cancelled))
+    }
+
     fn undo(&self, client: &Grant, action: u64) -> BoxFuture<Result<(), String>> {
         let (app, client) = (self.app.clone(), client.client_id.clone());
         Box::pin(async move { changes::take_back(&app, action, &client).await })
@@ -524,6 +535,11 @@ pub async fn undo_by_user(app: &AppHandle, id: u64) -> CmdResult<()> {
 /// The window's answer to an `mcp-draft` event.
 pub fn drafted(state: &AppState, ask: u64, saved: bool, copy: Option<DraftCopy>) {
     drafts::answered(&state.mcp.asks, &state.mcp.written, ask, saved, copy);
+}
+
+/// The window's answer to an `mcp-send` event: when the queued letter leaves, in Unix seconds, or `None` when it was not queued.
+pub fn sent(state: &AppState, ask: u64, at: Option<i64>) {
+    sending::answered(&state.mcp.sends, &state.mcp.written, ask, at);
 }
 
 /// The user's answer to a question of `McpState::questions`; false when the question is already gone.

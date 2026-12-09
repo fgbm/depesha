@@ -13,6 +13,7 @@ use tauri::{AppHandle, Manager, UserAttentionType};
 use tokio::sync::oneshot;
 
 use super::changes::{CHANGED_MEANWHILE, REVOKED, still_member, unchanged};
+use super::drafts::DraftCopy;
 use crate::state::{AppState, lock};
 
 pub const QUESTION_WAIT: Duration = Duration::from_secs(5 * 60);
@@ -34,6 +35,11 @@ pub enum Question {
         /// As the cache stores it.
         folder: String,
         letters: Vec<Shown>,
+    },
+    /// The window loads the draft and shows the whole letter.
+    SendDraft {
+        account_id: String,
+        copy: DraftCopy,
     },
 }
 
@@ -84,6 +90,14 @@ impl Question {
                 })
                 .collect(),
         }
+    }
+
+    /// `None` without a Message-ID.
+    pub(super) fn send_draft(row: &MessageRow) -> Option<Self> {
+        Some(Self::SendDraft {
+            account_id: row.account_id.clone(),
+            copy: DraftCopy::of(row)?,
+        })
     }
 }
 
@@ -576,6 +590,23 @@ mod tests {
                 "at": 10, "until": 310
             })
         );
+    }
+
+    #[test]
+    fn a_question_about_sending_names_the_draft_by_its_number_and_message_id() {
+        let mut row = sample_row(9, 1, Some("d@x.test"));
+        row.folder = "Drafts".into();
+        let mut posed = Questions::default();
+        posed.add(&agent("c1", "Codex"), Question::send_draft(&row).unwrap(), 10, 310);
+        assert_eq!(
+            serde_json::to_value(&posed.listed()[0]).unwrap(),
+            json!({
+                "id": 1, "client": "Codex", "kind": "send_draft", "account_id": "a",
+                "copy": { "id": 9, "message_id": "d@x.test" },
+                "at": 10, "until": 310
+            })
+        );
+        assert_eq!(Question::send_draft(&sample_row(9, 1, None)), None);
     }
 
     const OPEN: &str = "open";

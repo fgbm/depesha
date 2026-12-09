@@ -489,6 +489,7 @@ pub fn run() {
             commands::mcp_port,
             commands::mcp_undo,
             commands::mcp_drafted,
+            commands::mcp_sent,
             commands::mcp_answer,
         ])
         .build(context())
@@ -654,6 +655,7 @@ mod tests {
             "mcp_port",
             "mcp_undo",
             "mcp_drafted",
+            "mcp_sent",
             "mcp_answer",
         ] {
             assert!(commands.contains(denied), "{denied} is not a command");

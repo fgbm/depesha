@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use depesha_core::store::MessageRow;
 use depesha_mcp::{CancellationToken, Change, Changed, Drafted, Grant, NewLetter, NotDone, OldDraft, Right, Target};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::oneshot;
 
@@ -28,10 +28,20 @@ const SILENT: &str =
 const NOT_SAVED: &str = "The draft could not be saved.";
 
 /// A draft in the user's Drafts, as the window names it.
-#[derive(Deserialize, Clone, Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct DraftCopy {
     pub id: i64,
     pub message_id: String,
+}
+
+impl DraftCopy {
+    /// `None` without a Message-ID: the window finds a draft by it.
+    pub(super) fn of(row: &MessageRow) -> Option<Self> {
+        Some(Self {
+            id: row.id,
+            message_id: row.message_id.clone()?,
+        })
+    }
 }
 
 /// What the window says of a draft it was asked for.
@@ -51,7 +61,7 @@ struct Wrote {
 pub struct Written(VecDeque<Wrote>);
 
 impl Written {
-    fn push(&mut self, client_id: &str, account_id: &str, message_id: &str) {
+    pub(super) fn push(&mut self, client_id: &str, account_id: &str, message_id: &str) {
         self.0.push_back(Wrote {
             client_id: client_id.to_owned(),
             account_id: account_id.to_owned(),
@@ -78,7 +88,7 @@ impl Written {
         }
     }
 
-    fn has(&self, client_id: &str, row: &MessageRow) -> bool {
+    pub(super) fn has(&self, client_id: &str, row: &MessageRow) -> bool {
         row.message_id.as_deref().is_some_and(|mid| {
             self.0
                 .iter()
@@ -87,7 +97,7 @@ impl Written {
     }
 
     /// Of every client: the draft is gone.
-    fn forget(&mut self, account_id: &str, message_id: &str) {
+    pub(super) fn forget(&mut self, account_id: &str, message_id: &str) {
         self.0
             .retain(|w| !(w.account_id == account_id && w.message_id == message_id));
     }
@@ -218,14 +228,31 @@ async fn trash_replaced(app: &tauri::AppHandle, state: &AppState, client: &Grant
     }
 }
 
+/// The words of `others` for a draft the client did not write and may not touch, and for an open one.
+pub(super) struct Refusals {
+    pub(super) not_yours: &'static str,
+    pub(super) open: &'static str,
+}
+
+const DELETING: Refusals = Refusals {
+    not_yours: NEEDS_RIGHT,
+    open: OPEN_TO_DELETE,
+};
+
 /// How many of the drafts the client did not write; an open draft or a missing right refuses the call.
-fn others(written: &Written, open: &[i64], client: &Grant, rows: &[MessageRow]) -> Result<usize, &'static str> {
+pub(super) fn others(
+    written: &Written,
+    open: &[i64],
+    client: &Grant,
+    rows: &[MessageRow],
+    refusals: &Refusals,
+) -> Result<usize, &'static str> {
     let others = rows.iter().filter(|r| !written.has(&client.client_id, r)).count();
     if others > 0 && !client.may(Right::OthersDrafts) {
-        return Err(NEEDS_RIGHT);
+        return Err(refusals.not_yours);
     }
     if rows.iter().any(|r| open.contains(&r.id)) {
-        return Err(OPEN_TO_DELETE);
+        return Err(refusals.open);
     }
     Ok(others)
 }
@@ -250,8 +277,14 @@ async fn delete_now(
     cancelled: &CancellationToken,
 ) -> Result<Changed, NotDone> {
     let state = app_state(app)?;
-    let others = others(&lock(&state.mcp.written), &state.clearing.open_ids(), client, &rows)
-        .map_err(|why| NotDone::Refused(why.to_owned()))?;
+    let others = others(
+        &lock(&state.mcp.written),
+        &state.clearing.open_ids(),
+        client,
+        &rows,
+        &DELETING,
+    )
+    .map_err(|why| NotDone::Refused(why.to_owned()))?;
     if others > 0 {
         let what = Question::delete_drafts(&rows);
         questions::allowed(&state, client, what, &rows, cancelled, Some(OPEN_TO_DELETE)).await?;
@@ -403,12 +436,12 @@ mod tests {
         written.push("c2", "a", "theirs");
         let plain = grant(&[Right::Read, Right::Drafts]);
         let others_too = grant(&[Right::Read, Right::Drafts, Right::OthersDrafts]);
-        assert_eq!(others(&written, &[], &plain, &[draft(1, "own")]), Ok(0));
+        assert_eq!(others(&written, &[], &plain, &[draft(1, "own")], &DELETING), Ok(0));
         let mixed = [draft(1, "own"), draft(2, "theirs")];
-        assert_eq!(others(&written, &[], &plain, &mixed), Err(NEEDS_RIGHT));
-        assert_eq!(others(&written, &[], &others_too, &mixed), Ok(1));
+        assert_eq!(others(&written, &[], &plain, &mixed, &DELETING), Err(NEEDS_RIGHT));
+        assert_eq!(others(&written, &[], &others_too, &mixed, &DELETING), Ok(1));
         let unnamed = super::changes::sample_row(3, 1, None);
-        assert_eq!(others(&written, &[], &others_too, &[unnamed]), Ok(1));
+        assert_eq!(others(&written, &[], &others_too, &[unnamed], &DELETING), Ok(1));
     }
 
     #[test]
@@ -417,15 +450,24 @@ mod tests {
         written.push("c1", "a", "own");
         let others_too = grant(&[Right::Read, Right::Drafts, Right::OthersDrafts]);
         assert_eq!(
-            others(&written, &[2], &others_too, &[draft(1, "own"), draft(2, "theirs")]),
+            others(
+                &written,
+                &[2],
+                &others_too,
+                &[draft(1, "own"), draft(2, "theirs")],
+                &DELETING
+            ),
             Err(OPEN_TO_DELETE)
         );
         assert_eq!(
-            others(&written, &[1], &others_too, &[draft(1, "own")]),
+            others(&written, &[1], &others_too, &[draft(1, "own")], &DELETING),
             Err(OPEN_TO_DELETE)
         );
         let plain = grant(&[Right::Read, Right::Drafts]);
-        assert_eq!(others(&written, &[2], &plain, &[draft(2, "theirs")]), Err(NEEDS_RIGHT));
+        assert_eq!(
+            others(&written, &[2], &plain, &[draft(2, "theirs")], &DELETING),
+            Err(NEEDS_RIGHT)
+        );
     }
 
     #[test]

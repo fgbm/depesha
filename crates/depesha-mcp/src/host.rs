@@ -37,6 +37,13 @@ pub trait Host: Send + Sync + 'static {
         rows: Vec<MessageRow>,
         cancelled: CancellationToken,
     ) -> BoxFuture<Result<usize, NotDone>>;
+    /// Queues a draft the server has checked, after the user's yes; `cancelled` withdraws the question.
+    fn send_draft(
+        &self,
+        client: &Grant,
+        row: MessageRow,
+        cancelled: CancellationToken,
+    ) -> BoxFuture<Result<Sent, NotDone>>;
     /// Takes back an action of this client.
     fn undo(&self, client: &Grant, action: u64) -> BoxFuture<Result<(), String>>;
     /// Saves a draft as the window writes one; the error is a phrase for the agent.
@@ -67,6 +74,12 @@ pub struct Drafted {
     pub row: Option<MessageRow>,
     /// What became of another's draft that this one replaced.
     pub old: Option<OldDraft>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Sent {
+    /// Unix seconds: when the letter leaves.
+    pub at: i64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
