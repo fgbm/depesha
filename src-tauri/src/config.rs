@@ -389,6 +389,30 @@ mod tests {
     }
 
     #[test]
+    fn a_client_with_an_unknown_right_or_without_rights_is_dropped() {
+        use depesha_mcp::Right::{Drafts, Read};
+        let client = |id: &str, access: &str| {
+            format!(r#"{{"id":"{id}","name":"Agent",{access}"accounts":["a"],"token_hash":"h","created_at":5}}"#)
+        };
+        let clients = [
+            client("old", r#""level":"read","#),
+            client("unknown", r#""rights":["read","send"],"#),
+            client("bare", ""),
+            client("new", r#""rights":["read","drafts"],"#),
+        ]
+        .join(",");
+        let config: Config =
+            serde_json::from_str(&format!(r#"{{"mcp":{{"port":30000,"clients":[{clients}]}}}}"#)).unwrap();
+        let kept: Vec<(&str, &[_])> = config
+            .mcp
+            .clients
+            .iter()
+            .map(|c| (c.id.as_str(), c.rights.as_slice()))
+            .collect();
+        assert_eq!(kept, [("old", &[Read][..]), ("new", &[Read, Drafts][..])]);
+    }
+
+    #[test]
     fn new_installs_write_html_and_old_ones_keep_plain_text() {
         assert_eq!(Settings::default().compose_format, BodyFormat::Html);
         let old: Config = serde_json::from_str(r#"{"accounts":[],"settings":{"undo_send_secs":5}}"#).unwrap();

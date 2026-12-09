@@ -101,6 +101,7 @@
             </span>
           </label>
         {/each}
+        <p class="muted small shut">{ctx.t(S.closed)}</p>
       </fieldset>
       <fieldset>
         <legend>{ctx.t(S.mailboxes)} <span class="muted">· {ctx.t(S.mailboxesNote)}</span></legend>
@@ -124,7 +125,7 @@
     </form>
   {:else}
     <h5>{ctx.t(S.connected, { name: made.name })}</h5>
-    <p class="muted small first">{made.boxes} · {rightsLine(ctx, made.rights)}</p>
+    <p class="muted small first">{rightsLine(ctx, made.rights)} · {made.boxes}</p>
     <h5>{ctx.t(S.token)}</h5>
     <div class="tok">
       <input class="input" readonly value={made.token} aria-label={ctx.t(S.token)} />
@@ -180,6 +181,11 @@
 
   .first {
     margin-top: 0;
+  }
+
+  .shut {
+    margin: 8px 8px 0;
+    line-height: 1.45;
   }
 
   .row {

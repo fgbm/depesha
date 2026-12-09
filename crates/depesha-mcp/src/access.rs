@@ -27,7 +27,7 @@ impl Right {
 }
 
 #[derive(Clone, Serialize, Deserialize)]
-#[serde(from = "Stored")]
+#[serde(try_from = "Stored")]
 pub struct Client {
     pub id: String,
     pub name: String,
@@ -46,7 +46,8 @@ enum Level {
     Write,
 }
 
-// A config on disk may hold `level` instead of `rights`.
+// Versions 0.8.25 and 0.8.26 saved `level` instead of `rights`.
+// An entry with neither is refused: it must not gain a right to read.
 #[derive(Deserialize)]
 struct Stored {
     id: String,
@@ -60,21 +61,24 @@ struct Stored {
     created_at: i64,
 }
 
-impl From<Stored> for Client {
-    fn from(stored: Stored) -> Self {
+impl TryFrom<Stored> for Client {
+    type Error = &'static str;
+
+    fn try_from(stored: Stored) -> Result<Self, Self::Error> {
         let rights = match (stored.rights, stored.level) {
             (Some(rights), _) => rights,
             (None, Some(Level::Write)) => vec![Right::Read, Right::Order, Right::Drafts],
-            (None, Some(Level::Read) | None) => vec![Right::Read],
+            (None, Some(Level::Read)) => vec![Right::Read],
+            (None, None) => return Err("a client without rights"),
         };
-        Self {
+        Ok(Self {
             id: stored.id,
             name: stored.name,
             rights: Right::normalized(rights),
             accounts: stored.accounts,
             token_hash: stored.token_hash,
             created_at: stored.created_at,
-        }
+        })
     }
 }
 
@@ -152,7 +156,14 @@ mod tests {
             stored(r#""level":"write","#).rights,
             [Right::Read, Right::Order, Right::Drafts]
         );
-        assert_eq!(stored("").rights, [Right::Read]);
+    }
+
+    #[test]
+    fn a_client_without_rights_and_level_is_not_read() {
+        for extra in ["", r#""level":null,"#, r#""rights":null,"level":null,"#] {
+            let text = format!(r#"{{"id":"c","name":"n",{extra}"accounts":["a"],"token_hash":"h","created_at":5}}"#);
+            assert!(serde_json::from_str::<Client>(&text).is_err(), "{text}");
+        }
     }
 
     #[test]

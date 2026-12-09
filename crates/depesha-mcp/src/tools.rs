@@ -346,4 +346,21 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn each_tool_needs_the_right_of_its_group() {
+        let expected = [
+            ("list_mailboxes", Right::Read),
+            ("search_letters", Right::Read),
+            ("read_letter", Right::Read),
+            ("read_thread", Right::Read),
+            ("read_attachment", Right::Read),
+            ("mark_letters", Right::Order),
+            ("move_letters", Right::Order),
+            ("snooze_letters", Right::Order),
+            ("undo", Right::Order),
+            ("write_draft", Right::Drafts),
+        ];
+        assert_eq!(RIGHTS, expected);
+    }
 }

@@ -59,21 +59,27 @@ async fn a_reader_does_not_see_the_tool_and_a_writer_does() {
     server.stop().await;
 }
 
+async fn listed(server: &depesha_mcp::Server) -> Vec<String> {
+    let list = call_stateless(server.addr(), "tools/list", "").await;
+    json_of(&list)["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["name"].as_str().unwrap().to_owned())
+        .collect()
+}
+
 #[tokio::test]
 async fn a_right_to_drafts_does_not_open_the_tools_that_put_mail_in_order() {
     let fake = Fake::with(&["a"], &[Right::Read, Right::Drafts]);
     let id = inbox(&fake);
     let server = start(&fake).await;
-    let list = call_stateless(server.addr(), "tools/list", "").await;
-    let names: Vec<String> = json_of(&list)["result"]["tools"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|t| t["name"].as_str().unwrap().to_owned())
-        .collect();
+    let names = listed(&server).await;
     assert!(names.contains(&"write_draft".to_owned()), "{names:?}");
     assert!(names.contains(&"read_letter".to_owned()), "{names:?}");
-    assert!(!names.contains(&"move_letters".to_owned()), "{names:?}");
+    for hidden in ["mark_letters", "move_letters", "snooze_letters", "undo"] {
+        assert!(!names.contains(&hidden.to_owned()), "{hidden} in {names:?}");
+    }
     let reply = call_stateless(
         server.addr(),
         "tools/call",
@@ -82,6 +88,26 @@ async fn a_right_to_drafts_does_not_open_the_tools_that_put_mail_in_order() {
     .await;
     assert_eq!(json_of(&reply)["error"]["message"], "unknown tool");
     assert!(fake.changes.lock().unwrap().is_empty());
+    assert_eq!(fake.calls.lock().unwrap()[0].outcome, Outcome::Refused);
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn a_right_to_put_mail_in_order_does_not_open_write_draft() {
+    let fake = Fake::with(&["a"], &[Right::Read, Right::Order]);
+    let id = inbox(&fake);
+    let server = start(&fake).await;
+    let names = listed(&server).await;
+    assert!(names.contains(&"move_letters".to_owned()), "{names:?}");
+    assert!(!names.contains(&"write_draft".to_owned()), "{names:?}");
+    let reply = call_stateless(
+        server.addr(),
+        "tools/call",
+        &format!(r#""name":"write_draft","arguments":{{"reply_to":"{id}","text":"Hi"}},"#),
+    )
+    .await;
+    assert_eq!(json_of(&reply)["error"]["message"], "unknown tool");
+    assert!(fake.drafts.lock().unwrap().is_empty());
     assert_eq!(fake.calls.lock().unwrap()[0].outcome, Outcome::Refused);
     server.stop().await;
 }

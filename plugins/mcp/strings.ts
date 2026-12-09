@@ -124,6 +124,10 @@ export const S = {
     en: "Write answers, forwards and new letters; revise its own drafts.",
     ru: "Писать ответы, пересылки и новые письма; править свои черновики.",
   },
+  closed: {
+    en: "Always closed: the agent does not see “Spam” and “Trash”, does not read saved passwords and tokens, and does not change the rights of agents.",
+    ru: "Закрыто всегда: «Спам» и «Корзина» агенту не видны; сохранённые пароли и токены он не читает; права агентов не меняет.",
+  },
   mailboxes: { en: "Mailboxes", ru: "Ящики" },
   mailboxesNote: { en: "none is chosen by default", ru: "по умолчанию не выбран ни один" },
   warnTitle: { en: "Read this before connecting.", ru: "Прочтите, прежде чем подключать." },

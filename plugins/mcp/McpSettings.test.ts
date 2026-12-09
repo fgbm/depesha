@@ -171,6 +171,7 @@ describe("the rights of an agent", () => {
     flushSync();
     expect([on("read"), right("read").disabled]).toEqual(["true", true]);
     expect([on("order"), on("drafts")]).toEqual(["false", "false"]);
+    expect(document.querySelector("fieldset .shut")?.textContent).toContain("«Спам» и «Корзина» агенту не видны");
     right("order").click();
     flushSync();
     right("drafts").click();
@@ -182,7 +183,7 @@ describe("the rights of an agent", () => {
     button("Подключить").click();
     await settle();
     expect(backend).toHaveBeenCalledWith("mcp_connect", { name: "Claude Code", rights: ["read", "drafts"], accounts: ["a"] });
-    expect(document.body.textContent).toContain("Работа · Чтение, черновики");
+    expect(document.body.textContent).toContain("Чтение, черновики · Работа");
   });
 
   it("shows only reading for an agent that reads", () => {
