@@ -129,7 +129,10 @@ const ews = await startFakeEws({ meetings: MEETINGS });
 try {
   await kit.boot({
     prepare: async () => {
-      await invoke("settings_set", { settings: { ...(await invoke("settings_get")), theme: "light", look: "ink", language: "ru" } });
+      const settings = await invoke("settings_get");
+      // The meetings of the fake Exchange are this week's: a reminder's toast must not land in a frame.
+      const plugins = { ...settings.plugin_settings, calendar: { ...settings.plugin_settings?.calendar, remind: false } };
+      await invoke("settings_set", { settings: { ...settings, theme: "light", look: "ink", language: "ru", plugin_settings: plugins } });
       await addExchange(ews.url);
     },
   });

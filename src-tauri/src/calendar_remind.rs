@@ -27,32 +27,46 @@ const AHEAD: i64 = 2 * 3600;
 // The longest sleep, seconds. A sleep's clock stops while the computer sleeps, so a long one
 // would wake late after it.
 const NAP: i64 = 60;
+// Seconds to the next ask after a round a mailbox did not answer; each such round doubles it up
+// to `ASK_EVERY`.
+const RETRY: i64 = 60;
+// The page activates the plugins after the window shows, and a toast sent before that is lost.
+// The page sends no signal that it is ready, so the first round waits.
+const START: Duration = Duration::from_secs(15);
 
 /// Idle while the plugin or its reminders are off; a save of the settings wakes it.
 pub async fn run(state: Arc<AppState>) {
+    tokio::time::sleep(START).await;
     let mut plan = Plan::default();
     let mut asked: Option<i64> = None;
+    let mut failures: u32 = 0;
     loop {
-        let Some(lead) = lead(&state.settings()) else {
+        if lead(&state.settings()).is_none() {
             // Switched on again, it asks at once.
-            asked = None;
+            (asked, failures) = (None, 0);
             state.calendar_remind.notified().await;
             continue;
-        };
+        }
         let now = Utc::now().timestamp();
         // A clock set back asks again too.
-        if asked.is_none_or(|at| !(at..at + ASK_EVERY).contains(&now)) {
+        if asked.is_none_or(|at| !(at..at + ask_after(failures)).contains(&now)) {
             asked = Some(now);
-            ask(&state, &mut plan, now).await;
+            failures = if ask(&state, &mut plan, now).await {
+                0
+            } else {
+                failures.saturating_add(1)
+            };
         }
         let now = Utc::now().timestamp();
-        // Held back, not dropped: a meeting still ahead when «Do not disturb» ends is told then.
-        if state.settings().may_remind() {
-            for m in plan.due(now, lead) {
-                tell(&state, m, now);
-            }
+        // Read again after the ask: reminders switched off while it waited remind of nothing.
+        let settings = state.settings();
+        let lead = lead(&settings);
+        for m in plan.step(now, lead, settings.may_remind()) {
+            tell(&state, &m, now);
         }
-        let wake = plan.next(now, lead).map_or(NAP, |at| (at - now).clamp(1, NAP));
+        let wake = lead
+            .and_then(|lead| plan.next(now, lead))
+            .map_or(NAP, |at| (at - now).clamp(1, NAP));
         tokio::select! {
             () = state.calendar_remind.notified() => {}
             () = tokio::time::sleep(Duration::from_secs(wake.unsigned_abs())) => {}
@@ -60,8 +74,12 @@ pub async fn run(state: Arc<AppState>) {
     }
 }
 
-async fn ask(state: &Arc<AppState>, plan: &mut Plan, now: i64) {
-    match calendar::events(state, now, now + AHEAD).await {
+// Whether every mailbox asked answered.
+async fn ask(state: &Arc<AppState>, plan: &mut Plan, now: i64) -> bool {
+    // A paused mailbox waits for the user to fix it: a wrong password tried in the background
+    // locks an AD account.
+    let running = |id: &str| state.worker(id).is_ok_and(|w| !w.is_paused());
+    match calendar::events_of(state, now, now + AHEAD, running).await {
         Ok(span) => {
             // Kind and tag only: the error's words may quote the server's answer (#191).
             for f in &span.failed {
@@ -72,13 +90,28 @@ async fn ask(state: &Arc<AppState>, plan: &mut Plan, now: i64) {
                     "calendar reminders: a mailbox did not answer"
                 );
             }
-            plan.took(span, now);
+            let whole = span.failed.is_empty();
+            plan.took(span);
+            whole
         }
-        Err(e) => tracing::warn!(
-            kind = e.kind.as_str(),
-            tag = e.tag,
-            "calendar reminders: the meetings were not asked"
-        ),
+        Err(e) => {
+            tracing::warn!(
+                kind = e.kind.as_str(),
+                tag = e.tag,
+                "calendar reminders: the meetings were not asked"
+            );
+            false
+        }
+    }
+}
+
+// Seconds from an ask to the next one, after `failures` rounds in a row a mailbox did not answer.
+fn ask_after(failures: u32) -> i64 {
+    match failures.checked_sub(1) {
+        None => ASK_EVERY,
+        Some(doublings) => 2_i64
+            .checked_pow(doublings)
+            .map_or(ASK_EVERY, |k| RETRY.saturating_mul(k).min(ASK_EVERY)),
     }
 }
 
@@ -115,16 +148,35 @@ fn lead(settings: &Settings) -> Option<i64> {
 struct Meeting {
     account_id: String,
     id: String,
+    uid: Option<String>,
     title: String,
     location: Option<String>,
     start: i64,
     end: i64,
 }
 
+// With the start: a meeting moved to another time, or another time of a repeated one, is told
+// again. A meeting in two mailboxes has one `uid` and is told once.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+enum Key {
+    Uid(String, i64),
+    Item(String, String, i64),
+}
+
+impl Key {
+    fn start(&self) -> i64 {
+        match self {
+            Key::Uid(_, start) | Key::Item(_, _, start) => *start,
+        }
+    }
+}
+
 impl Meeting {
-    // With the start: a meeting moved to another time is reminded of again.
-    fn key(&self) -> (String, String, i64) {
-        (self.account_id.clone(), self.id.clone(), self.start)
+    fn key(&self) -> Key {
+        match &self.uid {
+            Some(uid) => Key::Uid(uid.clone(), self.start),
+            None => Key::Item(self.account_id.clone(), self.id.clone(), self.start),
+        }
     }
 }
 
@@ -133,24 +185,30 @@ impl Meeting {
 #[derive(Default)]
 struct Plan {
     meetings: Vec<Meeting>,
-    reminded: HashSet<(String, String, i64)>,
+    reminded: HashSet<Key>,
 }
 
 impl Plan {
     // A mailbox that did not answer keeps its meetings of the last answer.
-    fn took(&mut self, span: Span, now: i64) {
+    fn took(&mut self, span: Span) {
         let failed: HashSet<&str> = span.failed.iter().map(|f| f.account_id.as_str()).collect();
         self.meetings.retain(|m| failed.contains(m.account_id.as_str()));
         self.meetings.extend(span.events.into_iter().filter_map(meeting));
-        self.reminded.retain(|(_, _, start)| *start > now);
     }
 
-    // The meetings whose moment has come and that have not started yet, each only once.
-    fn due(&mut self, now: i64, lead: i64) -> Vec<&Meeting> {
+    // The meetings to tell of now, each once: their moment has come and they have not started.
+    // While the reminders are off or held back, none is taken, so one not started by the end is
+    // told then.
+    fn step(&mut self, now: i64, lead: Option<i64>, may_remind: bool) -> Vec<Meeting> {
+        self.reminded.retain(|k| k.start() > now);
+        let Some(lead) = lead.filter(|_| may_remind) else {
+            return Vec::new();
+        };
         let reminded = &mut self.reminded;
         self.meetings
             .iter()
             .filter(|m| m.start - lead <= now && now < m.start && reminded.insert(m.key()))
+            .cloned()
             .collect()
     }
 
@@ -173,6 +231,7 @@ fn meeting(e: Event) -> Option<Meeting> {
         end: instant(&e.end)?,
         account_id: e.account_id,
         id: e.id,
+        uid: e.uid.filter(|uid| !uid.is_empty()),
         title: e.title,
         location: e.location,
     })
@@ -268,23 +327,28 @@ mod tests {
         }
     }
 
-    fn ids(due: &[&Meeting]) -> Vec<String> {
-        due.iter().map(|m| m.id.clone()).collect()
+    fn ids(told: &[Meeting]) -> Vec<String> {
+        told.iter().map(|m| m.id.clone()).collect()
     }
 
-    fn plan_of(events: Vec<Event>, now: i64) -> Plan {
+    fn plan_of(events: Vec<Event>) -> Plan {
         let mut plan = Plan::default();
-        plan.took(answered(events), now);
+        plan.took(answered(events));
         plan
+    }
+
+    // A step with the reminders on and no «Do not disturb».
+    fn due(plan: &mut Plan, now: i64, lead: i64) -> Vec<Meeting> {
+        plan.step(now, Some(lead), true)
     }
 
     #[test]
     fn a_meeting_is_due_the_lead_before_it_starts() {
         let lead = 10 * MINUTE;
-        let mut plan = plan_of(vec![event("a", "four", 16), event("a", "five", 17)], at(15, 0));
-        assert!(plan.due(at(15, 49), lead).is_empty());
+        let mut plan = plan_of(vec![event("a", "four", 16), event("a", "five", 17)]);
+        assert!(due(&mut plan, at(15, 49), lead).is_empty());
         assert_eq!(plan.next(at(15, 49), lead), Some(at(15, 50)));
-        assert_eq!(ids(&plan.due(at(15, 50), lead)), ["four"]);
+        assert_eq!(ids(&due(&mut plan, at(15, 50), lead)), ["four"]);
         assert_eq!(plan.next(at(15, 50), lead), Some(at(16, 50)));
         // Another lead moves the moments of the meetings already asked.
         assert_eq!(plan.next(at(15, 50), 30 * MINUTE), Some(at(16, 30)));
@@ -310,53 +374,50 @@ mod tests {
             tentative,
             event("a", "kept", 16),
         ];
-        let mut plan = plan_of(events, at(15, 0));
-        assert_eq!(ids(&plan.due(at(15, 55), 10 * MINUTE)), ["tentative", "kept"]);
+        let mut plan = plan_of(events);
+        assert_eq!(ids(&due(&mut plan, at(15, 55), 10 * MINUTE)), ["tentative", "kept"]);
     }
 
     #[test]
     fn a_meeting_is_reminded_once_and_again_when_it_moves() {
         let lead = 10 * MINUTE;
-        let mut plan = plan_of(vec![event("a", "m", 16)], at(15, 0));
-        assert_eq!(ids(&plan.due(at(15, 50), lead)), ["m"]);
-        assert!(plan.due(at(15, 51), lead).is_empty());
+        let mut plan = plan_of(vec![event("a", "m", 16)]);
+        assert_eq!(ids(&due(&mut plan, at(15, 50), lead)), ["m"]);
+        assert!(due(&mut plan, at(15, 51), lead).is_empty());
         assert_eq!(plan.next(at(15, 51), lead), None);
-        plan.took(answered(vec![event("a", "m", 16)]), at(15, 55));
-        assert!(plan.due(at(15, 55), lead).is_empty());
+        plan.took(answered(vec![event("a", "m", 16)]));
+        assert!(due(&mut plan, at(15, 55), lead).is_empty());
         // Moved to another hour, it is another meeting for the reminder.
-        plan.took(answered(vec![event("a", "m", 17)]), at(15, 56));
-        assert_eq!(ids(&plan.due(at(16, 50), lead)), ["m"]);
+        plan.took(answered(vec![event("a", "m", 17)]));
+        assert_eq!(ids(&due(&mut plan, at(16, 50), lead)), ["m"]);
     }
 
     #[test]
     fn a_moment_missed_while_asleep_still_reminds_before_the_start() {
         let lead = 10 * MINUTE;
-        let mut plan = plan_of(vec![event("a", "m", 16), event("a", "gone", 15)], at(14, 30));
+        let mut plan = plan_of(vec![event("a", "m", 16), event("a", "gone", 15)]);
         // Asleep from 14:30 to 15:58: «gone» started meanwhile, «m» has not yet.
-        assert_eq!(ids(&plan.due(at(15, 58), lead)), ["m"]);
-        let mut late = plan_of(vec![event("a", "m", 16)], at(15, 0));
-        assert!(late.due(at(16, 0), lead).is_empty());
+        assert_eq!(ids(&due(&mut plan, at(15, 58), lead)), ["m"]);
+        let mut late = plan_of(vec![event("a", "m", 16)]);
+        assert!(due(&mut late, at(16, 0), lead).is_empty());
         // Asked for the first time inside the lead, it is due at once.
-        let mut first = plan_of(vec![event("a", "m", 16)], at(15, 55));
-        assert_eq!(ids(&first.due(at(15, 55), lead)), ["m"]);
+        let mut first = plan_of(vec![event("a", "m", 16)]);
+        assert_eq!(ids(&due(&mut first, at(15, 55), lead)), ["m"]);
     }
 
     #[test]
     fn a_mailbox_that_did_not_answer_keeps_its_meetings_of_the_last_answer() {
         let lead = 10 * MINUTE;
-        let mut plan = plan_of(vec![event("a", "one", 16), event("b", "two", 16)], at(15, 0));
-        plan.took(
-            Span {
-                events: vec![event("a", "three", 17)],
-                failed: vec![Failed {
-                    account_id: "b".into(),
-                    error: CmdError::new(ErrorKind::Network, "down"),
-                }],
-            },
-            at(15, 5),
-        );
-        assert_eq!(ids(&plan.due(at(15, 50), lead)), ["two"]);
-        assert_eq!(ids(&plan.due(at(16, 50), lead)), ["three"]);
+        let mut plan = plan_of(vec![event("a", "one", 16), event("b", "two", 16)]);
+        plan.took(Span {
+            events: vec![event("a", "three", 17)],
+            failed: vec![Failed {
+                account_id: "b".into(),
+                error: CmdError::new(ErrorKind::Network, "down"),
+            }],
+        });
+        assert_eq!(ids(&due(&mut plan, at(15, 50), lead)), ["two"]);
+        assert_eq!(ids(&due(&mut plan, at(16, 50), lead)), ["three"]);
     }
 
     fn settings(disabled: &[&str], own: Option<serde_json::Value>) -> Settings {
@@ -397,6 +458,7 @@ mod tests {
         Meeting {
             account_id: "a".into(),
             id: "m".into(),
+            uid: None,
             title: title.into(),
             location: location.map(Into::into),
             start,
@@ -446,5 +508,64 @@ mod tests {
         assert_eq!(instant(&wall(16, false)), Some(at(16, 0)));
         let m = meeting(event("a", "m", 16)).unwrap();
         assert_eq!((m.start, m.end, m.title.as_str()), (at(16, 0), at(17, 0), "Meeting m"));
+    }
+
+    #[test]
+    fn do_not_disturb_holds_a_reminder_back_until_it_ends() {
+        let lead = 10 * MINUTE;
+        let mut plan = plan_of(vec![event("a", "four", 16), event("a", "five", 17)]);
+        // «Do not disturb» from 15:50 to 16:55: «four» starts meanwhile, «five» does not.
+        assert!(plan.step(at(15, 50), Some(lead), false).is_empty());
+        assert!(plan.step(at(16, 50), Some(lead), false).is_empty());
+        assert_eq!(ids(&plan.step(at(16, 55), Some(lead), true)), ["five"]);
+    }
+
+    #[test]
+    fn nothing_is_told_while_the_reminders_are_off_and_nothing_is_lost_to_it() {
+        let lead = 10 * MINUTE;
+        let mut plan = plan_of(vec![event("a", "m", 16)]);
+        assert!(plan.step(at(15, 50), None, true).is_empty());
+        assert!(plan.reminded.is_empty());
+        assert_eq!(ids(&plan.step(at(15, 52), Some(lead), true)), ["m"]);
+    }
+
+    #[test]
+    fn a_reminded_meeting_is_forgotten_once_it_started() {
+        let lead = 10 * MINUTE;
+        let mut plan = plan_of(vec![event("a", "m", 16)]);
+        due(&mut plan, at(15, 50), lead);
+        assert_eq!(plan.reminded.len(), 1);
+        plan.step(at(15, 59), None, true);
+        assert_eq!(plan.reminded.len(), 1);
+        plan.step(at(16, 0), None, true);
+        assert!(plan.reminded.is_empty());
+    }
+
+    #[test]
+    fn a_meeting_in_two_mailboxes_is_told_once() {
+        let lead = 10 * MINUTE;
+        let with_uid = |account: &str, id: &str, hour: u32, uid: Option<&str>| Event {
+            uid: uid.map(Into::into),
+            ..event(account, id, hour)
+        };
+        let mut plan = plan_of(vec![
+            with_uid("a", "a1", 16, Some("u1")),
+            with_uid("b", "b1", 16, Some("u1")),
+            with_uid("a", "a2", 16, None),
+            with_uid("b", "b2", 16, None),
+            with_uid("a", "a3", 17, Some("u1")),
+        ]);
+        assert_eq!(ids(&due(&mut plan, at(15, 50), lead)), ["a1", "a2", "b2"]);
+        // Another time of a repeated meeting has the same `uid` and is told too.
+        assert_eq!(ids(&due(&mut plan, at(16, 50), lead)), ["a3"]);
+        // A mailbox that answers late does not tell again of what the other one told.
+        plan.took(answered(vec![with_uid("c", "c1", 17, Some("u1"))]));
+        assert!(due(&mut plan, at(16, 51), lead).is_empty());
+    }
+
+    #[test]
+    fn after_a_round_a_mailbox_did_not_answer_the_next_comes_sooner() {
+        let after: Vec<i64> = [0, 1, 2, 3, 4, 5, u32::MAX].into_iter().map(ask_after).collect();
+        assert_eq!(after, [300, 60, 120, 240, 300, 300, 300]);
     }
 }

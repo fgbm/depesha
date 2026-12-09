@@ -5,7 +5,7 @@ import { SHELL } from "./shell";
 export const LEAD = 10;
 export const LEADS = [5, 10, 15, 30];
 
-/** What the backend sends when a meeting is near and the main window is in front. */
+// What the backend sends when a meeting is near and the main window is in front.
 interface Reminder {
   title: string;
   body: string;

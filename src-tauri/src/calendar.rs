@@ -58,6 +58,11 @@ pub struct Failed {
 
 /// The meetings between `from` and `to` (unix seconds) of every Exchange mailbox.
 pub async fn events(state: &Arc<AppState>, from: i64, to: i64) -> CmdResult<Span> {
+    events_of(state, from, to, |_| true).await
+}
+
+/// The same of the mailboxes `asked` lets through by id; the others are neither asked nor failed.
+pub async fn events_of(state: &Arc<AppState>, from: i64, to: i64, asked: impl Fn(&str) -> bool) -> CmdResult<Span> {
     let (from, to) = window(from, to)?;
     let mailboxes: Vec<Exchange> = lock(&state.config)
         .accounts
@@ -69,7 +74,7 @@ pub async fn events(state: &Arc<AppState>, from: i64, to: i64) -> CmdResult<Span
         })
         .collect();
     lock(&state.calendar.sessions).retain(|id, _| mailboxes.iter().any(|m| m.account.id == *id));
-    Ok(ask_all(&state.calendar, mailboxes, from, to).await)
+    Ok(ask_all(&state.calendar, mailboxes, from, to, asked).await)
 }
 
 // Exchange refuses a `CalendarView` longer than two years (ErrorCalendarViewRangeTooBig), and
@@ -147,7 +152,9 @@ async fn ask_all<M: Mailbox>(
     mailboxes: Vec<M>,
     from: DateTime<Utc>,
     to: DateTime<Utc>,
+    asked: impl Fn(&str) -> bool,
 ) -> Span {
+    let mailboxes: Vec<M> = mailboxes.into_iter().filter(|m| asked(m.id())).collect();
     let ids: Vec<String> = mailboxes.iter().map(|m| m.id().to_owned()).collect();
     let mut set = tokio::task::JoinSet::new();
     for (i, mailbox) in mailboxes.into_iter().enumerate() {
@@ -341,10 +348,14 @@ mod tests {
     }
 
     async fn ask_once(service: &Service<usize>, mailboxes: &[&Fake]) -> Span {
+        ask_only(service, mailboxes, |_| true).await
+    }
+
+    async fn ask_only(service: &Service<usize>, mailboxes: &[&Fake], asked: impl Fn(&str) -> bool) -> Span {
         let from = Utc.with_ymd_and_hms(2026, 12, 6, 21, 0, 0).unwrap();
         let to = Utc.with_ymd_and_hms(2026, 12, 13, 21, 0, 0).unwrap();
         let mailboxes = mailboxes.iter().map(|&m| m.clone()).collect();
-        ask_all(service, mailboxes, from, to).await
+        ask_all(service, mailboxes, from, to, asked).await
     }
 
     fn ids(span: &Span) -> Vec<&str> {
@@ -370,6 +381,17 @@ mod tests {
         assert_eq!(ids(&span), ["early", "noon", "late"]);
         assert_eq!(failed(&span), ["b", "d"]);
         assert_eq!(span.failed[0].error.kind, ErrorKind::Network);
+    }
+
+    // The background passes over a paused mailbox: a wrong password tried there locks an AD account.
+    #[tokio::test]
+    async fn a_mailbox_left_out_is_neither_asked_nor_failed() {
+        let a = fake("a", vec![Ok(vec![meeting("a", "m", 9)])]);
+        let paused = fake("b", vec![Ok(vec![meeting("b", "n", 10)])]);
+        let span = ask_only(&Service::default(), &[&a, &paused], |id| id != "b").await;
+        assert_eq!(ids(&span), ["m"]);
+        assert!(span.failed.is_empty());
+        assert_eq!(opened_and_asked(&paused), (0, Vec::new()));
     }
 
     #[tokio::test]
