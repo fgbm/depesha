@@ -7,7 +7,7 @@
 //! `windows_zones` translates) is turned into the reader's local time without a time zone
 //! database in the core.
 
-use chrono::{Datelike, NaiveDate};
+use chrono::{Datelike, NaiveDate, NaiveDateTime, NaiveTime, TimeDelta};
 use mail_parser::{Message, MessageParser, MessagePart, MimeHeaders};
 use serde::{Deserialize, Serialize};
 
@@ -564,38 +564,84 @@ struct Zone {
     observances: Vec<Observance>,
 }
 
-/// One `STANDARD` or `DAYLIGHT` block of a `VTIMEZONE`: an offset and, when the file says so, the
-/// rule that puts the zone into it each year.
+/// One `STANDARD` or `DAYLIGHT` block of a `VTIMEZONE`: an offset and when the zone changes into
+/// it, by a yearly rule or on the days `RDATE` lists. Times are the zone's local ones.
 #[derive(Debug, Clone)]
 struct Observance {
+    offset_from: Option<i32>,
     offset_to: Option<i32>,
+    // `DTSTART`: the first change, before which the block is not in force.
+    start: Option<NaiveDateTime>,
+    rule: bool,
     by_month: Option<u32>,
     by_day: Option<(i8, u8)>,
     by_month_day: Option<u32>,
+    // `UNTIL` of the rule: the last change by it, and whether it is written in UTC.
+    until: Option<(NaiveDateTime, bool)>,
+    dates: Vec<NaiveDateTime>,
 }
 
 impl Observance {
     fn new() -> Self {
         Self {
+            offset_from: None,
             offset_to: None,
+            start: None,
+            rule: false,
             by_month: None,
             by_day: None,
             by_month_day: None,
+            until: None,
+            dates: Vec::new(),
         }
     }
 
     fn prop(&mut self, line: &Line<'_>) {
-        for (key, value) in rule_parts(line.value) {
-            match key.as_str() {
-                "BYMONTH" => self.by_month = value.parse().ok(),
-                "BYMONTHDAY" => self.by_month_day = value.parse().ok(),
-                "BYDAY" => self.by_day = by_day(&value),
-                _ => {}
+        let value = line.value.trim();
+        match line.name.to_ascii_uppercase().as_str() {
+            "RRULE" => {
+                self.rule = true;
+                for (key, value) in rule_parts(value) {
+                    match key.as_str() {
+                        "BYMONTH" => self.by_month = value.parse().ok(),
+                        "BYMONTHDAY" => self.by_month_day = value.parse().ok(),
+                        "BYDAY" => self.by_day = by_day(&value),
+                        "UNTIL" => {
+                            self.until = date_time(&value).map(|until| (until, value.ends_with(['Z', 'z'])));
+                        }
+                        _ => {}
+                    }
+                }
             }
+            "TZOFFSETFROM" => self.offset_from = offset(&unescape(value)),
+            "TZOFFSETTO" => self.offset_to = offset(&unescape(value)),
+            "DTSTART" => self.start = date_time(value),
+            "RDATE" => self.dates.extend(value.split(',').filter_map(date_time)),
+            _ => {}
         }
-        if line.name.eq_ignore_ascii_case("TZOFFSETTO") {
-            self.offset_to = offset(&unescape(line.value));
+    }
+
+    // The changes into this block's offset from the year before `year` to the year after it; a
+    // block without a rule changes the zone only on its own days, whatever the year.
+    fn changes(&self, year: i32) -> Vec<NaiveDateTime> {
+        if !self.rule {
+            return self.start.iter().chain(&self.dates).copied().collect();
         }
+        let time = self.start.map_or(NaiveTime::MIN, |start| start.time());
+        let shift = TimeDelta::seconds(i64::from(self.offset_from.unwrap_or(0)));
+        (year - 1..=year + 1)
+            .filter_map(|year| {
+                let (month, day) = self.transition(year)?;
+                Some(NaiveDate::from_ymd_opt(year, month, day)?.and_time(time))
+            })
+            .filter(|change| self.start.is_none_or(|start| *change >= start))
+            .filter(|change| {
+                self.until.is_none_or(|(until, utc)| {
+                    let at = if utc { *change - shift } else { *change };
+                    at <= until
+                })
+            })
+            .collect()
     }
 
     /// The day of `year` the zone changes on, when the rule says it in the way the card reads.
@@ -611,6 +657,20 @@ impl Observance {
     fn offset(&self) -> Option<i32> {
         self.offset_to
     }
+}
+
+// `20261105`, `20261105T090000` and `20261105T060000Z` as a date and a wall clock, the zone aside.
+fn date_time(value: &str) -> Option<NaiveDateTime> {
+    let value = value.trim();
+    let digits = |from: usize, to: usize| value.get(from..to)?.parse::<u32>().ok();
+    let date = NaiveDate::from_ymd_opt(i32::try_from(digits(0, 4)?).ok()?, digits(4, 6)?, digits(6, 8)?)?;
+    if value.len() == 8 {
+        return Some(date.and_time(NaiveTime::MIN));
+    }
+    if value.as_bytes().get(8) != Some(&b'T') {
+        return None;
+    }
+    date.and_hms_opt(digits(9, 11)?, digits(11, 13)?, digits(13, 15)?)
 }
 
 /// `+0300` and `-0430` as seconds east of UTC.
@@ -772,22 +832,26 @@ fn zone_offset(zone: &Zone, at: &Wall) -> Option<i32> {
     if offsets.iter().all(|o| *o == first) {
         return Some(first);
     }
-    // The last change this year that the meeting comes after; before the year's first one the
-    // zone is still in the offset of last year's last change.
-    let mut before: Option<(u32, u32, i32)> = None;
-    let mut any: Option<(u32, u32, i32)> = None;
+    let moment = NaiveDate::from_ymd_opt(at.year, at.month, at.day)?.and_hms_opt(at.hour, at.minute, 0)?;
+    // The last change before the meeting sets the offset. Before the first change the file knows,
+    // the zone is in the offset that change starts from.
+    let mut last: Option<(NaiveDateTime, i32)> = None;
+    let mut next: Option<(NaiveDateTime, i32)> = None;
     for observance in &zone.observances {
-        let (Some(offset), Some((month, day))) = (observance.offset(), observance.transition(at.year)) else {
+        let Some(to) = observance.offset() else {
             continue;
         };
-        if any.is_none_or(|(m, d, _)| (month, day) > (m, d)) {
-            any = Some((month, day, offset));
-        }
-        if (month, day) <= (at.month, at.day) && before.is_none_or(|(m, d, _)| (month, day) > (m, d)) {
-            before = Some((month, day, offset));
+        for change in observance.changes(at.year) {
+            if change <= moment {
+                if last.is_none_or(|(at, _)| change > at) {
+                    last = Some((change, to));
+                }
+            } else if next.is_none_or(|(at, _)| change < at) {
+                next = Some((change, observance.offset_from.unwrap_or(to)));
+            }
         }
     }
-    before.or(any).map(|(_, _, offset)| offset)
+    last.or(next).map(|(_, offset)| offset)
 }
 
 /// The meeting of one `VEVENT`, when it has a start the card can show.
@@ -1305,6 +1369,38 @@ mod tests {
         assert_eq!(by_day("€"), None);
         assert_eq!(by_day("-1SU"), Some((-1, 7)));
         assert_eq!(by_day("+2tu"), Some((2, 2)));
+    }
+
+    #[test]
+    fn a_zone_with_a_history_takes_the_offset_in_force_at_the_meeting() {
+        // Moscow as a full time zone database writes it: daylight saving until 2010, a year of
+        // +0400 from March 2011, and +0300 since October 2014.
+        let zone = "BEGIN:VTIMEZONE\r\nTZID:Europe/Moscow\r\n\
+             BEGIN:DAYLIGHT\r\nTZOFFSETFROM:+0300\r\nTZOFFSETTO:+0400\r\nTZNAME:MSD\r\n\
+             DTSTART:19930328T020000\r\nRRULE:FREQ=YEARLY;UNTIL=20100327T230000Z;BYMONTH=3;BYDAY=-1SU\r\n\
+             END:DAYLIGHT\r\nBEGIN:STANDARD\r\nTZOFFSETFROM:+0400\r\nTZOFFSETTO:+0300\r\nTZNAME:MSK\r\n\
+             DTSTART:19961027T030000\r\nRRULE:FREQ=YEARLY;UNTIL=20101030T230000Z;BYMONTH=10;BYDAY=-1SU\r\n\
+             END:STANDARD\r\nBEGIN:STANDARD\r\nTZOFFSETFROM:+0300\r\nTZOFFSETTO:+0400\r\nTZNAME:MSK\r\n\
+             DTSTART:20110327T020000\r\nRDATE:20110327T020000\r\nEND:STANDARD\r\n\
+             BEGIN:STANDARD\r\nTZOFFSETFROM:+0400\r\nTZOFFSETTO:+0300\r\nTZNAME:MSK\r\n\
+             DTSTART:20141026T020000\r\nRDATE:20141026T020000\r\nEND:STANDARD\r\nEND:VTIMEZONE\r\n";
+        let offset = |when: &str| {
+            let text = format!(
+                "BEGIN:VCALENDAR\r\nVERSION:2.0\r\n{zone}BEGIN:VEVENT\r\n\
+                 DTSTART;TZID=Europe/Moscow:{when}\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+            );
+            read(text.as_bytes(), None).events[0].start.offset
+        };
+        assert_eq!(offset("20260714T100000"), Some(3 * 3600));
+        assert_eq!(offset("20090714T100000"), Some(4 * 3600));
+        assert_eq!(offset("20090114T100000"), Some(3 * 3600));
+        // The last change of 2010 is the one `UNTIL` names, in UTC.
+        assert_eq!(offset("20101214T100000"), Some(3 * 3600));
+        assert_eq!(offset("20120714T100000"), Some(4 * 3600));
+        assert_eq!(offset("20140115T100000"), Some(4 * 3600));
+        assert_eq!(offset("20141215T100000"), Some(3 * 3600));
+        // Before the first change it knows, the zone is in the offset that change starts from.
+        assert_eq!(offset("19900714T100000"), Some(3 * 3600));
     }
 
     #[test]
