@@ -2,16 +2,18 @@ import type { Lang } from "@depesha/plugin-api";
 import type { Event, Wall } from "./events";
 
 // An event as EventCalendar takes it (`EventInput`). `sub` is the muted second line: the time and the
-// place, or only the start after the title of a meeting too short for two lines.
+// place, or only the start after the title of a meeting too short for two lines. A letter's pill is a
+// background event, with `aria` for its label.
 export interface Shown {
   id: string;
   title: string;
   start: string;
   end: string;
   allDay: boolean;
+  display?: "background";
   classNames: string[];
   styles: string[];
-  extendedProps: { sub: string };
+  extendedProps: { sub: string; aria?: string };
 }
 
 interface Timed {
@@ -134,6 +136,41 @@ export function shown(events: Event[], colorOf: (accountId: string) => string, l
       classNames,
       styles,
       extendedProps: { sub: [time, place].filter(Boolean).join(" · ") },
+    };
+  });
+}
+
+// The pill's 20 px (Grid.svelte) at the scale of the slots.
+const PILL_MS = (20 / SLOT.px) * SLOT.seconds * 1000;
+
+// `at` in ms.
+export interface Moment {
+  id: string;
+  at: number;
+  label: string;
+}
+
+// The letters' pills (decision 7.1 Б) as background events: the library lays them out apart from the
+// meetings, so no meeting moves for a pill. Where a meeting is drawn under it, the pill stands aside, at
+// the step of a meeting shifted over another, and the meeting's title keeps its start in sight. A pill
+// late in the evening rises to stay whole in its day; its label keeps its own time.
+export function shownPills(pills: Moment[], meetings: Shown[], lang: Lang): Shown[] {
+  const clock = new Intl.DateTimeFormat(lang, { hour: "numeric", minute: "2-digit" });
+  const busy = meetings.filter((m) => !m.allDay).map((m) => [Date.parse(m.start), Date.parse(m.end)]);
+  return pills.map((p) => {
+    const start = Math.min(p.at, midnight(p.at, 1) - PILL_MS);
+    const end = start + PILL_MS;
+    const aside = busy.some(([a, b]) => a < end && start < b);
+    return {
+      id: p.id,
+      title: p.label,
+      start: new Date(start).toISOString(),
+      end: new Date(end).toISOString(),
+      allDay: false,
+      display: "background",
+      classNames: aside ? ["mailp", "aside"] : ["mailp"],
+      styles: [],
+      extendedProps: { sub: "", aria: `${p.label}, ${clock.format(p.at)}` },
     };
   });
 }

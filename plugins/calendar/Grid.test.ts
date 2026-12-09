@@ -10,9 +10,10 @@ afterAll(() => {
 
 import { readFileSync } from "node:fs";
 import { flushSync, mount, unmount } from "svelte";
-import { SvelteMap } from "svelte/reactivity";
-import type { PluginContext } from "@depesha/plugin-api";
+import { SvelteMap, SvelteSet } from "svelte/reactivity";
+import type { FollowupInfo, ListQuery, MessageRow, PluginContext } from "@depesha/plugin-api";
 import { i18n } from "../../src/lib/i18n.svelte";
+import { row } from "../../src/lib/testing";
 import Grid from "./Grid.svelte";
 import Page from "./Page.svelte";
 import type { Event, Span, Wall } from "./events";
@@ -50,25 +51,39 @@ interface Box {
   exchange: boolean;
 }
 
-// The backend answers with the meetings that start in the range asked, as Exchange does. The colours,
-// the mailboxes and the language change under the grid as the core's do.
-function fakeContext(span: Span) {
+// The letters of the two lists: snoozed ones, and the waits still waiting.
+function listed(rows: MessageRow[], query: ListQuery) {
+  return rows.filter((r) => (query.snoozed_only ? r.snoozed_until !== null : r.followup?.status === "waiting"));
+}
+
+// The backend answers with the meetings that start in the range asked, as Exchange does, and with the
+// letters of a list. The colours, the mailboxes, the language and the plugins switched on change under
+// the grid as the core's do.
+function fakeContext(span: Span, rows: MessageRow[] = []) {
   const inRange = (e: Event, from: number, to: number) => {
     const at = Date.UTC(e.start.year, e.start.month - 1, e.start.day, e.start.hour, e.start.minute) / 1000;
     return from <= at && at < to;
   };
-  const backend = vi.fn(async (_command: string, args?: { from: number; to: number }) => ({ ...span, events: span.events.filter((e) => args && inRange(e, args.from, args.to)) }));
+  const backend = vi.fn(async (command: string, args?: { from: number; to: number; query?: ListQuery }) =>
+    command === "messages" ? listed(rows, args!.query!) : { ...span, events: span.events.filter((e) => args && inRange(e, args.from, args.to)) },
+  );
   const colors = new SvelteMap([["a", "#3f7cc4"]]);
   const boxes = new SvelteMap<string, Box>([["a", { id: "a", email: "me@example.com", display_name: "", label: "Работа", exchange: true }]]);
+  const plugins = new SvelteSet(["snooze", "followups"]);
+  const changed: (() => void)[] = [];
+  const opened = vi.fn(async (_id: number, _view?: string) => {});
   const ctx = {
     lang: () => i18n.lang,
     t: (text: { ru: string }, params: Record<string, string> = {}) => text.ru.replace(/\{(\w+)\}/g, (_, k) => params[k]),
+    plural: (n: number, forms: { ru: Record<string, string> }) => (forms.ru[new Intl.PluralRules("ru").select(n)] ?? forms.ru.other).replace("{n}", String(n)),
     workTime: () => ({ day: { h: 9, m: 0 }, evening: { h: 18, m: 0 }, days: [1, 2, 3, 4, 5] }),
     backend,
+    onBackend: (event: string, run: () => void) => event === "counters-changed" && changed.push(run),
     fail: vi.fn(),
-    mail: { accountColor: (id: string) => colors.get(id) ?? "", accounts: () => [...boxes.values()] },
+    plugins: { enabled: (id: string) => plugins.has(id) },
+    mail: { accountColor: (id: string) => colors.get(id) ?? "", accounts: () => [...boxes.values()], open: opened },
   } as unknown as PluginContext;
-  return { ctx, backend, colors, boxes };
+  return { ctx, backend, colors, boxes, plugins, opened, changed: () => changed.forEach((run) => run()) };
 }
 
 let target: HTMLElement;
@@ -87,10 +102,10 @@ afterEach(() => {
 });
 
 // `width` opens the whole page, which picks the view by the width it measures.
-async function open(span: Span, { focused = false, width = 0 } = {}) {
+async function open(span: Span, { focused = false, width = 0, rows = [] as MessageRow[] } = {}) {
   vi.useFakeTimers({ now: new Date(2026, 11, 9, 12, 0), toFake: ["setTimeout", "clearTimeout", "Date", "requestAnimationFrame"] });
   i18n.lang = "ru";
-  const made = fakeContext(span);
+  const made = fakeContext(span, rows);
   // The page area of the main window, which takes the focus when a page opens.
   target = document.createElement("section");
   target.tabIndex = -1;
@@ -117,6 +132,7 @@ const focusedTitle = () => (document.activeElement as HTMLElement | null)?.close
 const press = (el: Element, key: string) => el.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
 const title = () => target.querySelector("h2")?.textContent;
 const asked = (backend: ReturnType<typeof fakeContext>["backend"]) => backend.mock.calls.filter(([c]) => c === "calendar_events").length;
+const askedLast = (backend: ReturnType<typeof fakeContext>["backend"]) => backend.mock.calls.filter(([c]) => c === "calendar_events").at(-1)?.[1];
 // The library places a meeting in the grid column of its day, beside the day's cell, not inside it.
 const dayOf = (el: HTMLElement) => [...target.querySelectorAll(".ec-body .ec-day")][Number(el.style.getPropertyValue("grid-column")) - 1]?.className;
 const button = (name: string) => [...target.querySelectorAll<HTMLButtonElement>(".bar button")].find((b) => (b.getAttribute("aria-label") ?? b.textContent) === name)!;
@@ -378,7 +394,7 @@ describe("the keys of the grid", () => {
     meeting("Планёрка")?.focus();
     press(document.activeElement!, "PageDown");
     await settle();
-    expect(backend).toHaveBeenLastCalledWith("calendar_events", { from: new Date(2026, 11, 14).getTime() / 1000, to: new Date(2026, 11, 21).getTime() / 1000 });
+    expect(askedLast(backend)).toEqual({ from: new Date(2026, 11, 14).getTime() / 1000, to: new Date(2026, 11, 21).getTime() / 1000 });
     expect(target.querySelector("h2")?.textContent).toBe("14 — 20 декабря");
     expect(focusedTitle()).toBe("Разбор");
     press(document.activeElement!, "Home");
@@ -447,7 +463,7 @@ describe("the bar of the page", () => {
     const { backend } = await open({ events: WEEK, failed: [] }, { width: 1000 });
     button("Вперёд").click();
     await settle();
-    expect(backend).toHaveBeenLastCalledWith("calendar_events", { from: new Date(2026, 11, 14).getTime() / 1000, to: new Date(2026, 11, 21).getTime() / 1000 });
+    expect(askedLast(backend)).toEqual({ from: new Date(2026, 11, 14).getTime() / 1000, to: new Date(2026, 11, 21).getTime() / 1000 });
     expect(title()).toBe("14 — 20 декабря");
   });
 
@@ -484,5 +500,151 @@ describe("the bar of the page", () => {
     const { backend } = await open({ events: [], failed: [] }, { width: 600 });
     expect(backend).toHaveBeenCalledWith("calendar_events", { from: new Date(2026, 11, 9).getTime() / 1000, to: new Date(2026, 11, 10).getTime() / 1000 });
     expect(title()).toBe("Ср, 9 декабря");
+  });
+});
+
+// Letters at their moments, read in Moscow: Wednesday 9:12, Thursday 13:00, and three at Friday 9:12.
+const sec = (day: number, h: number, m: number) => new Date(2026, 11, day, h, m).getTime() / 1000;
+const waiting = (deadline: number) => ({ status: "waiting", deadline, due: deadline }) as FollowupInfo;
+const LETTERS = [
+  row(1, { subject: "Отчёт за ноябрь", snoozed_until: sec(9, 9, 12) }),
+  row(2, { subject: "Закупка", followup: waiting(sec(10, 13, 0)) }),
+  row(3, { subject: "Счёт", snoozed_until: sec(11, 9, 12) }),
+  row(4, { subject: "Договор", snoozed_until: sec(11, 9, 12) }),
+  row(5, { subject: "Смета", followup: waiting(sec(11, 9, 12)) }),
+];
+
+const pill = (text: string) => [...target.querySelectorAll<HTMLElement>(".mailp")].find((el) => el.textContent?.trim() === text);
+const pills = () => [...target.querySelectorAll<HTMLElement>(".mailp")].map((el) => el.textContent?.trim()).sort();
+const listsAsked = (backend: ReturnType<typeof fakeContext>["backend"]) => backend.mock.calls.filter(([c]) => c === "messages").length;
+
+describe("the letters in the grid", () => {
+  it("shows a snoozed letter at its return, a wait at its deadline, and several at one minute as one pill", async () => {
+    await open({ events: [], failed: [] }, { rows: LETTERS });
+    expect(pills()).toEqual(["3 письма", "Вернётся: Отчёт за ноябрь", "Ответ нужен: Закупка"]);
+    const back = pill("Вернётся: Отчёт за ноябрь")!;
+    expect(dayOf(back)).toContain("ec-wed");
+    expect(dayOf(pill("3 письма")!)).toContain("ec-fri");
+    expect(back.getAttribute("role")).toBe("button");
+    expect(back.tabIndex).toBe(0);
+    expect(back.getAttribute("aria-label")).toBe("Вернётся: Отчёт за ноябрь, 9:12");
+    expect(pill("3 письма")?.getAttribute("aria-label")).toBe("3 письма, 9:12");
+  });
+
+  it("shows the letters of a plugin only while it is on", async () => {
+    const { plugins } = await open({ events: [], failed: [] }, { rows: LETTERS });
+    plugins.delete("snooze");
+    flushSync();
+    expect(pills()).toEqual(["Ответ нужен: Закупка", "Ответ нужен: Смета"]);
+    plugins.delete("followups");
+    flushSync();
+    expect(pills()).toEqual([]);
+    plugins.add("snooze");
+    await settle();
+    expect(pills()).toEqual(["2 письма", "Вернётся: Отчёт за ноябрь"]);
+  });
+
+  it("shows the letters in a page of one day too", async () => {
+    await open({ events: [], failed: [] }, { width: 600, rows: LETTERS });
+    expect(pills()).toEqual(["Вернётся: Отчёт за ноябрь"]);
+  });
+
+  it("asks for the letters again once after a burst of changes", async () => {
+    const { backend, changed } = await open({ events: [], failed: [] }, { rows: LETTERS });
+    const before = listsAsked(backend);
+    for (let i = 0; i < 4; i++) {
+      changed();
+      await vi.advanceTimersByTimeAsync(100);
+    }
+    expect(listsAsked(backend)).toBe(before);
+    await settle();
+    // The snoozed letters and the waits: two lists, asked once each.
+    expect(listsAsked(backend)).toBe(before + 2);
+  });
+});
+
+describe("a pill over the meetings", () => {
+  it("shifts none of them and lies aside over one", async () => {
+    await open(
+      {
+        events: [event("Долгая", "2026-12-09T07:00Z", "2026-12-09T09:00Z"), event("Вторая", "2026-12-09T08:00Z", "2026-12-09T08:30Z"), event("Одна", "2026-12-10T07:00Z", "2026-12-10T08:00Z")],
+        failed: [],
+      },
+      { rows: [row(1, { subject: "А", snoozed_until: sec(9, 11, 10) }), row(2, { subject: "Б", snoozed_until: sec(10, 10, 15) }), row(3, { subject: "В", snoozed_until: sec(10, 16, 0) })] },
+    );
+    expect(meeting("Долгая")?.classList.contains("under")).toBe(true);
+    expect(["--level", "--order"].map((p) => meeting("Вторая")?.style.getPropertyValue(p))).toEqual(["1", "1"]);
+    const alone = meeting("Одна")!;
+    expect([...alone.classList].filter((c) => c === "under" || c === "over")).toEqual([]);
+    // The library gives a meeting alone the whole column, as one of one.
+    expect(alone.style.getPropertyValue("inline-size")).toBe("calc((100% - var(--ec-event-col-gap)) / 1 * 1)");
+    expect(pill("Вернётся: А")?.classList.contains("aside")).toBe(true);
+    expect(pill("Вернётся: Б")?.classList.contains("aside")).toBe(true);
+    expect(pill("Вернётся: В")?.classList.contains("aside")).toBe(false);
+  });
+
+  it("is walked by the arrows with the meetings, in time order", async () => {
+    await open({ events: WEEK, failed: [] }, { rows: LETTERS });
+    meeting("Планёрка")?.focus();
+    press(document.activeElement!, "ArrowUp");
+    expect(document.activeElement).toBe(pill("Вернётся: Отчёт за ноябрь"));
+    press(document.activeElement!, "ArrowDown");
+    expect(focusedTitle()).toBe("Планёрка");
+    press(meeting("Ретро")!, "ArrowDown");
+    expect(document.activeElement).toBe(pill("Ответ нужен: Закупка"));
+    expect(heard).toEqual([]);
+  });
+});
+
+describe("opening a pill", () => {
+  it("opens its one letter in the list of its plugin, on Enter, Space or a click", async () => {
+    const { opened } = await open({ events: [], failed: [] }, { rows: LETTERS });
+    const back = pill("Вернётся: Отчёт за ноябрь")!;
+    back.focus();
+    press(back, "Enter");
+    expect(opened).toHaveBeenLastCalledWith(1, "snooze");
+    press(back, " ");
+    expect(opened).toHaveBeenCalledTimes(2);
+    pill("Ответ нужен: Закупка")?.click();
+    expect(opened).toHaveBeenLastCalledWith(2, "followups");
+    expect(heard).toEqual([]);
+  });
+
+  it("lists the letters of several in a card, where the arrows and Enter open one", async () => {
+    const { opened } = await open({ events: [], failed: [] }, { rows: LETTERS });
+    const group = pill("3 письма")!;
+    group.focus();
+    press(group, "Enter");
+    flushSync();
+    await vi.advanceTimersByTimeAsync(20);
+    const card = target.querySelector<HTMLElement>("[role=dialog]")!;
+    expect(card.getAttribute("aria-label")).toBe("3 письма");
+    const items = [...card.querySelectorAll<HTMLButtonElement>("button")];
+    expect(items.map((b) => b.textContent?.trim()).sort()).toEqual(["Вернётся: Договор", "Вернётся: Счёт", "Ответ нужен: Смета"]);
+    expect(document.activeElement).toBe(items[0]);
+    expect(group.classList.contains("sel")).toBe(true);
+    press(items[0], "ArrowDown");
+    expect(document.activeElement).toBe(items[1]);
+    const enter = new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true });
+    items[1].dispatchEvent(enter);
+    // The button's own Enter clicks it.
+    expect(enter.defaultPrevented).toBe(false);
+    items[1].click();
+    flushSync();
+    expect(opened).toHaveBeenCalledOnce();
+    expect(opened).toHaveBeenCalledWith(4, "snooze");
+    expect(target.querySelector("[role=dialog]")).toBeNull();
+  });
+
+  it("closes the card of several on Esc and gives the focus back to the pill", async () => {
+    await open({ events: [], failed: [] }, { rows: LETTERS });
+    pill("3 письма")?.click();
+    flushSync();
+    await vi.advanceTimersByTimeAsync(20);
+    press(document.activeElement!, "Escape");
+    flushSync();
+    expect(target.querySelector("[role=dialog]")).toBeNull();
+    expect(document.activeElement).toBe(pill("3 письма"));
+    expect(heard).toEqual([]);
   });
 });

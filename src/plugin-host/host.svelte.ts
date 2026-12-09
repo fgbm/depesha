@@ -190,6 +190,8 @@ function context(plugin: Plugin, disposers: (() => void)[], live: () => boolean)
       open: (email) => void app.openPeople({ email }),
       allMail: (email) => void app.selection.setView({ kind: "search", text: allMailQuery(peopleBook.find(email) ?? blankPerson(email)) }),
     },
+    // `host.enabled` takes an unknown id for one on from the start.
+    plugins: { enabled: (other) => host.plugins.some((p) => p.manifest.id === other) && host.enabled(other) },
     mail: {
       opened: () => app.reader.opened,
       selection: () => app.selection.selectedIds(),

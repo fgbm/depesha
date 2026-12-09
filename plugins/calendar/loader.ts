@@ -32,6 +32,10 @@ export function latest<T>(ask: (from: number, to: number) => Promise<T>, show: (
     again() {
       schedule(0);
     },
+    // A burst of these asks once, `wait` ms after the last.
+    soon() {
+      schedule(wait);
+    },
     stop() {
       stopped = true;
       clearTimeout(timer);

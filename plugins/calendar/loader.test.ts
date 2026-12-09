@@ -90,3 +90,20 @@ describe("asking again and stopping", () => {
     expect(ask).toHaveBeenCalledTimes(2);
   });
 });
+
+describe("asking again soon", () => {
+  it("asks the same range once after a burst, the wait after the last", async () => {
+    const { ask } = asks();
+    const loader = latest(ask, vi.fn(), vi.fn());
+    loader.range(5, 6);
+    await vi.advanceTimersByTimeAsync(200);
+    for (let i = 0; i < 3; i++) {
+      loader.soon();
+      await vi.advanceTimersByTimeAsync(150);
+    }
+    expect(ask).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(50);
+    expect(ask).toHaveBeenCalledTimes(2);
+    expect(ask).toHaveBeenLastCalledWith(5, 6);
+  });
+});

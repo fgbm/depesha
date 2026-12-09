@@ -429,6 +429,9 @@ export interface PluginContext {
         open(email: string): void;
         allMail(email: string): void;
     };
+    plugins: {
+        enabled(id: string): boolean;
+    };
     mail: {
         opened(): OpenedMessage | null;
         selection(): number[];

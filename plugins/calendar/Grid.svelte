@@ -1,12 +1,13 @@
 <script lang="ts">
   import { Calendar, TimeGrid } from "@event-calendar/core";
-  import { MeetingCard, type Lang, type Notice, type PluginContext, type WorkTime } from "@depesha/plugin-api";
+  import { MeetingCard, type Lang, type MessageRow, type Notice, type PluginContext, type WorkTime } from "@depesha/plugin-api";
   import { onDestroy, tick, untrack } from "svelte";
   import { rangeTitle, showsToday, stepFrom, type GridView, type Range } from "./bar";
   import { beside, noticeOf } from "./card";
   import { eventsBetween, type Span } from "./events";
+  import { letterLabel, lettersAsked, onChanged, pillLabel, pillsIn, VIEW, type Letter } from "./letters";
   import { latest } from "./loader";
-  import { SLOT, shown, shownId, type Shown } from "./map";
+  import { SLOT, shown, shownId, shownPills, type Shown } from "./map";
   import { across, entering, pageDate, spots, upcoming, vertical, type Dir } from "./nav";
   import { S } from "./strings";
 
@@ -23,7 +24,9 @@
   let area: HTMLDivElement;
   let showing: Shown[] = [];
 
-  let card = $state<{ id: string; notice: Notice; row: { account_id: string; message_id: string } } | null>(null);
+  // A meeting's card, or the list of the letters of a pill.
+  type Card = { id: string; notice: Notice; row: { account_id: string; message_id: string } } | { id: string; title: string; letters: Letter[] };
+  let card = $state<Card | null>(null);
   let cardEl = $state<HTMLDivElement | null>(null);
   let anchor: HTMLElement | null = null;
   let pos = $state<{ left: number; top: number; maxHeight: number } | null>(null);
@@ -41,16 +44,42 @@
     },
     (e) => ctx.fail(e),
   );
-  onDestroy(() => loader.stop());
+
+  // The snoozed letters and the waits for an answer, each kind only while its plugin is on.
+  let rows = $state.raw<MessageRow[]>([]);
+  const snoozeOn = $derived(ctx.plugins.enabled("snooze"));
+  const waitsOn = $derived(ctx.plugins.enabled("followups"));
+  const pills = $derived(range ? pillsIn(rows, range.start.getTime(), range.end.getTime(), { back: snoozeOn, answer: waitsOn }) : []);
+  const pillById = $derived(new Map(pills.map((p) => [p.id, p])));
+
+  const letters = latest(
+    () => lettersAsked(ctx, { back: snoozeOn, answer: waitsOn }),
+    (found) => (rows = found),
+    (e) => ctx.fail(e),
+  );
+  onDestroy(() => {
+    loader.stop();
+    letters.stop();
+  });
+  $effect(() => onChanged(ctx, () => letters.soon()));
+
+  // A plugin switched on brings its letters; one switched off takes them away at once, in `pills`.
+  $effect(() => {
+    if (snoozeOn || waitsOn) untrack(() => letters.again());
+  });
+
+  // A meeting or a pill: the keys and the focus go through both.
+  const ENTRY = ".ec-event, .mailp";
 
   // A colour or a language changed while the page is shown repaints the meetings it has. The library
   // draws each meeting anew for a new object, and the focus on one drops to the body: it goes back.
   $effect(() => {
-    if (!span) return;
-    const on = area.contains(document.activeElement) ? document.activeElement?.closest<HTMLElement>(".ec-event")?.dataset.id : undefined;
-    showing = shown(span.events, (id) => ctx.mail.accountColor(id), ctx.lang());
+    const on = area.contains(document.activeElement) ? document.activeElement?.closest<HTMLElement>(ENTRY)?.dataset.id : undefined;
+    const meetings = shown(span?.events ?? [], (id) => ctx.mail.accountColor(id), ctx.lang());
+    const moments = pills.map((p) => ({ id: p.id, at: p.at, label: pillLabel(ctx, p) }));
+    showing = [...meetings, ...shownPills(moments, meetings, ctx.lang())];
     options.events = showing;
-    if (on) void tick().then(() => (!document.activeElement || document.activeElement === document.body) && focusMeeting(on, false));
+    if (on) void tick().then(() => (!document.activeElement || document.activeElement === document.body) && focusEntry(on, false));
   });
 
   // An Exchange mailbox added or taken away changes whose meetings the range holds.
@@ -94,10 +123,10 @@
     return a?.label?.trim() || a?.email || id;
   };
 
-  const meetingEl = (id: string) => [...area.querySelectorAll<HTMLElement>(".ec-event")].find((el) => el.dataset.id === id);
+  const entryEl = (id: string) => [...area.querySelectorAll<HTMLElement>(ENTRY)].find((el) => el.dataset.id === id);
 
-  function focusMeeting(id: string, scroll = true) {
-    (meetingEl(id) ?? area).focus({ preventScroll: !scroll });
+  function focusEntry(id: string, scroll = true) {
+    (entryEl(id) ?? area).focus({ preventScroll: !scroll });
   }
 
   function openCard(id: string, el: HTMLElement) {
@@ -108,6 +137,29 @@
     card = { id, notice: noticeOf(e), row: { account_id: e.account_id, message_id: "" } };
   }
 
+  // One letter opens in the list of its plugin; the letters of several are listed in a card.
+  function openPill(id: string, el: HTMLElement) {
+    const p = pillById.get(id);
+    if (!p) return;
+    if (p.letters.length === 1) return openLetter(p.letters[0]);
+    anchor = el;
+    pos = null;
+    card = { id, title: pillLabel(ctx, p), letters: p.letters };
+  }
+
+  function openLetter(l: Letter) {
+    card = null;
+    ctx.mail.open(l.id, VIEW[l.kind]).catch((e: unknown) => ctx.fail(e));
+  }
+
+  // ↑ and ↓ go through the letters of a card, and stop at its first and last.
+  function inList(target: HTMLElement, key: string): boolean {
+    if (!target.matches(".letter") || (key !== "ArrowUp" && key !== "ArrowDown")) return false;
+    const all = [...(cardEl?.querySelectorAll<HTMLElement>(".letter") ?? [])];
+    all[all.indexOf(target) + (key === "ArrowUp" ? -1 : 1)]?.focus();
+    return true;
+  }
+
   // The focus gone from the card closes it. A window left for another (Alt+Tab) gives no element
   // the focus, and the card is there when the user comes back.
   function leftCard(e: FocusEvent) {
@@ -116,12 +168,12 @@
     card = null;
   }
 
-  // The focus inside the card goes back to its meeting, without scrolling the grid under the user.
+  // The focus inside the card goes back to its meeting or pill, without scrolling the grid under the user.
   function closeCard() {
     const id = card?.id;
     const inside = !!cardEl?.contains(document.activeElement);
     card = null;
-    if (id && inside) focusMeeting(id, false);
+    if (id && inside) focusEntry(id, false);
   }
 
   $effect(() => {
@@ -129,7 +181,7 @@
     const box = cardEl;
     if (anchor) pos = beside(anchor.getBoundingClientRect(), root.getBoundingClientRect(), { w: box.offsetWidth, h: box.scrollHeight });
     // The card is hidden until placed, and a hidden element takes no focus.
-    requestAnimationFrame(() => box.focus({ preventScroll: true }));
+    requestAnimationFrame(() => (box.querySelector<HTMLElement>(".letter") ?? box).focus({ preventScroll: true }));
   });
 
   // Only while the focus is still the page's, or nowhere: a user who went elsewhere keeps it there.
@@ -141,7 +193,7 @@
     if (at && at !== document.body && !at.contains(root) && !root.contains(at)) return;
     const list = spots(showing, range);
     const id = w === "first" ? upcoming(list, Date.now()) : entering(list, w.edge, w.at);
-    if (id) focusMeeting(id);
+    if (id) focusEntry(id);
     else area.focus({ preventScroll: true });
   }
 
@@ -162,7 +214,7 @@
     const dir: Dir = key === "ArrowUp" || key === "ArrowLeft" ? -1 : 1;
     if (!id) {
       const first = upcoming(list, Date.now());
-      if (first) focusMeeting(first);
+      if (first) focusEntry(first);
       else if (key === "ArrowLeft" || key === "ArrowRight") turn(stepFrom(range, dir), { edge: dir, at: 0 });
       return;
     }
@@ -170,7 +222,7 @@
     if (move && "edge" in move) turn(stepFrom(range, move.edge), move);
     else if (move?.id) {
       card = null;
-      focusMeeting(move.id);
+      focusEntry(move.id);
     } else closeCard();
   }
 
@@ -178,13 +230,20 @@
 
   const typing = (el: HTMLElement) => el.matches("input, textarea, select") || el.isContentEditable;
 
+  // The library opens a meeting's card itself on Enter and Space; a pill is not its event.
+  function enter(e: KeyboardEvent, entry: HTMLElement) {
+    e.stopPropagation();
+    if (!entry.classList.contains("mailp")) return;
+    e.preventDefault();
+    openPill(entry.dataset.id ?? "", entry);
+  }
+
   // The page's keys stay in the page: the main window's would act on a list that is not shown. The
-  // card is last on the page, so Tab out of it would leave the page: it goes back to the meeting.
+  // card is last on the page, so Tab out of it would leave the page: it goes back to its meeting or pill.
   function onKey(e: KeyboardEvent) {
     const target = e.target as HTMLElement;
-    const meeting = target.closest<HTMLElement>(".ec-event");
-    // The library opens the card itself on Enter and Space.
-    if ((e.key === "Enter" || e.key === " ") && meeting) return e.stopPropagation();
+    const entry = target.closest<HTMLElement>(ENTRY);
+    if ((e.key === "Enter" || e.key === " ") && entry) return enter(e, entry);
     if (e.altKey || e.ctrlKey || e.metaKey || !range) return;
     if (e.key === "Tab" && cardEl?.contains(target)) {
       closeCard();
@@ -198,7 +257,7 @@
     } else if (e.key === "PageUp" || e.key === "PageDown" || e.key === "Home") {
       turn(pageDate(range, e.key), "first");
     } else if (ARROWS.has(e.key)) {
-      arrow(e.key, card?.id ?? meeting?.dataset.id ?? null);
+      if (!inList(target, e.key)) arrow(e.key, card?.id ?? entry?.dataset.id ?? null);
     } else {
       return;
     }
@@ -221,15 +280,22 @@
       dayHeaderFormat: dayHeader(ctx.lang()),
       events: [],
       eventClick: ({ event, el }: Calendar.EventClickInfo) => openCard(String(event.id), el),
-      // The keys find a meeting by its id: the library draws its elements anew with every range.
+      // The keys find a meeting or a pill by its id: the library draws its elements anew with every range.
+      // It gives a background event no keys and no clicks, so a pill gets them here.
       eventDidMount: ({ event, el }: Calendar.EventDidMountInfo) => {
         el.dataset.id = String(event.id);
+        if (event.display !== "background") return;
+        el.tabIndex = 0;
+        el.setAttribute("role", "button");
+        el.setAttribute("aria-label", String(event.extendedProps.aria));
+        el.addEventListener("click", () => openPill(String(event.id), el));
       },
       // Read inside the library's own derived state, so the ring follows the card.
       eventClassNames: ({ event }: Calendar.EventClassNamesInfo) => (String(event.id) === card?.id ? ["sel"] : []),
       datesSet: ({ start, end }: Calendar.DatesSetInfo) => {
         range = { start, end };
         loader.range(Math.floor(start.getTime() / 1000), Math.floor(end.getTime() / 1000));
+        letters.range(Math.floor(start.getTime() / 1000), Math.floor(end.getTime() / 1000));
       },
     })),
   );
@@ -272,8 +338,12 @@
     <Calendar plugins={[TimeGrid]} {options}>
       {#snippet allDayContent()}{ctx.t(S.allDay)}{/snippet}
       {#snippet eventContent({ event }: Calendar.EventContentInfo)}
-        <b>{event.title}</b>
-        {#if event.extendedProps.sub}<small>{String(event.extendedProps.sub)}</small>{/if}
+        {#if event.display === "background"}
+          {event.title}
+        {:else}
+          <b>{event.title}</b>
+          {#if event.extendedProps.sub}<small>{String(event.extendedProps.sub)}</small>{/if}
+        {/if}
       {/snippet}
     </Calendar>
   </div>
@@ -282,7 +352,7 @@
       class="card"
       bind:this={cardEl}
       role="dialog"
-      aria-label={card.notice.events[0].title}
+      aria-label={"notice" in card ? card.notice.events[0].title : card.title}
       tabindex="-1"
       style:left={pos ? `${pos.left}px` : "0"}
       style:top={pos ? `${pos.top}px` : "0"}
@@ -290,7 +360,15 @@
       style:visibility={pos ? "visible" : "hidden"}
       onfocusout={leftCard}
     >
-      <MeetingCard notice={card.notice} row={card.row} />
+      {#if "notice" in card}
+        <MeetingCard notice={card.notice} row={card.row} />
+      {:else}
+        <ul class="letters">
+          {#each card.letters as l (`${l.kind}:${l.id}`)}
+            <li><button class="letter" type="button" onclick={() => openLetter(l)}>{letterLabel(ctx, l)}</button></li>
+          {/each}
+        </ul>
+      {/if}
     </div>
   {/if}
 </div>
@@ -379,6 +457,33 @@
 
   .card :global(.cal) {
     margin: 0;
+  }
+
+  .letters {
+    margin: 0;
+    padding: 4px;
+    list-style: none;
+  }
+
+  .letter {
+    display: block;
+    width: 100%;
+    padding: 6px 10px;
+    border: none;
+    border-radius: 5px;
+    background: none;
+    color: var(--ink);
+    text-align: start;
+    font-size: 12.5px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .letter:hover,
+  .letter:focus-visible {
+    background: var(--hover);
+    outline: none;
   }
 
   /* The library's own colours give way to the app's look, light and dark. */
@@ -509,6 +614,42 @@
     box-shadow:
       0 0 0 1px var(--paper),
       -2px 2px 6px rgb(0 0 0 / 14%);
+  }
+
+  /* A letter at its minute (decision 7.1 Б): quiet and dashed, in no mailbox's colour, above the
+     meetings. The library draws it as a background event, so no meeting moves for it (map.ts). */
+  .grid :global(.ec-bg-event.mailp) {
+    z-index: 100;
+    box-sizing: border-box;
+    inline-size: calc(100% - var(--ec-event-col-gap));
+    padding: 2px 6px;
+    border: 1px dashed var(--muted);
+    border-radius: 6px;
+    background: var(--paper-2);
+    opacity: 1;
+    color: var(--muted);
+    font-size: 11px;
+    line-height: 14px;
+    pointer-events: all;
+    cursor: pointer;
+  }
+
+  .grid :global(.mailp .ec-event-body) {
+    display: block;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .grid :global(.ec-bg-event.mailp.aside) {
+    margin-inline-start: 34%;
+    inline-size: calc(66% - var(--ec-event-col-gap));
+  }
+
+  .grid :global(.mailp.sel),
+  .grid :global(.mailp:focus-visible) {
+    outline: none;
+    box-shadow: 0 0 0 2px var(--muted);
   }
 
   /* The meeting of the open card, and the one the keys are on: a ring of its colour. It keeps its
