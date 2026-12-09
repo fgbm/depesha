@@ -10,6 +10,7 @@
   imap_helper.py flag FOLDER SUBJECT        set \\Flagged from "another client"
   imap_helper.py big FOLDER SUBJECT KB      deliver a read letter with a KB-sized attachment
   imap_helper.py many-files FOLDER SUBJECT N deliver a read letter with N small text attachments
+  imap_helper.py draft SUBJECT              leave a draft in Drafts, as another mail program does
   imap_helper.py delete FOLDER SUBJECT      expunge the letters with that subject
 """
 
@@ -592,6 +593,12 @@ def main():
         c = conn()
         # Read: unread counters of later steps stay as they were.
         append(c, utf7_path(sys.argv[2]), many_files(sys.argv[3], int(sys.argv[4])), "(\\Seen)")
+        c.logout()
+        print("ok")
+        return
+    if cmd == "draft":
+        c = conn()
+        append(c, "Drafts", msg(sys.argv[2], "Набросок, начатый в другой программе.", sender=f"Кэрол <{ME}>", to="anna@example.org"), "(\\Seen \\Draft)")
         c.logout()
         print("ok")
         return

@@ -123,6 +123,7 @@ export async function run() {
     await pressOnPage("Подключить агента");
     await d.click(await d.until("form", () => d.find(`${page} button[role='switch'][value='order']`)));
     await d.click(await d.find(`${page} button[role='switch'][value='drafts']`));
+    await d.click(await d.find(`${page} button[role='switch'][value='others_drafts']`));
     await d.click(await d.find(`${page} input[name='mcp-box']`));
     await screenshot("mcp-connect");
     await d.click(await d.find(`${page} button[type=submit]`));
@@ -236,6 +237,81 @@ export async function run() {
     await screenshot("mcp-forward-link");
     await discardOpenDraft(fwd);
     helper("delete", "INBOX", bill);
+  });
+
+  await step("10.10.5.3", "агент удаляет черновики: свой — сразу с «Отменить», чужой — только после «Разрешить» в окне", async () => {
+    const mark = stamp.replaceAll(":", "");
+    const own = `Записка агента ${mark}`;
+    const theirs = `Записка Кэрол ${mark}`;
+    const ask = ".modal.ask[role='alertdialog']";
+    const asked = async () => (await d.findAll(ask)).length === 1;
+    const deleted = "Claude Code удалил 1 черновик";
+    const moved = /^Moved 1 draft to the Trash\. To take it back, call undo with action \d+\.$/;
+    try {
+      const wrote = await tool(token, "write_draft", { to: ["Анна <anna@example.org>"], subject: own, text: "Набросок агента." });
+      const id = /with replaces (\S+)\.(\n|$)/.exec(wrote)?.[1];
+      if (!id) throw new Error(`ответ агенту: ${wrote}`);
+      // Not awaited at once: a question would hold the call until the 90 s timeout.
+      let settled = false;
+      const deleting = call(token, "delete_drafts", { ids: [id] });
+      deleting.then(() => (settled = true), () => (settled = true));
+      await d.until("answer or question", async () => settled || (await asked()), 30000);
+      if (!settled) throw new Error("Депеша спросила о черновике, который агент написал сам");
+      const answer = await deleting;
+      if (answer.refused || !moved.test(answer.text)) throw new Error(`ответ агенту: ${answer.text}`);
+      const undo = await toastButton(deleted);
+      if ((await d.text(undo)).trim() !== "Отменить") throw new Error(`кнопка тоста: «${await d.text(undo)}»`);
+      if (helper("count", "Drafts", own) !== "0" || helper("count", "Trash", own) !== "1") throw new Error("черновик агента не в «Корзине» на сервере");
+      await screenshot("mcp-deleted", { toasts: true });
+      await d.click(undo);
+      await d.until("back in Drafts", async () => helper("count", "Drafts", own) === "1" && helper("count", "Trash", own) === "0", 30000);
+
+      helper("draft", theirs);
+      await invoke("sync_now", {});
+      const search = async () => JSON.parse(await tool(token, "search_letters", { query: `in:drafts subject:"${theirs}"` })).letters[0];
+      const other = (await d.until("draft found", search, 60000, 1000)).id;
+      const question = `Claude Code хочет удалить ваш черновик «${theirs}»`;
+      const focused = () => d.exec("return document.activeElement?.closest('.modal.ask') ? document.activeElement.innerText.trim() : ''");
+
+      const declining = call(token, "delete_drafts", { ids: [other] });
+      declining.catch(() => {});
+      await d.until("question", asked, 15000);
+      const title = (await textOf(`${ask} h3`)).trim();
+      if (title !== question) throw new Error(`вопрос: «${title}»`);
+      const focus = await d.until("focus in the question", focused, 5000);
+      if (focus !== "Отклонить") throw new Error(`фокус на «${focus}», а не на «Отклонить»`);
+      await screenshot("mcp-question");
+      await d.pressKey("\uE007");
+      const declined = await declining;
+      if (!declined.refused || !declined.text.includes("The user declined. Nothing was deleted.")) throw new Error(`ответ агенту после отказа: ${JSON.stringify(declined)}`);
+      await d.until("question closed", async () => !(await asked()), 5000);
+      if (helper("count", "Drafts", theirs) !== "1" || helper("count", "Trash", theirs) !== "0") throw new Error("отклонённый черновик ушёл из «Черновиков» на сервере");
+      await openPage();
+      await d.click(await d.find(`${page} summary`));
+      await d.until("declined in the journal", async () => (await textOf(`${page} table`)).includes("вы отклонили"));
+      await closeSettings();
+
+      // The toast of the agent's own draft has the same text: the next one must be a new toast.
+      await d.exec("document.querySelectorAll('.toasts .toast .close').forEach((b) => b.click())");
+      await d.until("toasts gone", async () => !(await textOf(".toasts")).includes(deleted), 10000);
+      const allowing = call(token, "delete_drafts", { ids: [other] });
+      allowing.catch(() => {});
+      await d.until("question again", asked, 15000);
+      await d.click(await d.until("«Разрешить»", () => d.xpath("//div[@role='alertdialog']//button[normalize-space(.)='Разрешить']")));
+      const allowed = await allowing;
+      if (allowed.refused || !moved.test(allowed.text)) throw new Error(`ответ агенту после «Разрешить»: ${allowed.text}`);
+      await toastButton(deleted);
+      if (helper("count", "Drafts", theirs) !== "0" || helper("count", "Trash", theirs) !== "1") throw new Error("разрешённый черновик не в «Корзине» на сервере");
+    } finally {
+      // «Очистить Корзину» of section second counts every letter in the Trash.
+      for (const folder of ["Drafts", "Trash"]) for (const subject of [own, theirs]) helper("delete", folder, subject);
+      await invoke("sync_now", {});
+      const left = async () => {
+        const rows = [...(await invoke("messages", { query: { role: "drafts", limit: 500 } })), ...(await invoke("messages", { query: { role: "trash", limit: 500 } }))];
+        return !rows.some((r) => r.subject === own || r.subject === theirs);
+      };
+      await d.until("drafts gone from the cache", left, 30000, 1000);
+    }
   });
 
   await step("10.10.6", "отозванный агент получает отказ, выключенный плагин закрывает порт", async () => {
