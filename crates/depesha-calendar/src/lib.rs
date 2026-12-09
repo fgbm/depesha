@@ -1,6 +1,10 @@
 //! The calendar of Depesha: meetings are not mail, so they live outside the mail core.
 
 pub mod ews;
+mod ical;
+mod rule;
+
+pub use ical::events_in;
 
 use depesha_core::calendar::{Party, Wall};
 use serde::Serialize;
@@ -10,7 +14,8 @@ use serde::Serialize;
 #[serde(rename_all = "snake_case")]
 pub struct Event {
     pub account_id: String,
-    /// EWS `ItemId`; for a repeated meeting, of this occurrence.
+    /// EWS `ItemId`, or the CalDAV href with `#` and the `RECURRENCE-ID` of the occurrence; for a
+    /// repeated meeting, of this occurrence.
     pub id: String,
     /// The version of the item `id` names, which an answer to the meeting must refer to.
     pub change_key: Option<String>,

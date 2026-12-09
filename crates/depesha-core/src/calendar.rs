@@ -221,8 +221,9 @@ const MAX_EVENTS: usize = 20;
 /// calendar is, so that the card can save it.
 pub fn read(text: &[u8], file: Option<u32>) -> Notice {
     let lines = logical_lines(text);
+    let walk = walk(&lines);
     let mut notice = Notice {
-        method: Method::Other,
+        method: walk.method,
         cancelled: false,
         sequence: 0,
         file,
@@ -233,13 +234,79 @@ pub fn read(text: &[u8], file: Option<u32>) -> Notice {
         previous_answer: None,
         answerable: false,
     };
-    let mut zones: Vec<Zone> = Vec::new();
-    let mut calendar = false;
+    // A meeting is read after the walk: the zone it names may stand below it in the file.
+    notice.events = walk
+        .meetings
+        .iter()
+        .take(MAX_EVENTS)
+        .filter_map(|props| meeting_of(props, &walk.zones))
+        .collect();
+    notice.cancelled = notice.method == Method::Cancel || notice.events.iter().any(|m| m.cancelled);
+    notice.sequence = notice.events.first().map_or(0, |m| m.sequence);
+    if notice.events.is_empty() {
+        notice.problem = Some(if walk.calendar {
+            Problem::NoEvent
+        } else {
+            Problem::NotCalendar
+        });
+    }
+    notice
+}
+
+/// A `VEVENT` of a calendar object, with the parts a calendar repeats it by that the card does not
+/// read.
+#[derive(Debug, Clone)]
+pub struct Entry {
+    pub meeting: Meeting,
+    /// `RRULE` as the file writes it.
+    pub rule: Option<String>,
+    /// The occurrence of a repeat this `VEVENT` replaces.
+    pub recurrence_id: Option<Wall>,
+    /// `EXDATE`: the occurrences the repeat leaves out.
+    pub except: Vec<Wall>,
+    /// `DURATION` as the file writes it, for a meeting without `DTEND`.
+    pub duration: Option<String>,
+    zone: Option<Zone>,
+}
+
+impl Entry {
+    /// Seconds east of UTC that the file's own `VTIMEZONE` of the start gives the wall clock `at`
+    /// in that zone.
+    pub fn offset(&self, at: &Wall) -> Option<i32> {
+        self.zone.as_ref().and_then(|zone| zone_offset(zone, at))
+    }
+}
+
+/// All the `VEVENT`s of a calendar object, such as one resource of a CalDAV calendar: a meeting
+/// and the occurrences of it that were moved or cancelled.
+pub fn entries(text: &[u8]) -> Vec<Entry> {
+    let lines = logical_lines(text);
+    let walk = walk(&lines);
+    walk.meetings
+        .iter()
+        .filter_map(|props| entry_of(props, &walk.zones))
+        .collect()
+}
+
+// What a walk over the lines of a file found.
+struct Walk<'a> {
+    calendar: bool,
+    method: Method,
+    zones: Vec<Zone>,
+    meetings: Vec<Vec<Line<'a>>>,
+}
+
+fn walk(lines: &[String]) -> Walk<'_> {
+    let mut walk = Walk {
+        calendar: false,
+        method: Method::Other,
+        zones: Vec::new(),
+        meetings: Vec::new(),
+    };
     let mut zone: Option<Zone> = None;
     let mut observance: Option<Observance> = None;
     let mut meeting: Option<Vec<Line<'_>>> = None;
-    let mut meetings: Vec<Vec<Line<'_>>> = Vec::new();
-    for text in &lines {
+    for text in lines {
         let text = text.trim_end_matches(['\r', '\t']);
         let Some(line) = Line::parse(text) else {
             continue;
@@ -247,25 +314,25 @@ pub fn read(text: &[u8], file: Option<u32>) -> Notice {
         let name = line.name.to_ascii_uppercase();
         match name.as_str() {
             "BEGIN" => match line.value.trim().to_ascii_uppercase().as_str() {
-                "VCALENDAR" => calendar = true,
+                "VCALENDAR" => walk.calendar = true,
                 "VTIMEZONE" => zone = Some(Zone::default()),
                 "STANDARD" | "DAYLIGHT" => observance = Some(Observance::new()),
                 "VEVENT" => meeting = Some(Vec::new()),
                 _ => {}
             },
             "END" => match line.value.trim().to_ascii_uppercase().as_str() {
-                "VEVENT" => meetings.extend(meeting.take()),
+                "VEVENT" => walk.meetings.extend(meeting.take()),
                 "STANDARD" | "DAYLIGHT" => {
                     if let (Some(observance), Some(zone)) = (observance.take(), zone.as_mut()) {
                         zone.observances.push(observance);
                     }
                 }
-                "VTIMEZONE" => zones.extend(zone.take()),
+                "VTIMEZONE" => walk.zones.extend(zone.take()),
                 _ => {}
             },
             // `METHOD` stands on the calendar itself, not inside a meeting or a zone.
             "METHOD" if meeting.is_none() && observance.is_none() && zone.is_none() => {
-                notice.method = method(line.value.trim());
+                walk.method = method(line.value.trim());
             }
             _ => {
                 if let Some(observance) = observance.as_mut() {
@@ -280,22 +347,7 @@ pub fn read(text: &[u8], file: Option<u32>) -> Notice {
             }
         }
     }
-    // A meeting is read after the walk: the zone it names may stand below it in the file.
-    notice.events = meetings
-        .iter()
-        .take(MAX_EVENTS)
-        .filter_map(|props| meeting_of(props, &zones))
-        .collect();
-    notice.cancelled = notice.method == Method::Cancel || notice.events.iter().any(|m| m.cancelled);
-    notice.sequence = notice.events.first().map_or(0, |m| m.sequence);
-    if notice.events.is_empty() {
-        notice.problem = Some(if calendar {
-            Problem::NoEvent
-        } else {
-            Problem::NotCalendar
-        });
-    }
-    notice
+    walk
 }
 
 /// The calendar of a letter: its `.ics` attachment, or a `text/calendar` part of one of its
@@ -772,6 +824,44 @@ fn meeting_of(props: &[Line<'_>], zones: &[Zone]) -> Option<Meeting> {
             .collect(),
         repeat: get("RRULE").and_then(|line| repeat(line.value)),
         description,
+    })
+}
+
+fn entry_of(props: &[Line<'_>], zones: &[Zone]) -> Option<Entry> {
+    let meeting = meeting_of(props, zones)?;
+    let get = |name: &str| props.iter().find(|line| line.name.eq_ignore_ascii_case(name));
+    let raw = |name: &str| {
+        get(name)
+            .map(|line| line.value.trim().to_owned())
+            .filter(|value| !value.is_empty())
+    };
+    // One `EXDATE` line may list several times, all in the zone of its `TZID`.
+    let except = props
+        .iter()
+        .filter(|line| line.name.eq_ignore_ascii_case("EXDATE"))
+        .flat_map(|line| {
+            line.value.split(',').filter_map(|value| {
+                let one = Line {
+                    name: line.name,
+                    params: line.params.clone(),
+                    value,
+                };
+                wall(&one, zones)
+            })
+        })
+        .collect();
+    let zone = get("DTSTART")
+        .and_then(|line| line.param("TZID"))
+        .map(unescape)
+        .and_then(|tzid| zones.iter().find(|zone| zone.id.eq_ignore_ascii_case(&tzid)))
+        .cloned();
+    Some(Entry {
+        meeting,
+        rule: raw("RRULE"),
+        recurrence_id: get("RECURRENCE-ID").and_then(|line| wall(line, zones)),
+        except,
+        duration: raw("DURATION"),
+        zone,
     })
 }
 
@@ -1344,6 +1434,63 @@ mod tests {
         assert_eq!(windows_zones::iana("Russian Standard Time"), Some("Europe/Moscow"));
         assert_eq!(windows_zones::iana("w. europe standard time"), Some("Europe/Berlin"));
         assert_eq!(windows_zones::iana("Nowhere Standard Time"), None);
+    }
+
+    #[test]
+    fn a_calendar_object_keeps_what_repeating_its_meeting_takes() {
+        let text = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VTIMEZONE\r\nTZID:W. Europe Standard Time\r\n\
+             BEGIN:STANDARD\r\nDTSTART:16010101T030000\r\nTZOFFSETFROM:+0200\r\nTZOFFSETTO:+0100\r\n\
+             RRULE:FREQ=YEARLY;BYMONTH=10;BYDAY=-1SU\r\nEND:STANDARD\r\nBEGIN:DAYLIGHT\r\n\
+             DTSTART:16010101T020000\r\nTZOFFSETFROM:+0100\r\nTZOFFSETTO:+0200\r\n\
+             RRULE:FREQ=YEARLY;BYMONTH=3;BYDAY=-1SU\r\nEND:DAYLIGHT\r\nEND:VTIMEZONE\r\n\
+             BEGIN:VEVENT\r\nUID:u1\r\nSUMMARY:Планёрка\r\n\
+             DTSTART;TZID=W. Europe Standard Time:20260302T090000\r\nDURATION:PT30M\r\n\
+             RRULE:FREQ=WEEKLY;BYDAY=MO;COUNT=10\r\n\
+             EXDATE;TZID=W. Europe Standard Time:20260309T090000,20260316T090000\r\n\
+             EXDATE:20260323T080000Z\r\nEND:VEVENT\r\n\
+             BEGIN:VEVENT\r\nUID:u1\r\nSUMMARY:Планёрка\r\n\
+             RECURRENCE-ID;TZID=W. Europe Standard Time:20260406T090000\r\n\
+             DTSTART;TZID=W. Europe Standard Time:20260407T100000\r\n\
+             DTEND;TZID=W. Europe Standard Time:20260407T103000\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+        let found = entries(text.as_bytes());
+        let [master, moved] = found.as_slice() else {
+            panic!("two entries expected, got {found:?}");
+        };
+        assert_eq!(master.rule.as_deref(), Some("FREQ=WEEKLY;BYDAY=MO;COUNT=10"));
+        assert_eq!(master.duration.as_deref(), Some("PT30M"));
+        assert_eq!(master.recurrence_id, None);
+        let except: Vec<_> = master
+            .except
+            .iter()
+            .map(|w| (w.day, w.hour, w.zone.as_deref(), w.offset))
+            .collect();
+        assert_eq!(
+            except,
+            [
+                (9, 9, Some("Europe/Berlin"), Some(3600)),
+                (16, 9, Some("Europe/Berlin"), Some(3600)),
+                (23, 8, Some("UTC"), Some(0)),
+            ]
+        );
+        let id = moved.recurrence_id.as_ref().expect("a recurrence id");
+        assert_eq!((id.month, id.day, id.hour, id.offset), (4, 6, 9, Some(7200)));
+        // The zone of the start answers for any wall clock in it, not only the start's own.
+        let mut summer = master.meeting.start.clone();
+        summer.month = 7;
+        assert_eq!(master.meeting.start.offset, Some(3600));
+        assert_eq!(master.offset(&summer), Some(7200));
+        // A file of many meetings is read whole: a calendar object holds all its moved occurrences.
+        let many: String = (0..30)
+            .map(|day| {
+                format!(
+                    "BEGIN:VEVENT\r\nDTSTART:2026{:02}01T090000Z\r\nEND:VEVENT\r\n",
+                    day % 12 + 1
+                )
+            })
+            .collect();
+        let many = format!("BEGIN:VCALENDAR\r\n{many}END:VCALENDAR\r\n");
+        assert_eq!(entries(many.as_bytes()).len(), 30);
+        assert_eq!(read(many.as_bytes(), None).events.len(), MAX_EVENTS);
     }
 
     #[test]
