@@ -184,6 +184,7 @@ jobs:
       - run: npx vitest run
       - run: cargo test -p depesha-core
       - run: cargo test -p depesha-mcp
+      - run: cargo test -p depesha-calendar
       - run: cargo test -p depesha --lib
 
   integration:
@@ -382,6 +383,7 @@ jobs:
       - run: npm ci
       - run: cargo test -p depesha-core --lib
       - run: cargo test -p depesha-mcp
+      - run: cargo test -p depesha-calendar
       # The code behind `cfg(windows)` is not compiled by the Linux job's clippy.
       - if: runner.os == 'Windows'
         run: cargo clippy -p depesha --lib -- -D warnings
