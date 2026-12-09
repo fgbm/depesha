@@ -354,9 +354,8 @@ describe("the delay of an agent's letter", () => {
     expect(field().value).toBe("60");
   });
 
-  it("lowers a delay above a day to a day, and the field says the bounds", () => {
+  it("lowers a delay above a day to a day", () => {
     open(base);
-    expect([field().min, field().max]).toEqual(["60", "86400"]);
     commit("1e12");
     expect(settings.set).toHaveBeenLastCalledWith("sendDelay", 86400);
     expect(field().value).toBe("86400");

@@ -55,7 +55,7 @@
       <dd>{d.subject || ctx.t(S.noSubject)}</dd>
       {#if d.attachments.length}
         <dt>{ctx.t(d.attachments.length === 1 ? S.askAttachment : S.askAttachments)}</dt>
-        <dd>{#each d.attachments as f, i (i)}<span class="file">{f.name} · {size(f.size)}</span>{/each}</dd>
+        <dd>{#each d.attachments as f, i (i)}<span class="file"><bdi>{f.name}</bdi> · {size(f.size)}</span>{/each}</dd>
       {/if}
     </dl>
     <div class="text selectable" bind:this={box}>{d.text}</div>

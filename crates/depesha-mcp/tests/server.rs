@@ -157,7 +157,7 @@ async fn journals_calls_without_arguments() {
     );
     assert_eq!(
         (calls[1].tool.as_str(), calls[1].outcome),
-        ("send_everything", Outcome::NoRight)
+        ("send_everything", Outcome::Refused)
     );
     assert_eq!(calls[0].client_id, "c1");
     assert!(!format!("{calls:?}").contains("hunter2"));

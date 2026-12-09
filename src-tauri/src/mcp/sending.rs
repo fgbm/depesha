@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::future::Future;
 use std::sync::Mutex;
 use std::sync::atomic::Ordering;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use depesha_core::store::MessageRow;
 use depesha_mcp::{CancellationToken, Grant, NotDone, Right, Sent};
@@ -40,6 +40,7 @@ const SENDING: Refusals = Refusals {
 pub(super) struct Pending {
     account_id: String,
     message_id: String,
+    asked: Instant,
     /// `None` when the window did not queue the letter.
     waiting: oneshot::Sender<Option<Sent>>,
 }
@@ -87,7 +88,9 @@ async fn send_now(
         return Err(refused(PAUSED));
     }
     let what = sendable(&lock(&state.mcp.written), &state.clearing.open_ids(), client, &row).map_err(refused)?;
-    if being_sent(&state.mcp.sends, &row) {
+    if let Some(mid) = row.message_id.as_deref()
+        && being_sent(&lock(&state.mcp.sends), &row.account_id, mid, Instant::now())
+    {
         return Err(refused(BEING_SENT));
     }
     let rows = std::slice::from_ref(&row);
@@ -110,14 +113,12 @@ where
     queue(copy).await
 }
 
-/// The window still has the draft to queue for an earlier call: a second yes would queue it twice.
-fn being_sent(sends: &Sends, row: &MessageRow) -> bool {
-    let Some(mid) = row.message_id.as_deref() else {
-        return false;
-    };
-    lock(sends)
-        .values()
-        .any(|p| p.account_id == row.account_id && p.message_id == mid)
+/// The window still queues the draft for an earlier call: a second yes would queue it twice. A request
+/// older than `SEND_WAIT` is kept only for a late answer; its call has ended, so it does not count.
+fn being_sent(sends: &BTreeMap<u64, Pending>, account_id: &str, message_id: &str, now: Instant) -> bool {
+    sends.values().any(|p| {
+        p.account_id == account_id && p.message_id == message_id && now.saturating_duration_since(p.asked) < SEND_WAIT
+    })
 }
 
 /// The question about a draft the client may send.
@@ -134,15 +135,16 @@ async fn ask_window(state: &AppState, client: &Grant, account_id: &str, copy: Dr
     let (waiting, receiver) = oneshot::channel();
     let ask = state.mcp.ask_last.fetch_add(1, Ordering::Relaxed) + 1;
     let payload = window_ask(ask, client, account_id, &copy);
-    keep(
-        &state.mcp.sends,
-        ask,
-        Pending {
-            account_id: account_id.to_owned(),
-            message_id: copy.message_id,
-            waiting,
-        },
-    );
+    let pending = Pending {
+        account_id: account_id.to_owned(),
+        message_id: copy.message_id,
+        asked: Instant::now(),
+        waiting,
+    };
+    // Checked again here, under one lock with the insert: two clients may have been allowed the same draft.
+    if !keep(&state.mcp.sends, ask, pending) {
+        return Err(refused(BEING_SENT));
+    }
     state.emit_main("mcp-send", payload);
     match tokio::time::timeout(SEND_WAIT, receiver).await {
         Ok(Ok(Some(sent))) => Ok(sent),
@@ -151,12 +153,17 @@ async fn ask_window(state: &AppState, client: &Grant, account_id: &str, copy: Dr
     }
 }
 
-fn keep(sends: &Sends, ask: u64, pending: Pending) {
+/// False when the window already queues the same draft.
+fn keep(sends: &Sends, ask: u64, pending: Pending) -> bool {
     let mut sends = lock(sends);
+    if being_sent(&sends, &pending.account_id, &pending.message_id, pending.asked) {
+        return false;
+    }
     sends.insert(ask, pending);
     while sends.len() > ASKS_MAX {
         sends.pop_first();
     }
+    true
 }
 
 fn window_ask(ask: u64, client: &Grant, account_id: &str, copy: &DraftCopy) -> Value {
@@ -201,6 +208,7 @@ mod tests {
         Pending {
             account_id: "a".into(),
             message_id: mid.into(),
+            asked: Instant::now(),
             waiting,
         }
     }
@@ -266,7 +274,7 @@ mod tests {
         let (sends, written) = (Sends::default(), Mutex::<Written>::default());
         answered(&sends, &written, 7, Some(100), to(&["b@x.test"]));
         let (waiting, mut receiver) = oneshot::channel();
-        keep(&sends, 7, pending("m", waiting));
+        assert!(keep(&sends, 7, pending("m", waiting)));
         answered(&sends, &written, 8, Some(100), to(&["b@x.test"]));
         assert!(receiver.try_recv().is_err());
         answered(&sends, &written, 7, Some(100), to(&["b@x.test", "c@x.test"]));
@@ -284,17 +292,44 @@ mod tests {
     #[test]
     fn a_draft_the_window_still_queues_is_not_sent_again() {
         let sends = Sends::default();
-        assert!(!being_sent(&sends, &draft(1, Some("m1"))));
+        let now = Instant::now();
+        let sending = |account: &str, mid: &str| being_sent(&lock(&sends), account, mid, now);
+        assert!(!sending("a", "m1"));
         let (waiting, _receiver) = oneshot::channel();
-        keep(&sends, 7, pending("m1", waiting));
-        assert!(being_sent(&sends, &draft(1, Some("m1"))));
-        assert!(!being_sent(&sends, &draft(2, Some("m2"))));
-        assert!(!being_sent(&sends, &draft(3, None)));
-        let mut elsewhere = draft(1, Some("m1"));
-        elsewhere.account_id = "b".into();
-        assert!(!being_sent(&sends, &elsewhere));
+        assert!(keep(&sends, 7, pending("m1", waiting)));
+        assert!(sending("a", "m1"));
+        assert!(!sending("a", "m2"));
+        assert!(!sending("b", "m1"));
+        let (again, _second) = oneshot::channel();
+        assert!(!keep(&sends, 8, pending("m1", again)));
+        assert_eq!(lock(&sends).len(), 1);
         answered(&sends, &Mutex::default(), 7, None, Vec::new());
-        assert!(!being_sent(&sends, &draft(1, Some("m1"))));
+        assert!(!sending("a", "m1"));
+    }
+
+    #[test]
+    fn a_request_the_window_never_answered_does_not_hold_the_draft() {
+        let sends = Sends::default();
+        let (waiting, _receiver) = oneshot::channel();
+        let asked = pending("m1", waiting).asked;
+        let (waiting, _receiver) = oneshot::channel();
+        assert!(keep(&sends, 7, pending("m1", waiting)));
+        assert!(being_sent(
+            &lock(&sends),
+            "a",
+            "m1",
+            asked + SEND_WAIT - Duration::from_secs(1)
+        ));
+        assert!(!being_sent(
+            &lock(&sends),
+            "a",
+            "m1",
+            asked + SEND_WAIT + Duration::from_secs(1)
+        ));
+        let (late, _receiver) = oneshot::channel();
+        let mut later = pending("m1", late);
+        later.asked += SEND_WAIT + Duration::from_secs(1);
+        assert!(keep(&sends, 8, later));
     }
 
     #[tokio::test]
@@ -335,7 +370,7 @@ mod tests {
         let sends = Sends::default();
         for (ask, mid) in [(1, "m1"), (2, "m2")] {
             let (waiting, _receiver) = oneshot::channel();
-            keep(&sends, ask, pending(mid, waiting));
+            assert!(keep(&sends, ask, pending(mid, waiting)));
         }
         answered(&sends, &written, 1, Some(100), Vec::new());
         answered(&sends, &written, 2, None, Vec::new());
@@ -351,7 +386,7 @@ mod tests {
         let mut receivers = Vec::new();
         for ask in 1..=101 {
             let (waiting, receiver) = oneshot::channel();
-            keep(&sends, ask, pending("m", waiting));
+            assert!(keep(&sends, ask, pending(&format!("m{ask}"), waiting)));
             receivers.push(receiver);
         }
         let kept: Vec<u64> = lock(&sends).keys().copied().collect();

@@ -319,12 +319,14 @@ impl ServerHandler for Tools {
     ) -> Result<CallToolResponse, ErrorData> {
         let grant = grant_of(&context)?;
         let started = Instant::now();
-        let tool: String = request.name.chars().take(64).collect();
-        let allowed = right_of(&request.name).is_some_and(|right| grant.may(right));
+        // The agent names the tool, and the journal shows the name.
+        let tool: String = depesha_core::visible::line(&request.name).chars().take(64).collect();
+        let right = right_of(&request.name);
+        let allowed = right.is_some_and(|right| grant.may(right));
         let note = Note::default();
         let mut context = context;
         context.extensions.insert(note.clone());
-        let reads = right_of(&request.name) == Some(Right::Read);
+        let reads = right == Some(Right::Read);
         let (outcome, result) = if allowed {
             let ran = self.run(request, context).await;
             // A read can outlast the revoking of its client: the answer must not reach it.
@@ -337,7 +339,12 @@ impl ServerHandler for Tools {
                 ran
             }
         } else {
-            (Outcome::NoRight, Err(ErrorData::invalid_params("unknown tool", None)))
+            let outcome = if right.is_some() {
+                Outcome::NoRight
+            } else {
+                Outcome::Refused
+            };
+            (outcome, Err(ErrorData::invalid_params("unknown tool", None)))
         };
         let noted = note.taken();
         self.host.called(Call {

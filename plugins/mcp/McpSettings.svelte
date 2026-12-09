@@ -4,7 +4,7 @@
   import ConnectForm from "./ConnectForm.svelte";
   import CopyButton from "./CopyButton.svelte";
   import { ago, mailboxName, result, what } from "./journal";
-  import { delayWithin, LEAST_DELAY, mcp, MOST_DELAY, refresh, rightNames, sendDelay, type Client } from "./state.svelte";
+  import { delayWithin, mcp, refresh, rightNames, sendDelay, type Client } from "./state.svelte";
   import { S } from "./strings";
   import { undo } from "./toasts";
 
@@ -138,8 +138,6 @@
         id="mcp-delay"
         class="input"
         inputmode="numeric"
-        min={LEAST_DELAY}
-        max={MOST_DELAY}
         autocomplete="off"
         spellcheck="false"
         aria-describedby="mcp-delay-note"
