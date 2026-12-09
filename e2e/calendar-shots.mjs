@@ -1,25 +1,29 @@
 // The pictures of the calendar page: a week of an Exchange mailbox, one day in a narrow window, the
-// card of an invitation not answered yet and a mailbox that does not answer, in the light and the
-// dark «Чернила». The stand has no Exchange: the meetings come from e2e/fake-ews.mjs. The stand's
-// mailbox is added by the wizard, the Exchange one by the app's command in the first session.
+// card of an invitation not answered yet, the letters in the grid and the list of a pill of several,
+// the line of an overlap in an invitation in the reader, the reminders' settings and a mailbox that
+// does not answer, in the light and the dark «Чернила». The stand has no Exchange: the meetings come
+// from e2e/fake-ews.mjs. The stand's mailbox is added by the wizard, the Exchange one by the app's
+// command in the first session.
 //
 //   SHOTS_OUT=… SHOTS_HTML=… DEPESHA_APP=… e2e/keyring.sh node e2e/calendar-shots.mjs
 //
 // Needs the stand seeded with `imap_helper.py demo-seed 0.8.0`, Xvfb and a debug build with
 // `--features e2e` (e2e/README.md). SHOTS_HTML is one page with every frame inside and its caption
-// under it (default <SHOTS_OUT>/calendar-frames.html).
+// under it (default <SHOTS_OUT>/calendar-frames.html). The letters and the invitation stand on
+// Thursday and Friday of the week: run it before Thursday 09:10.
 
+import { execFileSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { ensureStandLock } from "./stand-lock.mjs";
-import { createKit } from "./shot-kit.mjs";
+import { createKit, root } from "./shot-kit.mjs";
 import { startFakeEws } from "./fake-ews.mjs";
 
 ensureStandLock();
 const out = process.env.SHOTS_OUT ?? "/tmp/depesha-calendar-shots";
 const htmlPath = process.env.SHOTS_HTML ?? join(out, "calendar-frames.html");
 const kit = createKit({ out, tag: "depesha-cal-", v8: true });
-const { d, sleep, shot, invoke, sidebarText, openFolder } = kit;
+const { d, sleep, shot, invoke, sidebarText, openFolder, openBySubject, press, textOf, closeSettings } = kit;
 
 // The owner of the demo mail (`v8`) has a work mailbox on Exchange too.
 const EXCHANGE = "a.krylova@corp.example-1";
@@ -50,6 +54,37 @@ const MEETINGS = [
   { subject: "Итоги недели", start: at(4, 10), end: at(4, 11, 30), location: "Переговорная 3", organizer: ME, response: "Organizer" },
   { subject: "Демо для заказчика", start: at(4, 16, 30), end: at(4, 17, 30), location: "Zoom", organizer: PETR, response: "Accept" },
 ];
+
+// A snooze or a deadline gone by is not drawn: the letters come back and the reminder goes off. The
+// three of the group come back at one minute; the single one stands over «Итоги недели», aside of it.
+const GROUP = ["Отчёт за сентябрь", "Счёт на оплату", "Договор на подпись"];
+const SINGLE = "Реквизиты для оплаты";
+const WAIT = "Сверка остатков по складу";
+const BACK_GROUP = at(3, 9, 10);
+const BACK_SINGLE = at(4, 10, 15);
+const DEADLINE = at(3, 13);
+const unix = (date) => Math.floor(date.getTime() / 1000);
+
+// The stand's invitation (imap_helper.py `deliver-invite`) is of 6 November, and a meeting that is over
+// gets no line: the same letter goes in with its meeting half an hour before «Демо для заказчика».
+// Its clock is Moscow's, +03:00. It goes in read, so the counters of the other frames stay.
+const INVITE = "Приглашение: планёрка по выпуску";
+const DEMO = MEETINGS.find((m) => m.subject === "Демо для заказчика");
+function deliverInvite() {
+  const msk = new Date(DEMO.start.getTime() + 3 * 3600 * 1000);
+  const day = msk.toISOString().slice(0, 10).replaceAll("-", "");
+  const py = [
+    "import sys",
+    "sys.path.insert(0, sys.argv[1])",
+    "import imap_helper as h",
+    "subject, day, hour = sys.argv[2], sys.argv[3], int(sys.argv[4])",
+    "ics = h.invitation(hour=hour).replace('20261106', day)",
+    "c = h.conn()",
+    "h.append(c, 'INBOX', h.invite_letter(subject, h.invite_mid(subject), ics), r'(\\Seen)')",
+    "c.logout()",
+  ].join("\n");
+  execFileSync("python3", ["-c", py, join(root, "e2e"), INVITE, day, String(msk.getUTCHours())]);
+}
 
 const frames = [];
 async function take(name, caption) {
@@ -107,6 +142,78 @@ async function closeCard() {
   await d.until("card closed", async () => (await d.findAll(".week .card")).length === 0, 5000);
 }
 
+const pillCount = () => d.exec("return document.querySelectorAll('.week .mailp').length");
+
+// Four letters of the inbox snoozed, three of them to one minute, and a letter sent with a wait for an
+// answer, as the compose window sends it with a date: the wait begins once the letter has gone.
+async function lettersInTheWeek() {
+  const account = (await invoke("accounts")).find((a) => a.id !== EXCHANGE);
+  const stand = account.id;
+  const inbox = await invoke("messages", { query: { account_id: stand, role: "inbox", threads: false, limit: 500 } });
+  const idOf = (subject) => {
+    const row = inbox.find((m) => m.subject === subject);
+    if (!row) throw new Error(`нет письма «${subject}» во входящих`);
+    return row.id;
+  };
+  await invoke("snooze", { ids: GROUP.map(idOf), until: unix(BACK_GROUP) });
+  await invoke("snooze", { ids: [idOf(SINGLE)], until: unix(BACK_SINGLE) });
+  const draft = {
+    from: { name: account.display_name, email: account.email },
+    to: [{ name: "Пётр Сидоров", email: "petr@example.com" }],
+    cc: [],
+    bcc: [],
+    subject: WAIT,
+    text: "Пётр, пришлите, пожалуйста, сверку остатков по складу.",
+    in_reply_to: null,
+    references: [],
+    attachments: [],
+  };
+  const deadline = unix(DEADLINE);
+  await invoke("send", {
+    accountId: stand,
+    draft,
+    discardDraft: null,
+    discardMessageId: null,
+    at: null,
+    followupSecs: deadline - unix(new Date()),
+    followup: { due_at: deadline, deadline_at: deadline, kind: "до четверга" },
+  });
+  await d.until(
+    "the wait",
+    async () => (await invoke("messages", { query: { followups_only: true, followup_status: "active", threads: false, limit: 50 } })).some((m) => m.subject === WAIT),
+    90000,
+    1000,
+  );
+  // The group of three, the letter aside of «Итоги недели» and the deadline, heard by the open page.
+  await d.until("three pills", async () => (await pillCount()) === 3, 30000);
+  await sleep(800);
+}
+
+async function openGroup() {
+  await d.exec("document.querySelector(`.week .mailp[data-id='mail:${arguments[0]}']`).focus()", BACK_GROUP.getTime());
+  await d.pressKey("\uE007");
+  await d.until("the list of the pill", () => d.exec("const c = document.querySelector('.week .card'); return !!c && c.style.visibility === 'visible' && c.querySelectorAll('.letter').length === 3"), 10000);
+  await sleep(600);
+}
+
+const settingsOf = async (calendar) => {
+  const settings = await invoke("settings_get");
+  await invoke("settings_set", { settings: { ...settings, plugin_settings: { ...settings.plugin_settings, calendar } } });
+};
+
+async function reminderSettings() {
+  await press(",", { ctrlKey: true });
+  await d.until("settings", async () => (await d.findAll(".prefs")).length === 1);
+  await d.click(await d.find(".prefs .tab[data-page='plugins']"));
+  await d.click(await d.until("calendar's entry", () => d.find(".prefs .tab[data-page='plugin:calendar']").catch(() => null)));
+  await d.until(
+    "reminders on",
+    () => d.exec("return [...document.querySelectorAll('.prefs .pane label')].find((l) => l.innerText.includes('Напоминать о встречах'))?.querySelector('input')?.checked === true"),
+    10000,
+  );
+  await sleep(500);
+}
+
 const escHtml = (s) => s.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
 
 function writeHtml() {
@@ -120,13 +227,15 @@ function writeHtml() {
     "body{font:15px/1.45 system-ui,sans-serif;max-width:1320px;margin:24px auto;padding:0 16px;background:#f3f1ec;color:#222}" +
     "figure{margin:0 0 40px}img{max-width:100%;border:1px solid #c9c5bd;border-radius:6px}figcaption{margin-top:8px}";
   const head = `<!doctype html><html lang="ru"><head><meta charset="utf-8"><title>Календарь: кадры</title><style>${style}</style></head><body>`;
-  const intro = `<h1>Календарь: кадры из настоящего приложения</h1><p>Ящик «Работа» — поддельный Exchange (e2e/fake-ews.mjs), неделя с ${monday.toLocaleDateString("ru-RU")}. Второй ящик — стенд GreenMail.</p>`;
+  const intro = `<h1>Календарь: кадры из настоящего приложения</h1><p>Ящик «Работа» — поддельный Exchange (e2e/fake-ews.mjs), неделя с ${monday.toLocaleDateString("ru-RU")}. Второй ящик — стенд GreenMail: письма в сетке отложены и отправлены командами приложения, приглашение — письмо стенда deliver-invite с датой этой недели. Напоминания о встречах в профиле кадров выключены, кроме кадров настроек.</p>`;
   writeFileSync(htmlPath, `${head}${intro}\n${figures}\n</body></html>\n`);
   console.log(`HTML: ${htmlPath}`);
 }
 
+if (Date.now() >= BACK_GROUP.getTime()) throw new Error("письма и приглашение стоят в четверг и пятницу этой недели: снимать до четверга 09:10");
 const ews = await startFakeEws({ meetings: MEETINGS });
 try {
+  deliverInvite();
   await kit.boot({
     prepare: async () => {
       const settings = await invoke("settings_get");
@@ -153,6 +262,20 @@ try {
     await closeCard();
   }
 
+  await theme("light");
+  await lettersInTheWeek();
+  for (const scheme of ["light", "dark"]) {
+    const dark = scheme === "dark";
+    await theme(scheme);
+    await take(
+      `calendar-letters-${scheme}`,
+      `письма в сетке, ${dark ? "тёмные «Чернила»" : "светлая тема"}: в четверг в 9:10 три отложенных письма одной пилюлей «3 письма», в 13:00 — срок ответа «Ответ нужен: ${WAIT}»; в пятницу в 10:15 «Вернётся: ${SINGLE}» стоит сбоку от встречи «Итоги недели».`,
+    );
+    await openGroup();
+    await take(`calendar-group-${scheme}`, `Enter на пилюле «3 письма»: карточка со списком её писем, у каждого своё время; ${dark ? "тёмные «Чернила»" : "светлая тема"}.`);
+    await closeCard();
+  }
+
   // The page under 700 px shows one day: today.
   await d.setRect(600, 860);
   await settled("one day", (t) => !t.includes("—"));
@@ -161,9 +284,40 @@ try {
     await take(`calendar-day-narrow-${scheme}`, `узкое окно 600×860: один день, сегодня; ${scheme === "dark" ? "тёмные «Чернила»" : "светлая тема"}.`);
   }
 
-  // The mailbox stops answering, and the page opened again asks it first thing.
+  // The invitation in the reader: its meeting overlaps one of the Exchange mailbox.
   await d.setRect(1280, 860);
   await theme("light");
+  await d.button("Входящие");
+  await d.until("the page closed", async () => (await d.findAll(".week")).length === 0, 10000);
+  await openBySubject(INVITE);
+  await d.until("overlap line", async () => (await textOf(".reader .cal")).includes("В это время"), 20000);
+  await sleep(600);
+  const clash = (await textOf(".reader .clash")).trim();
+  for (const scheme of ["light", "dark"]) {
+    await theme(scheme);
+    await take(
+      `calendar-overlap-${scheme}`,
+      `приглашение в ящике стенда (письмо deliver-invite, его встреча перенесена на пятницу этой недели): строка «${clash}» о встрече ящика Exchange; ${scheme === "dark" ? "тёмные «Чернила»" : "светлая тема"}.`,
+    );
+  }
+
+  // The shots keep the reminders off; the section is shown as a new user has it.
+  const { remind: off, ...calendar } = (await invoke("settings_get")).plugin_settings.calendar;
+  await settingsOf(calendar);
+  for (const scheme of ["light", "dark"]) {
+    await theme(scheme);
+    await reminderSettings();
+    await take(
+      `calendar-reminders-${scheme}`,
+      `Настройки → Плагины → Календарь: раздел «Напоминания о встречах» как по умолчанию — «Напоминать о встречах» включено, «За сколько минут» — 10 минут; ${scheme === "dark" ? "тёмные «Чернила»" : "светлая тема"}.`,
+    );
+    await closeSettings();
+  }
+  await settingsOf({ ...calendar, remind: off });
+
+  // The mailbox stops answering, and the page opened again asks it first thing.
+  await theme("light");
+  await openFolder("Календарь");
   await settled("the week again", (t) => t.includes("—"));
   await ews.stop();
   await d.button("Входящие");
@@ -173,7 +327,7 @@ try {
   await sleep(1500);
   for (const scheme of ["light", "dark"]) {
     await theme(scheme);
-    await take(`calendar-failed-${scheme}`, `ящик Exchange не отвечает (поддельный сервер остановлен), страница открыта заново: строка об ошибке над сеткой; ${scheme === "dark" ? "тёмные «Чернила»" : "светлая тема"}.`);
+    await take(`calendar-failed-${scheme}`, `ящик Exchange не отвечает (поддельный сервер остановлен), страница открыта заново: строка об ошибке над сеткой, письма в сетке остались; ${scheme === "dark" ? "тёмные «Чернила»" : "светлая тема"}.`);
   }
 } finally {
   if (frames.length) writeHtml();
