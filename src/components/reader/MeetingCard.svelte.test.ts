@@ -404,3 +404,29 @@ describe("a meeting called off in an Exchange mailbox", () => {
     }
   });
 });
+
+describe("a card a plugin draws with the props of its contract alone", () => {
+  const link = { events: [meeting({ link: "https://meet.example.org/x" })] };
+
+  function drawBare(n: Notice): HTMLElement {
+    app.settingsCtl.settings = settings();
+    const target = document.createElement("div");
+    document.body.append(target);
+    view = mount(MeetingCard, { target, props: { notice: n, row: letter } });
+    flushSync();
+    return target;
+  }
+
+  beforeEach(() => resetAnswers());
+
+  it("offers the answers and the copy of the link, and nothing of a file", () => {
+    const t = drawBare(notice({ answerable: true, ...link }));
+    expect(buttons(t)).toEqual(["Принять", "Под вопросом", "Отклонить", "Ещё"]);
+    openMore(t);
+    expect([...t.querySelectorAll(".mi")].map((b) => b.textContent)).toEqual(["Скопировать ссылку встречи"]);
+  });
+
+  it("offers only the copy of the link in a mailbox that cannot answer", () => {
+    expect(buttons(drawBare(notice(link)))).toEqual(["Скопировать ссылку встречи"]);
+  });
+});

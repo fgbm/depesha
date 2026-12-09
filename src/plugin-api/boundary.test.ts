@@ -4,11 +4,15 @@ import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 
-// Built-in plugins may import only the plugin contract, Svelte, icons and their own
-// files. Anything else ties a plugin to the core's insides and blocks moving it to its
-// own repository.
+// Built-in plugins may import only the plugin contract, Svelte, icons, the libraries listed for
+// them and their own files. Anything else ties a plugin to the core's insides and blocks moving
+// it to its own repository.
 const ROOT = fileURLToPath(new URL("../../plugins", import.meta.url));
 const ALLOWED = [/^@depesha\/plugin-api$/, /^svelte(\/|$)/, /^@lucide\/svelte\/icons\//];
+// Plugin folder → packages that move out with it. eslint.config.js reads the same file.
+const LIBRARIES = new Map<string, string[]>(Object.entries(JSON.parse(readFileSync(join(ROOT, "libraries.json"), "utf-8"))));
+
+const ownLibrary = (plugin: string, spec: string) => (LIBRARIES.get(plugin) ?? []).some((p) => spec === p || spec.startsWith(`${p}/`));
 
 function files(dir: string): string[] {
   return readdirSync(dir).flatMap((name) => {
@@ -29,10 +33,10 @@ function imports(source: string): string[] {
 
 /** What is wrong with the import `spec` of `file` (a file under `root`), or null. */
 function wrong(root: string, file: string, spec: string): string | null {
-  if (ALLOWED.some((re) => re.test(spec))) return null;
+  const plugin = relative(root, file).split(/[\\/]/)[0];
+  if (ALLOWED.some((re) => re.test(spec)) || ownLibrary(plugin, spec)) return null;
   if (spec === "?") return "import() with a path that is not a literal";
   if (!spec.startsWith(".")) return spec;
-  const plugin = relative(root, file).split(/[\\/]/)[0];
   const target = relative(root, resolve(dirname(file), spec));
   // index.ts at the root lists the plugins, each in its own folder; a plugin stays inside its own.
   if (plugin === "index.ts" ? !target.startsWith("..") : target.split(/[\\/]/)[0] === plugin) return null;
@@ -86,6 +90,17 @@ describe("plugin boundary", () => {
 
     it("catches a way out of plugins/ from the root index", () => {
       expect(one('import { t } from "../src/lib/format";', "index.ts")).toEqual(["index.ts: ../src/lib/format"]);
+    });
+
+    it("lets a plugin through to the libraries listed for it, their subpaths and a literal dynamic import of them", () => {
+      const source = 'import { Calendar } from "@event-calendar/core";\nimport "@event-calendar/core/index.css";\nconst l = () => import("@event-calendar/core");';
+      expect(one(source, "calendar/a.ts")).toEqual([]);
+    });
+
+    it("catches a library listed for another plugin, and a name that only starts like it", () => {
+      expect(one('import { Calendar } from "@event-calendar/core";')).toEqual(["snooze/a.ts: @event-calendar/core"]);
+      expect(one('const l = () => import("@event-calendar/core");')).toEqual(["snooze/a.ts: @event-calendar/core"]);
+      expect(one('import "@event-calendar/corex";', "calendar/a.ts")).toEqual(["calendar/a.ts: @event-calendar/corex"]);
     });
 
     it("catches a dynamic import by a computed path", () => {

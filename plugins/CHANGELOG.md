@@ -5,6 +5,9 @@ Changes of `@depesha/plugin-api`, the contract plugins live by. The exact surfac
 ## 0.9.0
 
 - `ctx.ui.page`, the type `Page` and `ctx.mail.showPage`: a built-in plugin puts a component of its own in place of the list and the reader, e.g. a calendar. The page has a sidebar entry after «Contacts» and a palette command. A throw while the component renders or runs its effects costs only the page. The area shows a line, and the rest of the app works. Its event handlers, timers and async work are not contained. When the user switches the plugin off while its page is on screen, the main window goes to the home list. A plugin that does not call them is unaffected.
+- A built-in plugin may import the libraries listed for it in `plugins/libraries.json` (folder → packages) and their subpaths; they move out of the repository with it. The calendar may import `@event-calendar/core`. No other plugin may, and `src/plugin-api/boundary.test.ts` and the eslint rules read the same list. No signature changes.
+- The component `MeetingCard` with its contract `MeetingCardProps` (`notice`, and `row` with `account_id` and `message_id`): the reader's card of a meeting invitation, with the answers the mailbox can send and no actions on a file. The types `Notice`, `Meeting`, `Wall`, `Party`, `Attendee` and `Answer` are exported. A plugin that does not draw it is unaffected.
+- `ctx.mail.accountColor(id)`: the colour that marks the mailbox in the sidebar, the same as `ComposeContext.accountColor()` gives in the compose window. A plugin that does not call it is unaffected.
 
 ## 0.8.27
 

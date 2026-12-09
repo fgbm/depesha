@@ -8,7 +8,9 @@ import PopoverImpl from "../components/Popover.svelte";
 import SelectImpl from "../components/Select.svelte";
 import KeysImpl from "../components/Keys.svelte";
 import LaterMenuImpl from "../components/LaterMenu.svelte";
+import MeetingCardImpl from "../components/reader/MeetingCard.svelte";
 import type { Preset } from "../lib/later";
+import type { Notice } from "../lib/types";
 
 export interface PopoverProps {
   /** Bind it: the menu closes itself on Escape and on a click outside. */
@@ -50,6 +52,12 @@ export interface LaterMenuProps {
   onPick: (at: number) => void;
 }
 
+export interface MeetingCardProps {
+  notice: Notice;
+  /** The letter the invitation came in: the answer given is kept under its Message-ID. */
+  row: { account_id: string; message_id: string };
+}
+
 /** A menu that hangs under its parent and takes the focus. */
 export const Popover: Component<PopoverProps, object, "open"> = PopoverImpl;
 
@@ -66,6 +74,9 @@ export const Keys: Component<KeysProps> = KeysImpl;
 /** The content of a «later» menu: the moments to pick and a field for one's own. Goes in a `Popover`. */
 export const LaterMenu: Component<LaterMenuProps> = LaterMenuImpl;
 
+/** A meeting invitation as the reader draws it, with the answers the mailbox can send and no actions on a file. */
+export const MeetingCard: Component<MeetingCardProps> = MeetingCardImpl;
+
 // The other direction of the promise. Assigning a component to its contract type checks that it
 // takes the props of the contract with the right types, but not that it still has all of them: a
 // prop dropped from the component would only turn up in a plugin. Each key of a contract must be
@@ -78,4 +89,5 @@ export type PromisedProps = [
   Assert<Kept<SelectProps<unknown>, typeof SelectImpl>>,
   Assert<Kept<KeysProps, typeof KeysImpl>>,
   Assert<Kept<LaterMenuProps, typeof LaterMenuImpl>>,
+  Assert<Kept<MeetingCardProps, typeof MeetingCardImpl>>,
 ];

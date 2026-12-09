@@ -6,6 +6,59 @@ import globals from "globals";
 import svelte from "eslint-plugin-svelte";
 import tseslint from "typescript-eslint";
 import silentCatch from "./scripts/eslint-silent-catch.js";
+import { readFileSync } from "node:fs";
+
+// Plugin folder → packages that move out with it (plugins/README.md). `src/plugin-api/boundary.test.ts`
+// reads the same file.
+const LIBRARIES = JSON.parse(readFileSync(new URL("./plugins/libraries.json", import.meta.url), "utf-8"));
+
+// `/` is escaped too: the pattern also goes into an esquery selector, where `/` ends a regex.
+const escapeRegex = (s) => s.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&");
+
+// `own` is a run of `<package>(\/|$)|` alternatives a plugin may import besides the common ones.
+const pluginImports = (own = "") => [
+  "error",
+  {
+    patterns: [
+      {
+        regex: `^(?!@depesha/plugin-api$|svelte(/|$)|@lucide/svelte/icons/|${own}\\.{1,2}/)`,
+        message: "Плагин импортирует только @depesha/plugin-api, svelte, @lucide/svelte/icons/*, свои библиотеки из plugins/libraries.json и свои файлы.",
+      },
+      {
+        regex: "^(\\./)*\\.\\./",
+        message: "Из плагина нельзя подниматься вверх: ядро — только через @depesha/plugin-api, соседний плагин — никак.",
+      },
+    ],
+  },
+];
+
+const pluginTestImports = (own = "") => [
+  "error",
+  {
+    patterns: [
+      {
+        regex: `^(?!@depesha/plugin-api$|svelte(/|$)|@lucide/svelte/icons/|${own}vitest$|node:|\\.{1,2}/)`,
+        message: "Тест плагина импортирует только @depesha/plugin-api, svelte, vitest, свои библиотеки плагина и свои файлы.",
+      },
+      {
+        regex: "^(\\./)*\\.\\./(?!\\.\\./src/lib/(testing|i18n\\.svelte|keymap)$)",
+        message: "Из ядра тест плагина берёт только src/lib/testing, i18n.svelte и keymap; соседний плагин — никак.",
+      },
+    ],
+  },
+];
+
+const pluginDynamicImports = (own = "") => [
+  "error",
+  {
+    selector: "ImportExpression:not([source.type='Literal'])",
+    message: "import() с вычисляемым путём прячет, что берёт плагин: путь — строковый литерал.",
+  },
+  {
+    selector: `ImportExpression[source.value=/^(?!${own}\\.\\/|@depesha\\/plugin-api$|svelte(\\/|$)|@lucide\\/svelte\\/icons\\/)/]`,
+    message: "import() в плагине берёт только @depesha/plugin-api, svelte, @lucide/svelte/icons/*, свои библиотеки и файлы своей папки (./…).",
+  },
+];
 
 export default tseslint.config(
   {
@@ -99,62 +152,28 @@ export default tseslint.config(
     // Вверх по дереву (`../`) плагин не ходит вовсе: это либо ядро, либо соседний плагин.
     files: ["plugins/**/*.{ts,svelte}"],
     ignores: ["plugins/**/*.test.ts"],
-    rules: {
-      "no-restricted-imports": [
-        "error",
-        {
-          patterns: [
-            {
-              regex: "^(?!@depesha/plugin-api$|svelte(/|$)|@lucide/svelte/icons/|\\.{1,2}/)",
-              message: "Плагин импортирует только @depesha/plugin-api, svelte, @lucide/svelte/icons/* и свои файлы.",
-            },
-            {
-              regex: "^(\\./)*\\.\\./",
-              message: "Из плагина нельзя подниматься вверх: ядро — только через @depesha/plugin-api, соседний плагин — никак.",
-            },
-          ],
-        },
-      ],
-    },
+    rules: { "no-restricted-imports": pluginImports() },
   },
   {
     // Тесты плагинов могут тянуть тестовую обвязку ядра (фальшивый backend, i18n, раскладку
     // клавиш): они проверяют плагин в сборе с ядром. Всё остальное — как у плагина.
     files: ["plugins/**/*.test.ts"],
-    rules: {
-      "no-restricted-imports": [
-        "error",
-        {
-          patterns: [
-            {
-              regex: "^(?!@depesha/plugin-api$|svelte(/|$)|@lucide/svelte/icons/|vitest$|node:|\\.{1,2}/)",
-              message: "Тест плагина импортирует только @depesha/plugin-api, svelte, vitest и свои файлы.",
-            },
-            {
-              regex: "^(\\./)*\\.\\./(?!\\.\\./src/lib/(testing|i18n\\.svelte|keymap)$)",
-              message: "Из ядра тест плагина берёт только src/lib/testing, i18n.svelte и keymap; соседний плагин — никак.",
-            },
-          ],
-        },
-      ],
-    },
+    rules: { "no-restricted-imports": pluginTestImports() },
   },
   {
     // `import(...)` обходит правило выше: путь вычисляется или ведёт наружу. Динамический
     // импорт плагина — литерал и свой файл (или то же, что разрешено статическому).
     files: ["plugins/**/*.{ts,svelte}"],
-    rules: {
-      "no-restricted-syntax": [
-        "error",
-        {
-          selector: "ImportExpression:not([source.type='Literal'])",
-          message: "import() с вычисляемым путём прячет, что берёт плагин: путь — строковый литерал.",
-        },
-        {
-          selector: "ImportExpression[source.value=/^(?!\\.\\/|@depesha\\/plugin-api$|svelte(\\/|$)|@lucide\\/svelte\\/icons\\/)/]",
-          message: "import() в плагине берёт только @depesha/plugin-api, svelte, @lucide/svelte/icons/* и файлы своей папки (./…).",
-        },
-      ],
-    },
+    rules: { "no-restricted-syntax": pluginDynamicImports() },
   },
+  // The same three rules again for a plugin with libraries of its own: a later block replaces the
+  // options of a rule, so its packages join the allowed ones here and nowhere else.
+  ...Object.entries(LIBRARIES).flatMap(([id, packages]) => {
+    const own = packages.map((p) => `${escapeRegex(p)}(\\/|$)|`).join("");
+    return [
+      { files: [`plugins/${id}/**/*.{ts,svelte}`], ignores: [`plugins/${id}/**/*.test.ts`], rules: { "no-restricted-imports": pluginImports(own) } },
+      { files: [`plugins/${id}/**/*.test.ts`], rules: { "no-restricted-imports": pluginTestImports(own) } },
+      { files: [`plugins/${id}/**/*.{ts,svelte}`], rules: { "no-restricted-syntax": pluginDynamicImports(own) } },
+    ];
+  }),
 );

@@ -7,7 +7,8 @@ import type { Component } from "svelte";
 import type { ActsOn, Addr, ComposeDraft, FolderInfo, FollowupInfo, FollowupPlan, ListQuery, MessageRow, Moved, OpenedMessage, Waiting } from "../lib/types";
 
 export type { ActsOn, Addr, ComposeDraft, FolderInfo, FollowupInfo, FollowupPlan, ListQuery, MessageRow, Moved, OpenedMessage, Waiting };
-export { Keys, LaterMenu, Popover, Select, type KeysProps, type LaterMenuProps, type PopoverProps, type SelectProps } from "./components";
+export type { Answer, Attendee, Meeting, Notice, Party, Wall } from "../lib/types";
+export { Keys, LaterMenu, MeetingCard, Popover, Select, type KeysProps, type LaterMenuProps, type MeetingCardProps, type PopoverProps, type SelectProps } from "./components";
 export { fromLocalInput, sendLaterPresets, toLocalInput, when, type Preset } from "../lib/later";
 // @experimental, not part of the v1 contract (see whenMenu.svelte.ts).
 export { closeWhenMenu, openWhenMenu, provideWhenMenu, whenMenuAvailable, whenMenuRequest, type WhenExtras, type WhenMenuRequest } from "./whenMenu.svelte";
@@ -342,6 +343,8 @@ export interface PluginContext {
     /** Selected messages, or the opened one. */
     selection(): number[];
     accounts(): { id: string; email: string; display_name: string; label?: string; waiting?: Waiting }[];
+    /** The colour that marks the mailbox in the sidebar, as `ComposeContext.accountColor` gives it. */
+    accountColor(id: string): string;
     folders(): FolderInfo[];
     /** Takes messages out of the list, runs `run`, offers undo of the moves it returns. */
     perform(text: string | ((moved: Moved[]) => string), ids: number[], run: (ids: number[]) => Promise<Moved[]>, failText: string): Promise<void>;

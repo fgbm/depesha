@@ -23,6 +23,9 @@ const IMPORTS = "no-restricted-imports";
 const SYNTAX = "no-restricted-syntax";
 const plugin = "plugins/snooze/zz.ts";
 const test = "plugins/snooze/zz.test.ts";
+// The calendar has a library of its own in plugins/libraries.json.
+const calendar = "plugins/calendar/zz.ts";
+const calendarTest = "plugins/calendar/zz.test.ts";
 
 describe("plugin imports, eslint", () => {
   it.each([
@@ -40,6 +43,13 @@ describe("plugin imports, eslint", () => {
     ['import { x } from "../followups/due";', test, IMPORTS],
     ['import { f } from "../../src/lib/format";', test, IMPORTS],
     ['import "../../src/lib/format";', test, IMPORTS],
+    ['import { Calendar } from "@event-calendar/core";', plugin, IMPORTS],
+    ['export const f = () => import("@event-calendar/core");', plugin, SYNTAX],
+    ['import { Calendar } from "@event-calendar/core";', test, IMPORTS],
+    ['import "@event-calendar/corex";', calendar, IMPORTS],
+    ['export const f = () => import("@event-calendar/corex");', calendar, SYNTAX],
+    ['import { x } from "../followups/due";', calendar, IMPORTS],
+    ['import { f } from "../../src/lib/format";', calendarTest, IMPORTS],
   ])("rejects %s (%s)", async (code, file, rule) => {
     expect(await rules(`${code}\n`, file)).toContain(rule);
   });
@@ -52,6 +62,11 @@ describe("plugin imports, eslint", () => {
     ['import { row } from "../../src/lib/testing";\nexport const r = row;', test],
     ['import { i18n } from "../../src/lib/i18n.svelte";\nexport const i = i18n;', test],
     ['import { it } from "vitest";\nexport const i = it;', test],
+    ['import { Calendar } from "@event-calendar/core";\nexport const c = Calendar;', calendar],
+    ['import "@event-calendar/core/index.css";', calendar],
+    ['export const f = () => import("@event-calendar/core");', calendar],
+    ['import { Calendar } from "@event-calendar/core";\nexport const c = Calendar;', calendarTest],
+    ['import { row } from "../../src/lib/testing";\nexport const r = row;', calendarTest],
   ])("lets through %s", async (code, file) => {
     const found = await rules(`${code}\n`, file);
     expect(found).not.toContain(IMPORTS);

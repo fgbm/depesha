@@ -23,6 +23,15 @@ export interface Anchor {
     h?: number;
 }
 
+export type Answer = "accepted" | "tentative" | "declined";
+
+export type Attendee = {
+    name: string;
+    email: string;
+    role: Role | null;
+    status: Participation | null;
+};
+
 export interface Banner {
     text: string;
     tone?: "info" | "warn" | "good";
@@ -245,6 +254,32 @@ export interface ListScope {
     inbox: boolean;
 }
 
+export type Meeting = {
+    uid: string | null;
+    sequence: number;
+    title: string;
+    cancelled: boolean;
+    start: Wall;
+    end: Wall | null;
+    all_day: boolean;
+    location: string | null;
+    link: string | null;
+    organizer: Party | null;
+    attendees: Array<Attendee>;
+    repeat: Repeat | null;
+    description: string | null;
+};
+
+export declare const MeetingCard: Component<MeetingCardProps>;
+
+export interface MeetingCardProps {
+    notice: Notice;
+    row: {
+        account_id: string;
+        message_id: string;
+    };
+}
+
 export interface MessageAction {
     id: string;
     title: () => string;
@@ -318,6 +353,19 @@ export interface NewDraft {
     };
 }
 
+export type Notice = {
+    method: Method;
+    cancelled: boolean;
+    sequence: number;
+    file: number | null;
+    problem: Problem | null;
+    events: Array<Meeting>;
+    previous: Meeting | null;
+    answer: Answer | null;
+    previous_answer: Answer | null;
+    answerable: boolean;
+};
+
 export type OpenedMessage = {
     row: MessageRow;
     view: MessageView;
@@ -334,6 +382,11 @@ export interface Page {
     component: Component<any>;
     props?: Record<string, unknown>;
 }
+
+export type Party = {
+    name: string;
+    email: string;
+};
 
 export interface Placed {
     left: number;
@@ -378,6 +431,7 @@ export interface PluginContext {
             label?: string;
             waiting?: Waiting;
         }[];
+        accountColor(id: string): string;
         folders(): FolderInfo[];
         perform(text: string | ((moved: Moved[]) => string), ids: number[], run: (ids: number[]) => Promise<Moved[]>, failText: string): Promise<void>;
         offerUndo(text: string, run: () => Promise<void>): void;
@@ -614,6 +668,17 @@ export type Waiting = {
     stop_to_archive: boolean;
 };
 
+export type Wall = {
+    year: number;
+    month: number;
+    day: number;
+    hour: number;
+    minute: number;
+    all_day: boolean;
+    zone: string | null;
+    offset: number | null;
+};
+
 export interface WhenExtras {
     none: boolean;
     noneLabel: string;
@@ -681,8 +746,6 @@ export declare function whenMenuRequest(): WhenMenuRequest | null;
 
 type Act = "reply" | "reply_all" | "forward";
 
-type Answer = "accepted" | "tentative" | "declined";
-
 type AttachmentInfo = {
     index: number;
     name: string;
@@ -703,13 +766,6 @@ type AttachmentSource = {
     index: number;
     name: string;
     size: number;
-};
-
-type Attendee = {
-    name: string;
-    email: string;
-    role: Role | null;
-    status: Participation | null;
 };
 
 type BodyFormat = "plain" | "html" | "markdown";
@@ -748,22 +804,6 @@ type Mark = {
     at: number | null;
 };
 
-type Meeting = {
-    uid: string | null;
-    sequence: number;
-    title: string;
-    cancelled: boolean;
-    start: Wall;
-    end: Wall | null;
-    all_day: boolean;
-    location: string | null;
-    link: string | null;
-    organizer: Party | null;
-    attendees: Array<Attendee>;
-    repeat: Repeat | null;
-    description: string | null;
-};
-
 type MessageView = {
     summary: Summary;
     text: string | null;
@@ -782,19 +822,6 @@ type MessageView = {
 
 type Method = "request" | "reply" | "cancel" | "publish" | "other";
 
-type Notice = {
-    method: Method;
-    cancelled: boolean;
-    sequence: number;
-    file: number | null;
-    problem: Problem | null;
-    events: Array<Meeting>;
-    previous: Meeting | null;
-    answer: Answer | null;
-    previous_answer: Answer | null;
-    answerable: boolean;
-};
-
 type Outgoing = {
     act: Act;
     at: number;
@@ -803,11 +830,6 @@ type Outgoing = {
 };
 
 type Participation = "accepted" | "declined" | "tentative" | "needs_action" | "delegated" | "other";
-
-type Party = {
-    name: string;
-    email: string;
-};
 
 type Pin = {
     id: number;
@@ -877,15 +899,4 @@ type Voice = {
     from: Addr;
     dmarc: boolean;
     id: number;
-};
-
-type Wall = {
-    year: number;
-    month: number;
-    day: number;
-    hour: number;
-    minute: number;
-    all_day: boolean;
-    zone: string | null;
-    offset: number | null;
 };

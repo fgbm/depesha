@@ -50,11 +50,11 @@
     notice: Notice;
     /** The letter the card is in: its answer is told by the backend under the letter's Message-ID. */
     row: Pick<MessageRow, "account_id" | "message_id">;
-    /** The `.ics` of the card, when the calendar came as a file; none for the letter's other form. */
-    attachment: AttachmentInfo | undefined;
+    /** The `.ics` of the card, when the calendar came as a file; none, and no file actions, for the letter's other form and a plugin's card. */
+    attachment?: AttachmentInfo;
     /** Hands the file to the calendar of the system. */
-    onAdd: (a: AttachmentInfo) => void;
-    onSave: (a: AttachmentInfo) => void;
+    onAdd?: (a: AttachmentInfo) => void;
+    onSave?: (a: AttachmentInfo) => void;
     /** Shows the file itself in place of the letter; absent where the letter has no viewer, as in
      *  the chain of a conversation, and then the card offers no way into the file's text. */
     onOpenAsText?: (a: AttachmentInfo) => void;
@@ -236,10 +236,10 @@
             <span class="anchor" class:end={!picking && answerable}>
               <button class="btn ghost icon" title={t("act.more")} aria-label={t("act.more")} onclick={() => (menu = !menu)}><Ellipsis size={14} /></button>
               <Popover bind:open={menu} align={!picking && answerable ? "right" : "left"}>
-                {#if attachment && !cancelled && !reply && !notice.problem}
+                {#if attachment && onAdd && !cancelled && !reply && !notice.problem}
                   <button class="mi" onclick={() => { menu = false; onAdd(attachment); }}>{t("cal.addToCalendar")}</button>
                 {/if}
-                {#if attachment}
+                {#if attachment && onSave}
                   <button class="mi" onclick={() => { menu = false; onSave(attachment); }}>{t("cal.saveIcs")}</button>
                 {/if}
                 {#if link && !cancelled}
@@ -255,10 +255,10 @@
       {/if}
     {:else}
       <div class="cal-a">
-        {#if attachment && !cancelled && !reply && !notice.problem}
+        {#if attachment && onAdd && !cancelled && !reply && !notice.problem}
           <button class="btn primary" onclick={() => onAdd(attachment)}><CalendarPlus size={14} /> {t("cal.addToCalendar")}</button>
         {/if}
-        {#if attachment}
+        {#if attachment && onSave}
           <button class="btn ghost save" title={t("cal.saveIcs")} aria-label={t("cal.saveIcs")} onclick={() => onSave(attachment)}><Download size={14} /><span class="lbl">{t("cal.saveIcs")}</span></button>
         {/if}
         {#if attachment && onOpenAsText && (cancelled || reply || notice.problem)}

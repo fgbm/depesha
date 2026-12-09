@@ -190,6 +190,7 @@ function context(plugin: Plugin, disposers: (() => void)[], live: () => boolean)
       opened: () => app.reader.opened,
       selection: () => app.selection.selectedIds(),
       accounts: () => app.mailboxes.accounts,
+      accountColor: (id) => app.mailboxes.accountColor(id),
       folders: () => app.mailboxes.folders,
       perform: (text, ids, run, failText) => app.actions.perform(text, ids, run, failText),
       offerUndo: (text, run) => app.actions.offer(text, run),
