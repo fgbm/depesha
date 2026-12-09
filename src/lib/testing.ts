@@ -10,6 +10,9 @@ import type { AppStore } from "./store.svelte";
 import type { Answer, MessageRow, OpenedMessage, Settings } from "./types";
 import type { MeetingCardAt, Rendered } from "../plugin-api";
 
+/** The host's `ctx.storage`, for plugin tests: they may take only this module from the core. */
+export { pluginStorage } from "../plugin-host/storage";
+
 type Api = typeof realApi;
 type Handler = (e: { payload: unknown }) => void;
 

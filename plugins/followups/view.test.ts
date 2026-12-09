@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Command, PluginContext, View } from "@depesha/plugin-api";
+import { pluginStorage } from "../../src/lib/testing";
 import { sayIn } from "./fixtures";
 import { followups } from "./state.svelte";
 import { registerView } from "./view";
@@ -13,6 +14,7 @@ function fakeContext(counters: { followups: number; followups_closed: number }) 
     backend: vi.fn(async () => counters),
     onBackend: (event: string, run: () => void) => event === "counters-changed" && (got.onCounters = run),
     settings: { get: <T,>(key: string, fallback: T) => (key in settings ? (settings[key] as T) : fallback), set: (k: string, v: unknown) => (settings[k] = v) },
+    storage: pluginStorage("followups"),
     mail: { reload: vi.fn(), scheduleReload: vi.fn(), viewing: () => true, showView: vi.fn() },
     ui: { view: (v: View) => (got.view = v), command: (c: Command) => (got.command = c) },
   } as unknown as PluginContext;

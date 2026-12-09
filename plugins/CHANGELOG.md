@@ -2,6 +2,10 @@
 
 Changes of `@depesha/plugin-api`, the contract plugins live by. The exact surface is `docs/plugin-api.snapshot.d.ts`; CI fails when the API differs from it. After a deliberate change run `npm run plugin-api:update` and add a line here.
 
+## Unreleased
+
+- `ctx.storage` and the type `PluginStorage`: a synchronous store for each plugin (`get(key, fallback)`, `set(key, value)`, `remove(key)`), with keys apart from other plugins' and JSON values. A missing or broken value reads as the fallback, and a store that refuses does not throw (#162). The built-in `snooze` and `followups` keep their sidebar counts there and take over their old `localStorage` keys once. A plugin that builds a `PluginContext` in a test must give `storage`.
+
 ## 0.9.1
 
 - `ctx.ui.meetingAction` and the type `MeetingCardAt`: a control in the row of actions of a meeting card, a cancelled meeting too, e.g. a button that removes it from the calendar. The provider gets the card's `notice` and `row` and returns a component or `null`, and a provider that throws loses only its controls. `ctx.mail.offerUndo` takes an optional `done`: it runs once when the offer ends with nothing taken back, or at once when its window closes, and the window waits up to four seconds for the promise `done` returns. A plugin that does not use them is unaffected; one that builds a `PluginContext` in a test without a cast must give `ui.meetingAction`.

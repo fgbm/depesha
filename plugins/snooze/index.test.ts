@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import type { Banner, KeyBinding, Moved, OpenedMessage, PluginContext, RowAction } from "@depesha/plugin-api";
 import { i18n } from "../../src/lib/i18n.svelte";
-import { row } from "../../src/lib/testing";
+import { pluginStorage, row } from "../../src/lib/testing";
 import plugin from "./index";
 import { closeSnooze, snooze } from "./state.svelte";
 
@@ -21,6 +21,7 @@ function fakeContext(opened: OpenedMessage | null = null, selected: number[] = [
     plural: (n: number) => `${n} писем`,
     backend,
     onBackend: () => {},
+    storage: pluginStorage("snooze"),
     mail: {
       opened: () => opened,
       selection: () => selected,
