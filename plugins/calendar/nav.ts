@@ -1,14 +1,15 @@
 import { stepFrom, type Range } from "./bar";
 import type { Shown } from "./map";
 
-// A meeting as the keys see it, times in ms. It belongs to the local day it starts on, or to the
-// first day shown when it began before the range.
+// A meeting or the pill of a letter as the keys see it, times in ms. It belongs to the local day it
+// starts on, or to the first day shown when it began before the range.
 export interface Spot {
   id: string;
   day: number;
   start: number;
   end: number;
   allDay: boolean;
+  letter: boolean;
 }
 
 export type Dir = -1 | 1;
@@ -33,7 +34,7 @@ export function spots(list: Shown[], range: Range): Spot[] {
   return list
     .map((s) => {
       const start = time(s.start, s.allDay);
-      return { id: s.id, day: midnight(Math.max(start, from)), start, end: time(s.end, s.allDay), allDay: s.allDay };
+      return { id: s.id, day: midnight(Math.max(start, from)), start, end: time(s.end, s.allDay), allDay: s.allDay, letter: s.display === "background" };
     })
     .filter((s) => s.end > from && s.start < to)
     .sort((a, b) => a.day - b.day || Number(b.allDay) - Number(a.allDay) || a.start - b.start || b.end - a.end);
@@ -75,9 +76,10 @@ export function entering(list: Spot[], dir: Dir, at: number): string | null {
   return nearest(list, dir > 0 ? list[0].day : list[list.length - 1].day, at);
 }
 
-// Where the cursor lands in a range: the first meeting not over yet, else the first one. Today's
-// all-day meeting began at midnight, so those still to come today go before it.
-export function upcoming(list: Spot[], now: number): string | null {
+// Where the cursor lands in a range: the first meeting not over yet, else the first one; a letter is
+// not one. Today's all-day meeting began at midnight, so those still to come today go before it.
+export function upcoming(spots: Spot[], now: number): string | null {
+  const list = spots.filter((s) => !s.letter);
   const next = list.find((s) => (s.allDay ? s.start > now : s.end > now)) ?? list.find((s) => s.end > now) ?? list[0];
   return next?.id ?? null;
 }

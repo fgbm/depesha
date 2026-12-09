@@ -352,7 +352,7 @@ export interface PluginContext {
     allMail(email: string): void;
   };
 
-  /** The other built-in plugins, e.g. for a calendar that shows the snoozed letters only while the snooze plugin is on. */
+  /** Whether other built-in plugins are switched on, e.g. for a calendar that shows snoozed letters only while the snooze plugin is on. */
   plugins: {
     /** True while the plugin of this id is there and switched on; reactive. */
     enabled(id: string): boolean;

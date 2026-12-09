@@ -1,6 +1,6 @@
 import { afterAll, describe, expect, it } from "vitest";
 import type { Event, Wall } from "./events";
-import { shown, type Shown } from "./map";
+import { shown, shownPills, type Shown } from "./map";
 
 // The grid is drawn in the reader's own zone: the test takes Moscow and puts the zone back.
 const TZ = process.env.TZ;
@@ -166,5 +166,42 @@ describe("a meeting too short for two lines", () => {
   it("keeps its other marks", () => {
     const [ask] = show([event("2026-12-10T07:00Z", "2026-12-10T07:30Z", { mine: "unanswered" })]);
     expect(ask.classNames).toEqual(["ask", "short"]);
+  });
+});
+
+describe("the pill of a letter", () => {
+  const pill = (at: number, meetings: Shown[] = []) => shownPills([{ id: "mail:1", at, label: "Вернётся: Отчёт" }], meetings, "ru")[0];
+  const msk = (h: number, m: number) => new Date(2026, 11, 10, h, m).getTime();
+
+  it("is a background event 20 px tall at its time, read out with its time", () => {
+    const p = pill(msk(9, 12));
+    expect(p).toMatchObject({ display: "background", start: new Date(msk(9, 12)).toISOString(), end: new Date(msk(9, 37)).toISOString(), classNames: ["mailp"], styles: [] });
+    expect(p.extendedProps.aria).toBe("Вернётся: Отчёт, 9:12");
+  });
+
+  it("rises late in the evening to stay whole in its day, and still says its own time", () => {
+    const p = pill(msk(23, 59));
+    expect(p.start).toBe(new Date(msk(23, 35)).toISOString());
+    expect(p.end).toBe(new Date(2026, 11, 11).toISOString());
+    expect(p.extendedProps.aria).toBe("Вернётся: Отчёт, 23:59");
+  });
+
+  it("does not stand aside for an all-day meeting", () => {
+    expect(pill(msk(9, 12), show([event("2026-12-10T00:00Z", "2026-12-11T00:00Z", { all_day: true })])).classNames).toEqual(["mailp"]);
+  });
+
+  it("stands aside past the highest level of the meetings under it", () => {
+    const meetings = show([event("2026-12-10T07:00Z", "2026-12-10T08:00Z"), event("2026-12-10T07:00Z", "2026-12-10T07:30Z")]);
+    const over = pill(msk(10, 0), meetings);
+    expect(over.classNames).toEqual(["mailp", "aside"]);
+    expect(level(over)).toBe("2");
+    const alone = pill(msk(10, 40), meetings);
+    expect(level(alone)).toBe("1");
+    expect(pill(msk(12, 0), meetings).classNames).toEqual(["mailp"]);
+  });
+
+  it("stands at most one step past the last level a meeting takes", () => {
+    const meetings = show(["09:00", "08:30", "08:15", "08:00", "07:45"].map((end) => event("2026-12-10T07:00Z", `2026-12-10T${end}Z`)));
+    expect(level(pill(msk(10, 0), meetings))).toBe("4");
   });
 });

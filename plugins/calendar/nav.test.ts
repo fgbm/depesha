@@ -98,6 +98,13 @@ describe("the meeting the cursor lands on in a range", () => {
     expect(upcoming(day, new Date(2026, 11, 9, 12, 0).getTime())).toBe("today");
   });
 
+  it("is a meeting, not the pill of a letter before it", () => {
+    const pill: Shown = { ...timed("pill", 9, 12, 13), display: "background" };
+    const day = spots([pill, timed("wed14", 9, 14, 15)], week);
+    expect(upcoming(day, new Date(2026, 11, 9, 12, 0).getTime())).toBe("wed14");
+    expect(upcoming(spots([pill], week), new Date(2026, 11, 9, 12, 0).getTime())).toBeNull();
+  });
+
   it("is the first of the range when all are over, and none in an empty range", () => {
     expect(upcoming(list, new Date(2026, 11, 20).getTime())).toBe("mon9");
     expect(upcoming(list, new Date(2026, 11, 1).getTime())).toBe("mon9");

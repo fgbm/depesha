@@ -503,14 +503,15 @@ describe("the bar of the page", () => {
   });
 });
 
-// Letters at their moments, read in Moscow: Wednesday 9:12, Thursday 13:00, and three at Friday 9:12.
+// Letters at their moments, read in Moscow: Wednesday 9:12, Thursday 13:00, and three close together
+// on Friday from 9:12.
 const sec = (day: number, h: number, m: number) => new Date(2026, 11, day, h, m).getTime() / 1000;
 const waiting = (deadline: number) => ({ status: "waiting", deadline, due: deadline }) as FollowupInfo;
 const LETTERS = [
   row(1, { subject: "Отчёт за ноябрь", snoozed_until: sec(9, 9, 12) }),
   row(2, { subject: "Закупка", followup: waiting(sec(10, 13, 0)) }),
   row(3, { subject: "Счёт", snoozed_until: sec(11, 9, 12) }),
-  row(4, { subject: "Договор", snoozed_until: sec(11, 9, 12) }),
+  row(4, { subject: "Договор", snoozed_until: sec(11, 9, 20) }),
   row(5, { subject: "Смета", followup: waiting(sec(11, 9, 12)) }),
 ];
 
@@ -519,7 +520,7 @@ const pills = () => [...target.querySelectorAll<HTMLElement>(".mailp")].map((el)
 const listsAsked = (backend: ReturnType<typeof fakeContext>["backend"]) => backend.mock.calls.filter(([c]) => c === "messages").length;
 
 describe("the letters in the grid", () => {
-  it("shows a snoozed letter at its return, a wait at its deadline, and several at one minute as one pill", async () => {
+  it("shows a snoozed letter at its return, a wait at its deadline, and several close together as one pill", async () => {
     await open({ events: [], failed: [] }, { rows: LETTERS });
     expect(pills()).toEqual(["3 письма", "Вернётся: Отчёт за ноябрь", "Ответ нужен: Закупка"]);
     const back = pill("Вернётся: Отчёт за ноябрь")!;
@@ -549,8 +550,8 @@ describe("the letters in the grid", () => {
     expect(pills()).toEqual(["Вернётся: Отчёт за ноябрь"]);
   });
 
-  it("asks for the letters again once after a burst of changes", async () => {
-    const { backend, changed } = await open({ events: [], failed: [] }, { rows: LETTERS });
+  it("asks for the letters again once after a burst of changes, and not the mailboxes for meetings", async () => {
+    const { backend, changed } = await open({ events: WEEK, failed: [] }, { rows: LETTERS });
     const before = listsAsked(backend);
     for (let i = 0; i < 4; i++) {
       changed();
@@ -560,11 +561,28 @@ describe("the letters in the grid", () => {
     await settle();
     // The snoozed letters and the waits: two lists, asked once each.
     expect(listsAsked(backend)).toBe(before + 2);
+    expect(asked(backend)).toBe(1);
+  });
+
+  it("draws nothing anew when the letters asked again are the same", async () => {
+    const { changed } = await open({ events: WEEK, failed: [] }, { rows: LETTERS });
+    const [planning, back] = [meeting("Планёрка"), pill("Вернётся: Отчёт за ноябрь")];
+    back?.focus();
+    changed();
+    await settle();
+    expect(meeting("Планёрка")).toBe(planning);
+    expect(pill("Вернётся: Отчёт за ноябрь")).toBe(back);
+    expect(document.activeElement).toBe(back);
+  });
+
+  it("puts the focus on the first meeting to come, past a letter before it, when the page opens", async () => {
+    await open({ events: WEEK, failed: [] }, { focused: true, rows: [row(1, { subject: "Скоро", snoozed_until: sec(9, 12, 30) })] });
+    expect(focusedTitle()).toBe("Созвон");
   });
 });
 
 describe("a pill over the meetings", () => {
-  it("shifts none of them and lies aside over one", async () => {
+  it("shifts none of them and lies aside past the highest of them", async () => {
     await open(
       {
         events: [event("Долгая", "2026-12-09T07:00Z", "2026-12-09T09:00Z"), event("Вторая", "2026-12-09T08:00Z", "2026-12-09T08:30Z"), event("Одна", "2026-12-10T07:00Z", "2026-12-10T08:00Z")],
@@ -579,7 +597,8 @@ describe("a pill over the meetings", () => {
     // The library gives a meeting alone the whole column, as one of one.
     expect(alone.style.getPropertyValue("inline-size")).toBe("calc((100% - var(--ec-event-col-gap)) / 1 * 1)");
     expect(pill("Вернётся: А")?.classList.contains("aside")).toBe(true);
-    expect(pill("Вернётся: Б")?.classList.contains("aside")).toBe(true);
+    expect(pill("Вернётся: А")?.style.getPropertyValue("--level")).toBe("2");
+    expect(pill("Вернётся: Б")?.style.getPropertyValue("--level")).toBe("1");
     expect(pill("Вернётся: В")?.classList.contains("aside")).toBe(false);
   });
 
@@ -610,7 +629,7 @@ describe("opening a pill", () => {
     expect(heard).toEqual([]);
   });
 
-  it("lists the letters of several in a card, where the arrows and Enter open one", async () => {
+  it("lists the letters of several with their times in a card, where the arrows and Enter open one", async () => {
     const { opened } = await open({ events: [], failed: [] }, { rows: LETTERS });
     const group = pill("3 письма")!;
     group.focus();
@@ -620,7 +639,7 @@ describe("opening a pill", () => {
     const card = target.querySelector<HTMLElement>("[role=dialog]")!;
     expect(card.getAttribute("aria-label")).toBe("3 письма");
     const items = [...card.querySelectorAll<HTMLButtonElement>("button")];
-    expect(items.map((b) => b.textContent?.trim()).sort()).toEqual(["Вернётся: Договор", "Вернётся: Счёт", "Ответ нужен: Смета"]);
+    expect(items.map((b) => b.textContent?.replace(/\s+/g, " ").trim())).toEqual(["9:12 Вернётся: Счёт", "9:12 Ответ нужен: Смета", "9:20 Вернётся: Договор"]);
     expect(document.activeElement).toBe(items[0]);
     expect(group.classList.contains("sel")).toBe(true);
     press(items[0], "ArrowDown");
@@ -632,7 +651,7 @@ describe("opening a pill", () => {
     items[1].click();
     flushSync();
     expect(opened).toHaveBeenCalledOnce();
-    expect(opened).toHaveBeenCalledWith(4, "snooze");
+    expect(opened).toHaveBeenCalledWith(5, "followups");
     expect(target.querySelector("[role=dialog]")).toBeNull();
   });
 
@@ -646,5 +665,20 @@ describe("opening a pill", () => {
     expect(target.querySelector("[role=dialog]")).toBeNull();
     expect(document.activeElement).toBe(pill("3 письма"));
     expect(heard).toEqual([]);
+  });
+});
+
+describe("the card of several when the letters are asked again", () => {
+  it("closes when its pill is gone, and leaves the focus on the grid", async () => {
+    const rows = [...LETTERS];
+    const { changed } = await open({ events: [], failed: [] }, { rows });
+    pill("3 письма")?.click();
+    flushSync();
+    await vi.advanceTimersByTimeAsync(20);
+    rows.splice(2, 3);
+    changed();
+    await settle();
+    expect(target.querySelector("[role=dialog]")).toBeNull();
+    expect(document.activeElement).toBe(target.querySelector(".grid"));
   });
 });

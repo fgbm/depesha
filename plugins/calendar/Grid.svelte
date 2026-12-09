@@ -1,11 +1,11 @@
 <script lang="ts">
   import { Calendar, TimeGrid } from "@event-calendar/core";
-  import { MeetingCard, type Lang, type MessageRow, type Notice, type PluginContext, type WorkTime } from "@depesha/plugin-api";
+  import { MeetingCard, type Lang, type Notice, type PluginContext, type WorkTime } from "@depesha/plugin-api";
   import { onDestroy, tick, untrack } from "svelte";
   import { rangeTitle, showsToday, stepFrom, type GridView, type Range } from "./bar";
   import { beside, noticeOf } from "./card";
   import { eventsBetween, type Span } from "./events";
-  import { letterLabel, lettersAsked, onChanged, pillLabel, pillsIn, VIEW, type Letter } from "./letters";
+  import { letterLabel, lettersAsked, lettersKey, onChanged, pillLabel, pillsIn, VIEW, type Letter } from "./letters";
   import { latest } from "./loader";
   import { SLOT, shown, shownId, shownPills, type Shown } from "./map";
   import { across, entering, pageDate, spots, upcoming, vertical, type Dir } from "./nav";
@@ -24,8 +24,8 @@
   let area: HTMLDivElement;
   let showing: Shown[] = [];
 
-  // A meeting's card, or the list of the letters of a pill.
-  type Card = { id: string; notice: Notice; row: { account_id: string; message_id: string } } | { id: string; title: string; letters: Letter[] };
+  // A meeting's card, or the list of the letters of a pill, read from the pill as it is now.
+  type Card = { id: string; notice: Notice; row: { account_id: string; message_id: string } } | { id: string };
   let card = $state<Card | null>(null);
   let cardEl = $state<HTMLDivElement | null>(null);
   let anchor: HTMLElement | null = null;
@@ -46,15 +46,25 @@
   );
 
   // The snoozed letters and the waits for an answer, each kind only while its plugin is on.
-  let rows = $state.raw<MessageRow[]>([]);
+  let known = $state.raw<Letter[]>([]);
   const snoozeOn = $derived(ctx.plugins.enabled("snooze"));
   const waitsOn = $derived(ctx.plugins.enabled("followups"));
-  const pills = $derived(range ? pillsIn(rows, range.start.getTime(), range.end.getTime(), { back: snoozeOn, answer: waitsOn }) : []);
+  const pills = $derived(range ? pillsIn(known, range.start.getTime(), range.end.getTime(), { back: snoozeOn, answer: waitsOn }) : []);
   const pillById = $derived(new Map(pills.map((p) => [p.id, p])));
+  const cardPill = $derived(card && !("notice" in card) ? pillById.get(card.id) : undefined);
+  const clock = $derived(new Intl.DateTimeFormat(ctx.lang(), { hour: "numeric", minute: "2-digit" }));
 
+  // The library draws every meeting anew for new events: the focus drops and comes back, a screen
+  // reader reads again, a click in between is lost. Letters asked again unchanged leave the grid be.
+  let knownKey = "";
   const letters = latest(
     () => lettersAsked(ctx, { back: snoozeOn, answer: waitsOn }),
-    (found) => (rows = found),
+    (found) => {
+      const key = lettersKey(found);
+      if (key === knownKey) return;
+      knownKey = key;
+      known = found;
+    },
     (e) => ctx.fail(e),
   );
   onDestroy(() => {
@@ -70,6 +80,15 @@
 
   // A meeting or a pill: the keys and the focus go through both.
   const ENTRY = ".ec-event, .mailp";
+
+  // The list of a pill gone with letters asked again closes; the focus in it stays on the page. Before
+  // the list leaves the DOM, which would drop the focus to the body.
+  $effect.pre(() => {
+    if (!card || "notice" in card || cardPill) return;
+    const inside = untrack(() => !!cardEl?.contains(document.activeElement));
+    card = null;
+    if (inside) area.focus({ preventScroll: true });
+  });
 
   // A colour or a language changed while the page is shown repaints the meetings it has. The library
   // draws each meeting anew for a new object, and the focus on one drops to the body: it goes back.
@@ -144,7 +163,7 @@
     if (p.letters.length === 1) return openLetter(p.letters[0]);
     anchor = el;
     pos = null;
-    card = { id, title: pillLabel(ctx, p), letters: p.letters };
+    card = { id };
   }
 
   function openLetter(l: Letter) {
@@ -213,7 +232,7 @@
     const list = spots(showing, range);
     const dir: Dir = key === "ArrowUp" || key === "ArrowLeft" ? -1 : 1;
     if (!id) {
-      const first = upcoming(list, Date.now());
+      const first = upcoming(list, Date.now()) ?? list[0]?.id;
       if (first) focusEntry(first);
       else if (key === "ArrowLeft" || key === "ArrowRight") turn(stepFrom(range, dir), { edge: dir, at: 0 });
       return;
@@ -352,7 +371,7 @@
       class="card"
       bind:this={cardEl}
       role="dialog"
-      aria-label={"notice" in card ? card.notice.events[0].title : card.title}
+      aria-label={"notice" in card ? card.notice.events[0].title : cardPill && pillLabel(ctx, cardPill)}
       tabindex="-1"
       style:left={pos ? `${pos.left}px` : "0"}
       style:top={pos ? `${pos.top}px` : "0"}
@@ -362,10 +381,12 @@
     >
       {#if "notice" in card}
         <MeetingCard notice={card.notice} row={card.row} />
-      {:else}
+      {:else if cardPill}
         <ul class="letters">
-          {#each card.letters as l (`${l.kind}:${l.id}`)}
-            <li><button class="letter" type="button" onclick={() => openLetter(l)}>{letterLabel(ctx, l)}</button></li>
+          {#each cardPill.letters as l (`${l.kind}:${l.id}`)}
+            <li>
+              <button class="letter" type="button" onclick={() => openLetter(l)}><span class="at">{clock.format(l.at)}</span> {letterLabel(ctx, l)}</button>
+            </li>
           {/each}
         </ul>
       {/if}
@@ -478,6 +499,11 @@
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
+  }
+
+  .at {
+    color: var(--muted);
+    font-variant-numeric: tabular-nums;
   }
 
   .letter:hover,
@@ -641,9 +667,11 @@
     white-space: nowrap;
   }
 
+  /* Past the highest level of the meetings under it, by their rule (map.ts). */
   .grid :global(.ec-bg-event.mailp.aside) {
-    margin-inline-start: 34%;
-    inline-size: calc(66% - var(--ec-event-col-gap));
+    --shift: calc(34% + (var(--level) - 1) * 14%);
+    margin-inline-start: var(--shift);
+    inline-size: calc(100% - var(--shift) - var(--ec-event-col-gap));
   }
 
   .grid :global(.mailp.sel),

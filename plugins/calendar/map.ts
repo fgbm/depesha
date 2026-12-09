@@ -2,8 +2,9 @@ import type { Lang } from "@depesha/plugin-api";
 import type { Event, Wall } from "./events";
 
 // An event as EventCalendar takes it (`EventInput`). `sub` is the muted second line: the time and the
-// place, or only the start after the title of a meeting too short for two lines. A letter's pill is a
-// background event, with `aria` for its label.
+// place, or only the start after the title of a meeting too short for two lines. `level` is the step a
+// meeting shifted over another stands at (Grid.svelte). A letter's pill is a background event, with
+// `aria` for its label.
 export interface Shown {
   id: string;
   title: string;
@@ -13,7 +14,7 @@ export interface Shown {
   display?: "background";
   classNames: string[];
   styles: string[];
-  extendedProps: { sub: string; aria?: string };
+  extendedProps: { sub: string; level?: number; aria?: string };
 }
 
 interface Timed {
@@ -122,10 +123,11 @@ export function shown(events: Event[], colorOf: (accountId: string) => string, l
     if (short) classNames.push("short");
     const styles = [`--c: ${safeColor(colorOf(e.account_id))}`];
     const on = layer.get(t);
+    const level = Math.min(on?.level ?? 0, LAST_LEVEL);
     if (on?.level === 0) classNames.push("under");
     else if (on) {
       classNames.push("over");
-      styles.push(`--level: ${Math.min(on.level, LAST_LEVEL)}`, `--order: ${on.order}`);
+      styles.push(`--level: ${level}`, `--order: ${on.order}`);
     }
     return {
       id: shownId(e),
@@ -135,13 +137,16 @@ export function shown(events: Event[], colorOf: (accountId: string) => string, l
       allDay: e.all_day,
       classNames,
       styles,
-      extendedProps: { sub: [time, place].filter(Boolean).join(" · ") },
+      extendedProps: { sub: [time, place].filter(Boolean).join(" · "), level },
     };
   });
 }
 
 // The pill's 20 px (Grid.svelte) at the scale of the slots.
-const PILL_MS = (20 / SLOT.px) * SLOT.seconds * 1000;
+export const PILL_MS = (20 / SLOT.px) * SLOT.seconds * 1000;
+
+// A pill late in the evening rises to stay whole in its day.
+export const pillStart = (at: number) => Math.min(at, midnight(at, 1) - PILL_MS);
 
 // `at` in ms.
 export interface Moment {
@@ -151,16 +156,17 @@ export interface Moment {
 }
 
 // The letters' pills (decision 7.1 Б) as background events: the library lays them out apart from the
-// meetings, so no meeting moves for a pill. Where a meeting is drawn under it, the pill stands aside, at
-// the step of a meeting shifted over another, and the meeting's title keeps its start in sight. A pill
-// late in the evening rises to stay whole in its day; its label keeps its own time.
+// meetings, so no meeting moves for a pill. Where meetings are drawn under it, the pill stands aside one
+// step past the highest of them, by the rule of their levels, and their titles keep their starts in
+// sight. The label of a pill that rose keeps its own time.
 export function shownPills(pills: Moment[], meetings: Shown[], lang: Lang): Shown[] {
   const clock = new Intl.DateTimeFormat(lang, { hour: "numeric", minute: "2-digit" });
-  const busy = meetings.filter((m) => !m.allDay).map((m) => [Date.parse(m.start), Date.parse(m.end)]);
+  const busy = meetings.filter((m) => !m.allDay).map((m) => ({ start: Date.parse(m.start), end: Date.parse(m.end), level: m.extendedProps.level ?? 0 }));
   return pills.map((p) => {
-    const start = Math.min(p.at, midnight(p.at, 1) - PILL_MS);
+    const start = pillStart(p.at);
     const end = start + PILL_MS;
-    const aside = busy.some(([a, b]) => a < end && start < b);
+    const under = busy.filter((m) => m.start < end && start < m.end);
+    const level = under.length ? Math.max(...under.map((m) => m.level)) + 1 : 0;
     return {
       id: p.id,
       title: p.label,
@@ -168,8 +174,8 @@ export function shownPills(pills: Moment[], meetings: Shown[], lang: Lang): Show
       end: new Date(end).toISOString(),
       allDay: false,
       display: "background",
-      classNames: aside ? ["mailp", "aside"] : ["mailp"],
-      styles: [],
+      classNames: level ? ["mailp", "aside"] : ["mailp"],
+      styles: level ? [`--level: ${level}`] : [],
       extendedProps: { sub: "", aria: `${p.label}, ${clock.format(p.at)}` },
     };
   });
