@@ -480,10 +480,13 @@
     margin: 0;
   }
 
+  /* A meeting's card brings its own frame; the letters of a pill take the frame of the app's menus. */
   .letters {
     margin: 0;
     padding: 4px;
     list-style: none;
+    border: 1px solid var(--line);
+    border-radius: 6px;
   }
 
   .letter {
