@@ -1416,6 +1416,53 @@ mod tests {
     }
 
     #[test]
+    fn on_the_day_the_clocks_change_the_hour_of_the_change_decides() {
+        // Berlin as a time zone database writes it, and as Exchange does.
+        let zones = [
+            ("Europe/Berlin", "19700329T020000", "19701025T030000"),
+            ("W. Europe Standard Time", "16010101T020000", "16010101T030000"),
+        ];
+        for (tzid, summer, winter) in zones {
+            let zone = format!(
+                "BEGIN:VTIMEZONE\r\nTZID:{tzid}\r\nBEGIN:DAYLIGHT\r\nTZOFFSETFROM:+0100\r\nTZOFFSETTO:+0200\r\n\
+                 DTSTART:{summer}\r\nRRULE:FREQ=YEARLY;BYMONTH=3;BYDAY=-1SU\r\nEND:DAYLIGHT\r\n\
+                 BEGIN:STANDARD\r\nTZOFFSETFROM:+0200\r\nTZOFFSETTO:+0100\r\nDTSTART:{winter}\r\n\
+                 RRULE:FREQ=YEARLY;BYMONTH=10;BYDAY=-1SU\r\nEND:STANDARD\r\nEND:VTIMEZONE\r\n"
+            );
+            let offset = |when: &str| {
+                let text = format!(
+                    "BEGIN:VCALENDAR\r\nVERSION:2.0\r\n{zone}BEGIN:VEVENT\r\n\
+                     DTSTART;TZID={tzid}:{when}\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+                );
+                read(text.as_bytes(), None).events[0].start.offset
+            };
+            assert_eq!(offset("20260329T013000"), Some(3600), "{tzid}");
+            assert_eq!(offset("20260329T030000"), Some(2 * 3600), "{tzid}");
+            assert_eq!(offset("20261025T023000"), Some(2 * 3600), "{tzid}");
+            assert_eq!(offset("20261025T030000"), Some(3600), "{tzid}");
+        }
+    }
+
+    #[test]
+    fn a_reminder_left_open_does_not_take_its_meeting_with_it() {
+        let mut body = WHEN.to_vec();
+        body.extend([
+            "SUMMARY:Встреча",
+            "BEGIN:VALARM",
+            "ACTION:DISPLAY",
+            "ATTENDEE:mailto:me@example.org",
+        ]);
+        let notice = read(&calendar("REQUEST", &body), None);
+        assert_eq!(notice.problem, None);
+        let [meeting] = notice.events.as_slice() else {
+            panic!("one meeting expected, got {:?}", notice.events);
+        };
+        assert_eq!(meeting.title, "Встреча");
+        assert!(meeting.attendees.is_empty());
+        assert_eq!(entries(&calendar("REQUEST", &body)).len(), 1);
+    }
+
+    #[test]
     fn a_zone_whose_rules_ended_long_ago_keeps_the_offset_of_their_last_change() {
         // Mexico City gave up daylight saving in October 2022: both rules end that year.
         let zone = "BEGIN:VTIMEZONE\r\nTZID:America/Mexico_City\r\n\
