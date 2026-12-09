@@ -306,12 +306,27 @@ fn walk(lines: &[String]) -> Walk<'_> {
     let mut zone: Option<Zone> = None;
     let mut observance: Option<Observance> = None;
     let mut meeting: Option<Vec<Line<'_>>> = None;
+    // How deep the walk is in components inside a meeting, such as `VALARM`: their `ATTENDEE`,
+    // `DURATION` and `DESCRIPTION` are not the meeting's.
+    let mut nested = 0_u32;
     for text in lines {
         let text = text.trim_end_matches(['\r', '\t']);
         let Some(line) = Line::parse(text) else {
             continue;
         };
         let name = line.name.to_ascii_uppercase();
+        if meeting.is_some() {
+            let event = line.value.trim().eq_ignore_ascii_case("VEVENT");
+            match name.as_str() {
+                "BEGIN" if !event => nested += 1,
+                "END" if !event && nested > 0 => nested -= 1,
+                "END" if event => nested = 0,
+                _ => {}
+            }
+            if nested > 0 || (name == "END" && !event) {
+                continue;
+            }
+        }
         match name.as_str() {
             "BEGIN" => match line.value.trim().to_ascii_uppercase().as_str() {
                 "VCALENDAR" => walk.calendar = true,
@@ -1434,6 +1449,35 @@ mod tests {
         assert_eq!(windows_zones::iana("Russian Standard Time"), Some("Europe/Moscow"));
         assert_eq!(windows_zones::iana("w. europe standard time"), Some("Europe/Berlin"));
         assert_eq!(windows_zones::iana("Nowhere Standard Time"), None);
+    }
+
+    #[test]
+    fn the_lines_of_a_reminder_are_not_the_meeting_s() {
+        let mut body = WHEN.to_vec();
+        body.extend([
+            "SUMMARY:Встреча",
+            "ATTENDEE;PARTSTAT=ACCEPTED:mailto:petr@example.org",
+            "BEGIN:VALARM",
+            "ACTION:EMAIL",
+            "TRIGGER:-PT15M",
+            "SUMMARY:Напоминание",
+            "DESCRIPTION:Через 15 минут",
+            "ATTENDEE:mailto:me@example.org",
+            "DURATION:PT5M",
+            "REPEAT:1",
+            "END:VALARM",
+            "LOCATION:Переговорная 4",
+        ]);
+        let notice = read(&calendar("REQUEST", &body), None);
+        let meeting = &notice.events[0];
+        let attendees: Vec<&str> = meeting.attendees.iter().map(|a| a.email.as_str()).collect();
+        assert_eq!(attendees, ["petr@example.org"]);
+        assert_eq!(meeting.title, "Встреча");
+        assert_eq!(meeting.description, None);
+        // A line after the reminder is the meeting's again.
+        assert_eq!(meeting.location.as_deref(), Some("Переговорная 4"));
+        let found = entries(&calendar("REQUEST", &body));
+        assert_eq!(found[0].duration, None);
     }
 
     #[test]

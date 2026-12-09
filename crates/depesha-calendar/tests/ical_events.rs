@@ -827,3 +827,34 @@ fn a_floating_time_is_kept_wherever_the_reader_may_be() {
     assert_eq!(days(&found), ["20261102", "20261103"]);
     assert!(found.iter().all(|e| e.start.zone.is_none() && e.start.offset.is_none()));
 }
+
+#[test]
+fn a_reminder_of_the_meeting_lends_it_neither_an_attendee_nor_a_length() {
+    // Google writes the owner's own meeting without an organizer, and an email reminder to the
+    // owner's address.
+    let text = object(
+        "",
+        &[&[
+            "UID:u1",
+            "SUMMARY:Своё",
+            "DTSTART:20261102T090000Z",
+            "BEGIN:VALARM",
+            "ACTION:EMAIL",
+            "TRIGGER:-PT30M",
+            "SUMMARY:Напоминание",
+            "DESCRIPTION:Напоминание",
+            "ATTENDEE:mailto:me@example.org",
+            "DURATION:PT15M",
+            "REPEAT:1",
+            "END:VALARM",
+        ]],
+    );
+    let found = events(&text, utc(2026, 11, 1), utc(2026, 11, 3));
+    let [one] = found.as_slice() else {
+        panic!("one meeting expected, got {found:?}");
+    };
+    assert_eq!(one.mine, Mine::Organizer);
+    assert_eq!(one.title, "Своё");
+    // No `DTEND` and no `DURATION` of its own: the meeting has no length.
+    assert_eq!((one.end.hour, one.end.minute), (9, 0));
+}
