@@ -766,8 +766,13 @@ fn note_move(unfinished: &mut HashSet<LetterMove>, op: &Op<'_>, done: bool) {
 
 /// Errors that repeat until the user acts; retrying them may also lock an AD account.
 fn needs_user(e: &Error) -> bool {
+    kind_needs_user(e.kind())
+}
+
+/// The kinds of [`needs_user`], for an error already turned into a `CmdError`.
+pub(crate) fn kind_needs_user(kind: depesha_core::ErrorKind) -> bool {
     use depesha_core::ErrorKind as K;
-    matches!(e.kind(), K::Auth | K::Certificate | K::NoTls | K::ImapUnavailable)
+    matches!(kind, K::Auth | K::Certificate | K::NoTls | K::ImapUnavailable)
 }
 
 /// How long to send nothing after "server busy": the server's own word, within

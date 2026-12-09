@@ -7,7 +7,7 @@ use std::time::Duration;
 use chrono::{DateTime, TimeZone, Utc};
 use depesha_calendar::{Event, Mine};
 use depesha_core::calendar::Wall;
-use depesha_core::mailbox_tag;
+use depesha_core::{ErrorKind, mailbox_tag};
 use serde_json::{Value, json};
 
 use crate::calendar::{self, Span};
@@ -27,8 +27,9 @@ const AHEAD: i64 = 2 * 3600;
 // The longest sleep, seconds. A sleep's clock stops while the computer sleeps, so a long one
 // would wake late after it.
 const NAP: i64 = 60;
-// Seconds to the next ask after a round a mailbox did not answer; each such round doubles it up
-// to `ASK_EVERY`.
+// Seconds to the next ask after a round a mailbox did not answer for its network; each such round
+// doubles it up to `ASK_EVERY`. A refusal or a busy server is not asked sooner: a wrong password
+// tried often locks an AD account.
 const RETRY: i64 = 60;
 // The page activates the plugins after the window shows, and a toast sent before that is lost.
 // The page sends no signal that it is ready, so the first round waits.
@@ -52,9 +53,9 @@ pub async fn run(state: Arc<AppState>) {
         if asked.is_none_or(|at| !(at..at + ask_after(failures)).contains(&now)) {
             asked = Some(now);
             failures = if ask(&state, &mut plan, now).await {
-                0
-            } else {
                 failures.saturating_add(1)
+            } else {
+                0
             };
         }
         let now = Utc::now().timestamp();
@@ -74,12 +75,12 @@ pub async fn run(state: Arc<AppState>) {
     }
 }
 
-// Whether every mailbox asked answered.
+// Whether a mailbox did not answer for its network, the one failure worth asking again soon.
 async fn ask(state: &Arc<AppState>, plan: &mut Plan, now: i64) -> bool {
     // A paused mailbox waits for the user to fix it: a wrong password tried in the background
     // locks an AD account.
     let running = |id: &str| state.worker(id).is_ok_and(|w| !w.is_paused());
-    match calendar::events_of(state, now, now + AHEAD, running).await {
+    match calendar::background_events(state, now, now + AHEAD, running).await {
         Ok(span) => {
             // Kind and tag only: the error's words may quote the server's answer (#191).
             for f in &span.failed {
@@ -90,9 +91,9 @@ async fn ask(state: &Arc<AppState>, plan: &mut Plan, now: i64) -> bool {
                     "calendar reminders: a mailbox did not answer"
                 );
             }
-            let whole = span.failed.is_empty();
+            let soon = network_failed(&span.failed);
             plan.took(span);
-            whole
+            soon
         }
         Err(e) => {
             tracing::warn!(
@@ -105,7 +106,12 @@ async fn ask(state: &Arc<AppState>, plan: &mut Plan, now: i64) -> bool {
     }
 }
 
-// Seconds from an ask to the next one, after `failures` rounds in a row a mailbox did not answer.
+fn network_failed(failed: &[calendar::Failed]) -> bool {
+    failed.iter().any(|f| f.error.kind == ErrorKind::Network)
+}
+
+// Seconds from an ask to the next one, after `failures` rounds in a row a mailbox did not answer
+// for its network.
 fn ask_after(failures: u32) -> i64 {
     match failures.checked_sub(1) {
         None => ASK_EVERY,
@@ -276,7 +282,6 @@ where
 #[cfg(test)]
 mod tests {
     use chrono::FixedOffset;
-    use depesha_core::ErrorKind;
     use serde_json::json;
 
     use super::*;
@@ -561,6 +566,24 @@ mod tests {
         // A mailbox that answers late does not tell again of what the other one told.
         plan.took(answered(vec![with_uid("c", "c1", 17, Some("u1"))]));
         assert!(due(&mut plan, at(16, 51), lead).is_empty());
+    }
+
+    #[test]
+    fn only_a_mailbox_cut_off_by_its_network_brings_the_next_ask_sooner() {
+        let failed = |kind| Failed {
+            account_id: "a".into(),
+            error: CmdError::new(kind, "x"),
+        };
+        assert!(!network_failed(&[]));
+        assert!(network_failed(&[failed(ErrorKind::Auth), failed(ErrorKind::Network)]));
+        for kind in [
+            ErrorKind::Auth,
+            ErrorKind::RateLimited,
+            ErrorKind::Certificate,
+            ErrorKind::Other,
+        ] {
+            assert!(!network_failed(&[failed(kind)]), "{kind:?}");
+        }
     }
 
     #[test]

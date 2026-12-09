@@ -1,6 +1,6 @@
 //! The meetings of the Exchange mailboxes for the calendar plugin.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
 use chrono::{DateTime, Datelike, Months, Utc};
@@ -15,6 +15,7 @@ use serde::Serialize;
 use crate::error::{CmdError, CmdResult};
 use crate::state::{AppState, lock};
 use crate::tr;
+use crate::worker::kind_needs_user;
 
 type Slot<S> = Arc<tokio::sync::Mutex<Option<S>>>;
 
@@ -22,20 +23,27 @@ type Slot<S> = Arc<tokio::sync::Mutex<Option<S>>>;
 /// slot; a call waits on the slot, so a mailbox never has two sessions at once.
 pub struct Service<S = Session> {
     sessions: Mutex<HashMap<String, Slot<S>>>,
+    // Mailboxes the background does not ask: an ask of theirs was refused for a reason only the
+    // user can fix (a wrong password). NTLM authorises the connection, not the request, so the
+    // worker may not be paused yet while a new connect of ours is refused.
+    held: Mutex<HashSet<String>>,
 }
 
 impl<S> Default for Service<S> {
     fn default() -> Self {
         Self {
             sessions: Mutex::default(),
+            held: Mutex::default(),
         }
     }
 }
 
 impl<S> Service<S> {
-    /// Drops the mailbox's session: its settings changed, or the mailbox is gone.
+    /// Drops the mailbox's session and lets the background ask it again: its settings changed,
+    /// or the mailbox is gone.
     pub fn forget(&self, account_id: &str) {
         lock(&self.sessions).remove(account_id);
+        lock(&self.held).remove(account_id);
     }
 
     fn slot(&self, account_id: &str) -> Slot<S> {
@@ -58,12 +66,23 @@ pub struct Failed {
 
 /// The meetings between `from` and `to` (unix seconds) of every Exchange mailbox.
 pub async fn events(state: &Arc<AppState>, from: i64, to: i64) -> CmdResult<Span> {
-    events_of(state, from, to, |_| true).await
+    let (from, to) = window(from, to)?;
+    Ok(ask_all(&state.calendar, exchange(state), from, to, |_| true).await)
 }
 
-/// The same of the mailboxes `asked` lets through by id; the others are neither asked nor failed.
-pub async fn events_of(state: &Arc<AppState>, from: i64, to: i64, asked: impl Fn(&str) -> bool) -> CmdResult<Span> {
+/// The same for work nobody asked for just now, of the mailboxes `running` lets through by id.
+/// The others, and the mailboxes held, are neither asked nor failed.
+pub async fn background_events(
+    state: &Arc<AppState>,
+    from: i64,
+    to: i64,
+    running: impl Fn(&str) -> bool,
+) -> CmdResult<Span> {
     let (from, to) = window(from, to)?;
+    Ok(ask_background(&state.calendar, exchange(state), from, to, running).await)
+}
+
+fn exchange(state: &Arc<AppState>) -> Vec<Exchange> {
     let mailboxes: Vec<Exchange> = lock(&state.config)
         .accounts
         .iter()
@@ -74,7 +93,7 @@ pub async fn events_of(state: &Arc<AppState>, from: i64, to: i64, asked: impl Fn
         })
         .collect();
     lock(&state.calendar.sessions).retain(|id, _| mailboxes.iter().any(|m| m.account.id == *id));
-    Ok(ask_all(&state.calendar, mailboxes, from, to, asked).await)
+    mailboxes
 }
 
 // Exchange refuses a `CalendarView` longer than two years (ErrorCalendarViewRangeTooBig), and
@@ -143,6 +162,20 @@ impl Mailbox for Exchange {
     ) -> depesha_core::Result<Vec<Event>> {
         depesha_calendar::ews::events(session, &self.account.id, from, to).await
     }
+}
+
+async fn ask_background<M: Mailbox>(
+    service: &Service<M::Session>,
+    mailboxes: Vec<M>,
+    from: DateTime<Utc>,
+    to: DateTime<Utc>,
+    running: impl Fn(&str) -> bool,
+) -> Span {
+    let asked = |id: &str| running(id) && !lock(&service.held).contains(id);
+    let span = ask_all(service, mailboxes, from, to, asked).await;
+    let refused = span.failed.iter().filter(|f| kind_needs_user(f.error.kind));
+    lock(&service.held).extend(refused.map(|f| f.account_id.clone()));
+    span
 }
 
 // The mailboxes are asked at once, so a slow one does not hold the others up. The order of the
@@ -381,6 +414,41 @@ mod tests {
         assert_eq!(ids(&span), ["early", "noon", "late"]);
         assert_eq!(failed(&span), ["b", "d"]);
         assert_eq!(span.failed[0].error.kind, ErrorKind::Network);
+    }
+
+    async fn background(service: &Service<usize>, mailboxes: &[&Fake]) -> Span {
+        let from = Utc.with_ymd_and_hms(2026, 12, 9, 15, 0, 0).unwrap();
+        let to = Utc.with_ymd_and_hms(2026, 12, 9, 17, 0, 0).unwrap();
+        let mailboxes = mailboxes.iter().map(|&m| m.clone()).collect();
+        ask_background(service, mailboxes, from, to, |_| true).await
+    }
+
+    // A wrong password tried again and again locks an AD account.
+    #[tokio::test]
+    async fn a_mailbox_refused_in_the_background_is_held_from_it_until_forgotten() {
+        let service = Service::default();
+        let refused = Error::Auth("wrong password".into());
+        let a = fake(
+            "a",
+            vec![
+                Err(refused),
+                Ok(vec![meeting("a", "m", 9)]),
+                Ok(vec![meeting("a", "m", 9)]),
+            ],
+        );
+        let b = unreachable("b");
+        let first = background(&service, &[&a, &b]).await;
+        assert_eq!(failed(&first), ["a", "b"]);
+        let second = background(&service, &[&a, &b]).await;
+        assert_eq!(failed(&second), ["b"], "a network failure is not held");
+        assert_eq!(opened_and_asked(&a), (1, vec![1]));
+        // The user's own look at the calendar asks it all the same.
+        assert_eq!(ids(&ask_once(&service, &[&a]).await), ["m"]);
+        assert_eq!(opened_and_asked(&a), (2, vec![1, 2]));
+        assert!(background(&service, &[&a]).await.events.is_empty());
+        service.forget("a");
+        assert_eq!(ids(&background(&service, &[&a]).await), ["m"]);
+        assert_eq!(opened_and_asked(&a), (3, vec![1, 2, 3]));
     }
 
     // The background passes over a paused mailbox: a wrong password tried there locks an AD account.
