@@ -3,7 +3,7 @@
 // The run plays the agent program: it speaks MCP over HTTP to the app, as Claude Code does, and
 // looks at what the person sees of it.
 import { spawn } from "node:child_process";
-import { app, d, env, helper, screenshot, step, invoke, press, textOf, composeClosed, closeSettings, section, stamp } from "../kit.mjs";
+import { app, d, env, helper, screenshot, step, invoke, press, textOf, openFolder, composeClosed, closeSettings, section, stamp } from "../kit.mjs";
 import { exited, killGroup } from "../procs.mjs";
 
 // Not the app's own port: the developer's Depesha may hold it.
@@ -130,6 +130,7 @@ export async function run() {
     await d.click(await d.until("form", () => d.find(`${page} button[role='switch'][value='order']`)));
     await d.click(await d.find(`${page} button[role='switch'][value='drafts']`));
     await d.click(await d.find(`${page} button[role='switch'][value='others_drafts']`));
+    await d.click(await d.find(`${page} button[role='switch'][value='send']`));
     await d.click(await d.find(`${page} button[role='switch'][value='delete_forever']`));
     await d.click(await d.find(`${page} input[name='mcp-box']`));
     await screenshot("mcp-connect");
@@ -377,6 +378,91 @@ export async function run() {
       const left = async () => {
         const rows = [...(await invoke("messages", { query: { role: "inbox", limit: 2000 } })), ...(await invoke("messages", { query: { role: "trash", limit: 500 } }))];
         return !rows.some((r) => r.subject === extra);
+      };
+      await d.until("letter gone from the cache", left, 30000, 1000);
+    }
+  });
+
+  await step("10.10.5.5", "агент отправляет письмо: только после «Разрешить», письмо ждёт в «Исходящих» с именем агента", async () => {
+    const theme = `Письмо агента ${stamp.replaceAll(":", "")}`;
+    const inOutbox = async () => (await invoke("outbox")).filter((o) => o.draft?.subject === theme);
+    // «Разрешить» waits for the letter; a letter that did not load shows its error instead.
+    const letterShown = async () => {
+      const shown = await d.until("the letter in the question", async () => {
+        if ((await d.findAll(`${ask} #mcp-ask-letter .kv`)).length) return "letter";
+        return (await d.findAll(`${ask} #mcp-ask-letter [role='alert']`)).length ? "error" : null;
+      }, 15000);
+      if (shown === "error") throw new Error(`письмо в вопросе не загрузилось: ${(await textOf(`${ask} #mcp-ask-letter`)).trim()}`);
+    };
+    try {
+      // Not to the mailbox itself: its own address alone in «Кому» is the placeholder of a draft without recipients.
+      const wrote = await tool(token, "write_draft", { to: ["alice@local.test"], cc: ["carol@local.test"], subject: theme, text: "Отправляю договор." });
+      const id = /with replaces (\S+)\.(\n|$)/.exec(wrote)?.[1];
+      if (!id) throw new Error(`ответ агенту: ${wrote}`);
+
+      const declining = call(token, "send_draft", { id });
+      declining.catch(() => {});
+      await d.until("question", asked, 15000);
+      const title = (await textOf(`${ask} h3`)).trim();
+      if (title !== "Claude Code хочет отправить письмо") throw new Error(`вопрос: «${title}»`);
+      await letterShown();
+      const kv = await d.exec("return [...document.querySelectorAll(arguments[0])].map((x) => x.innerText.trim())", `${ask} .kv dt, ${ask} .kv dd`);
+      if (kv.length !== 8 || kv[0] !== "От" || !kv[1].includes("carol@local.test") || kv[2] !== "Кому" || !kv[3].includes("alice@local.test") || kv[4] !== "Копия" || !kv[5].includes("carol@local.test") || kv[6] !== "Тема" || kv[7] !== theme) {
+        throw new Error(`строки вопроса: ${JSON.stringify(kv)}`);
+      }
+      const body = await textOf(`${ask} #mcp-ask-letter .text`);
+      if (!body.includes("Отправляю договор.")) throw new Error(`текст письма в вопросе: «${body}»`);
+      const note = (await textOf(`${ask} .note`)).trim();
+      if (note !== "Claude Code ждёт ответа. После «Разрешить» письмо уйдёт через 60 с, до этого его можно отменить.") throw new Error(`строка под письмом: «${note}»`);
+      await ready();
+      await screenshot("mcp-send-question");
+      await d.pressKey("");
+      const declined = await declining;
+      if (!declined.refused || !declined.text.includes("The user declined. Nothing was sent.")) throw new Error(`ответ агенту после отказа: ${JSON.stringify(declined)}`);
+      await d.until("question closed", async () => !(await asked()), 5000);
+      if (helper("count", "Drafts", theme) !== "1") throw new Error("отклонённый черновик ушёл из «Черновиков» на сервере");
+      if ((await inOutbox()).length) throw new Error("отклонённое письмо попало в «Исходящие»");
+
+      const allowing = call(token, "send_draft", { id });
+      allowing.catch(() => {});
+      await d.until("question again", asked, 15000);
+      await letterShown();
+      await ready();
+      await allow();
+      const allowed = await allowing;
+      if (allowed.refused || !allowed.text.startsWith("Queued.")) throw new Error(`ответ агенту после «Разрешить»: ${allowed.text}`);
+      const cancel = await toastButton("Claude Code отправит письмо для alice@local.test и ещё 1 через");
+      if ((await d.text(cancel)).trim() !== "Отменить") throw new Error(`кнопка тоста: «${await d.text(cancel)}»`);
+      await screenshot("mcp-send-toast", { toasts: true });
+      await d.until("draft left Drafts", async () => helper("count", "Drafts", theme) === "0", 30000, 1000);
+
+      await d.button("Исходящие");
+      const item = await d.until("the letter in the Outbox", () =>
+        d.exec("return [...document.querySelectorAll('.outbox .item')].find((x) => x.innerText.includes(arguments[0]))?.innerText ?? ''", theme),
+      );
+      if (!item.includes("Запланировано: отправится") || !item.includes("· Claude Code")) throw new Error(`строка в «Исходящих»: ${item}`);
+      await screenshot("mcp-send-outbox");
+      await d.click(await d.xpath(`//div[contains(@class,'outbox')]//div[contains(@class,'item')][contains(., ${JSON.stringify(theme)})]//button[contains(., 'Отправить сейчас')]`));
+      await d.until("delivered", async () => helper("count", "INBOX", theme) === "1", 60000, 1000);
+
+      await openPage();
+      await d.click(await d.find(`${page} summary`));
+      const rows = await d.until("sending in the journal", async () => {
+        const all = await d.exec("return [...document.querySelectorAll(arguments[0])].map((r) => r.innerText)", `${page} table tr`);
+        return all.some((r) => r.includes("отправил письмо") && r.includes("готово")) ? all : null;
+      });
+      if (!rows.some((r) => r.includes("хотел отправить письмо") && r.includes("вы отклонили"))) throw new Error(`в журнале нет отклонённой отправки: ${JSON.stringify(rows)}`);
+      await closeSettings();
+      // The steps after look for letters in the list, not in the Outbox.
+      await openFolder("Входящие");
+    } finally {
+      // A letter left queued would still leave after the cleanup and land in INBOX.
+      for (const o of await inOutbox()) await invoke("outbox_cancel", { id: o.id });
+      for (const folder of ["INBOX", "Sent", "Drafts"]) helper("delete", folder, theme);
+      await invoke("sync_now", {});
+      const left = async () => {
+        const rows = [...(await invoke("messages", { query: { role: "inbox", limit: 2000 } })), ...(await invoke("messages", { query: { role: "drafts", limit: 500 } }))];
+        return !rows.some((r) => r.subject === theme);
       };
       await d.until("letter gone from the cache", left, 30000, 1000);
     }
