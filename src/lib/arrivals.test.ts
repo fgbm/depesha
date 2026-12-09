@@ -139,6 +139,56 @@ describe("a click on a notification about a letter moved or gone", () => {
 
 });
 
+describe("a link to a draft", () => {
+  const draft = row(5, { folder: "Drafts", message_id: "d5@example.com", subject: "Fwd: Счёт" });
+  const link = { account_id: "a", folder: "Drafts", id: 5, ids: [5], message_id: "d5@example.com", gone: null };
+
+  /** The main window of `started`, with a Drafts folder and showing the Archive. */
+  async function inArchive() {
+    api.folders.mockResolvedValue([folder("a", "INBOX", "inbox"), folder("a", "Archive", "archive"), folder("a", "Drafts", "drafts")]);
+    api.accounts.mockResolvedValue([acc("a", "Работа")]);
+    const s = new AppStore();
+    await s.init();
+    api.messages.mockResolvedValue([row(1)]);
+    await s.selection.setView({ kind: "folder", account_id: "a", folder: "Archive" });
+    return s;
+  }
+
+  it("opens the draft in its composition window and leaves the list as it is", async () => {
+    const s = await inArchive();
+    const view = s.list.view;
+    api.open.mockResolvedValue(opened(draft));
+    emit("notification-open", link);
+    await flush();
+    expect(s.compose.windows.map((w) => [w.draft_id, w.draft_message_id, w.draft.subject])).toEqual([[5, "d5@example.com", "Fwd: Счёт"]]);
+    expect(s.list.view).toBe(view);
+    expect(s.selection.selected.size).toBe(0);
+    expect(s.reader.opened).toBeNull();
+    expect(arrivals.flash).toBeNull();
+  });
+
+  it("says the draft is gone when its number now names another letter", async () => {
+    const s = await inArchive();
+    const view = s.list.view;
+    api.open.mockResolvedValue(opened({ ...draft, message_id: "other@example.com" }));
+    emit("notification-open", link);
+    await flush();
+    expect(s.compose.windows).toEqual([]);
+    expect(s.ui.toasts.some((x) => x.error && x.text === "The draft is gone: it was deleted or moved")).toBe(true);
+    expect(s.list.view).toBe(view);
+  });
+
+  it("turns the window to a letter of another folder, as before", async () => {
+    const s = await inArchive();
+    api.messages.mockResolvedValue([row(7)]);
+    emit("notification-open", letter(7, { message_id: "<7@example.com>" }));
+    await flush();
+    expect(s.list.view).toEqual({ kind: "folder", account_id: "a", folder: "INBOX" });
+    expect([...s.selection.selected]).toEqual([7]);
+    expect(s.compose.windows).toEqual([]);
+  });
+});
+
 describe("a click on a notification about letters that missed their time", () => {
   it("opens the Outbox rather than a letter", async () => {
     const s = await started();

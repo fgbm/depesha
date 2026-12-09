@@ -111,6 +111,8 @@ pub struct Open {
     pub account_id: Option<String>,
     pub folder: Option<String>,
     pub id: Option<i64>,
+    /// The Message-ID the cache has for the letter `id`: a draft opens to edit by it.
+    pub message_id: Option<String>,
     pub ids: Vec<i64>,
     /// The Outbox opens instead of a letter (one that missed its time).
     pub outbox: bool,
@@ -141,6 +143,7 @@ pub fn resolve(
         account_id: target.account_id.clone(),
         folder: target.folder.clone(),
         id: target.id,
+        message_id: None,
         ids: target.ids.clone(),
         outbox: target.outbox,
         gone: None,
@@ -164,6 +167,7 @@ pub fn resolve(
         && same_message(message_id.as_deref(), target.message_id.as_deref())
     {
         open.folder = Some(folder);
+        open.message_id = message_id;
         return open;
     }
     let moved = match (&target.account_id, &target.message_id) {
@@ -180,6 +184,7 @@ pub fn resolve(
             open.id = Some(id);
             open.ids = vec![id];
             open.folder = Some(folder);
+            open.message_id = in_place(id).and_then(|(_, _, message_id)| message_id);
         }
         None => {
             open.id = None;
@@ -1334,6 +1339,46 @@ mod tests {
     }
 
     #[test]
+    fn a_found_letter_carries_the_message_id_of_the_cache() {
+        // The window compares it with the row it opens (a draft to edit), so it is the
+        // cache's own spelling, not the link's.
+        let open = resolve(
+            &target(Some(7)),
+            |id| (id == 7).then(|| ("a".into(), "Drafts".into(), Some("7@example.com".into()))),
+            |_, _| None,
+            |_, _, _| None,
+        );
+        assert_eq!(open.message_id.as_deref(), Some("7@example.com"));
+        // Moved: the Message-ID of the copy found.
+        let open = resolve(
+            &target(Some(7)),
+            |id| (id == 42).then(|| ("a".into(), "Drafts".into(), Some("7@example.com".into()))),
+            |_, _| Some((42, "Drafts".into())),
+            |_, _, _| None,
+        );
+        assert_eq!((open.id, open.message_id.as_deref()), (Some(42), Some("7@example.com")));
+        // Gone, a summary and the Outbox name no letter.
+        let open = resolve(&target(Some(7)), |_| None, |_, _| None, |_, _, _| None);
+        assert_eq!(open.message_id, None);
+        let summary = Target {
+            ids: vec![7],
+            ..target(None)
+        };
+        let open = resolve(
+            &summary,
+            |_| Some(("a".into(), "INBOX".into(), Some("7@example.com".into()))),
+            |_, _| None,
+            |_, _, _| None,
+        );
+        assert_eq!(open.message_id, None);
+        let outbox = Target {
+            outbox: true,
+            ..Target::default()
+        };
+        assert_eq!(resolve(&outbox, |_| None, |_, _| None, |_, _, _| None).message_id, None);
+    }
+
+    #[test]
     fn a_reused_id_does_not_open_another_letter() {
         // The id now belongs to a different letter (the old one was deleted, its rowid
         // taken): the Message-ID says so, and the letter is found by it instead.
@@ -1404,6 +1449,7 @@ mod tests {
                 account_id: Some("a".into()),
                 folder: Some("INBOX".into()),
                 id: None,
+                message_id: None,
                 ids: vec![1, 2, 3],
                 outbox: false,
                 gone: None

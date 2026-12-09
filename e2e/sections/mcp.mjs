@@ -3,7 +3,7 @@
 // The run plays the agent program: it speaks MCP over HTTP to the app, as Claude Code does, and
 // looks at what the person sees of it.
 import { spawn } from "node:child_process";
-import { app, d, env, helper, openFolder, screenshot, step, invoke, press, textOf, composeClosed, closeSettings, section, stamp } from "../kit.mjs";
+import { app, d, env, helper, screenshot, step, invoke, press, textOf, composeClosed, closeSettings, section, stamp } from "../kit.mjs";
 import { exited, killGroup } from "../procs.mjs";
 
 // Not the app's own port: the developer's Depesha may hold it.
@@ -210,6 +210,7 @@ export async function run() {
     for (const want of ["Посмотрите, пожалуйста.", "Строка 1 письма с акта сверки"]) if (!plain.includes(want)) throw new Error(`в черновике нет «${want}»: ${plain}`);
     await d.exec("document.querySelectorAll('.toasts .toast .close').forEach((b) => b.click())");
     if ((await d.findAll(".compose")).length) throw new Error("окно письма открыто до ссылки");
+    const list = (await textOf(".list h2")).trim();
     // The desktop starts the app with the link; single-instance hands it to the running app over D-Bus and exits.
     const second = spawn(app, [link], { env, detached: true, stdio: ["ignore", "ignore", "pipe"] });
     let said = "";
@@ -223,19 +224,17 @@ export async function run() {
       // A group that has exited may already carry another process's number.
       if (!quit) killGroup(second);
     }
-    // The link turns the window to the draft, a letter of Drafts; «Продолжить черновик» opens it to edit.
-    await d.until("the draft of the link", async () => (await textOf(".reader h1")).trim() === fwd, 20000);
-    if ((await d.findAll(".compose")).length) throw new Error("окно письма открылось без человека");
-    await screenshot("mcp-forward-link");
-    await d.button("Продолжить черновик");
+    // The link opens the draft to edit, and the list behind stays where it was.
     await d.until("compose of the link", async () => {
       if ((await d.findAll(".compose")).length !== 1) return false;
       return (await d.exec("return document.querySelector('.compose .subject').value")) === fwd;
     }, 20000);
     await d.until("the file", async () => (await d.findAll(".compose .files .file")).length === 1, 15000);
+    const after = (await textOf(".list h2")).trim();
+    if (after !== list || after === "Черновики") throw new Error(`список сменился: «${list}» → «${after}»`);
+    await screenshot("mcp-forward-link");
     await discardOpenDraft(fwd);
     helper("delete", "INBOX", bill);
-    await openFolder("Входящие");
   });
 
   await step("10.10.6", "отозванный агент получает отказ, выключенный плагин закрывает порт", async () => {

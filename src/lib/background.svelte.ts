@@ -18,7 +18,7 @@ import type { View } from "./list.svelte";
 
 /** What the background needs from the app store. */
 export interface BackgroundHost extends ArrivalsHost {
-  readonly compose: Pick<ComposeManager, "newMessage">;
+  readonly compose: Pick<ComposeManager, "newMessage" | "editDraft">;
   readonly settingsCtl: Pick<SettingsController, "patchSettings">;
   readonly ui: Pick<UiController, "choose" | "confirmation" | "fail" | "openSettings" | "settingsOpen" | "tasksOpen" | "toast">;
   readonly selection: Pick<SelectionController, "select" | "setView">;

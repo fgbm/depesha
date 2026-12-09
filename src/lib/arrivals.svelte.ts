@@ -3,7 +3,9 @@
 // selected where it is seen (decisions, frame 12В), a summary opens its inbox with the
 // new letters tinted (13А), a letter gone since is told with a way to find it (14А).
 
+import type { ComposeManager } from "./composes.svelte";
 import type { ListController } from "./list.svelte";
+import type { MailboxController } from "./mailboxes.svelte";
 import type { UiController } from "./ui.svelte";
 import type { SelectionController } from "./selection.svelte";
 import { t } from "./i18n.svelte";
@@ -17,6 +19,8 @@ export interface NotificationOpen {
   folder: string | null;
   /** The letter, where the cache has it now; null for a summary or a letter gone. */
   id: number | null;
+  /** The Message-ID the cache has for that letter; null with no letter. */
+  message_id: string | null;
   /** The new letters a summary tells about. */
   ids: number[];
   /** The Outbox opens instead of a letter (one that missed its time). */
@@ -30,8 +34,10 @@ export const FLASH_MS = 1500;
 /** What a click on a notification needs from the app store. */
 export interface ArrivalsHost {
   readonly list: Pick<ListController, "messages" | "view">;
-  readonly ui: Pick<UiController, "confirmation" | "settingsOpen" | "tasksOpen" | "toast">;
+  readonly ui: Pick<UiController, "confirmation" | "fail" | "settingsOpen" | "tasksOpen" | "toast">;
   readonly selection: Pick<SelectionController, "select" | "setView">;
+  readonly mailboxes: Pick<MailboxController, "folder">;
+  readonly compose: Pick<ComposeManager, "editDraft">;
 }
 
 export class Arrivals {
@@ -71,6 +77,11 @@ export class Arrivals {
     if (p.outbox) {
       await host.selection.setView({ kind: "outbox" });
       layout.showList();
+      return;
+    }
+    // A draft (an agent's link names one) opens to edit, as the «Open» of the agent's toast does; the list stays.
+    if (p.id !== null && p.message_id && p.account_id && p.folder && host.mailboxes.folder(p.account_id, p.folder)?.role === "drafts") {
+      await host.compose.editDraft({ id: p.id, message_id: p.message_id }).catch((e) => host.ui.fail(e));
       return;
     }
     if (p.id !== null) await this.openLetter(host, p, p.id);
