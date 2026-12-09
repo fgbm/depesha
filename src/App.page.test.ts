@@ -33,7 +33,7 @@ import type { KeySettings } from "./lib/types";
 (globalThis as { CSS?: unknown }).CSS ??= { escape: (s: string) => s };
 vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
 
-const week: Page = { id: "cal.week", title: () => "Календарь", icon: CalendarDays, component: CalendarDays, props: { class: "week" } };
+const week: Page = { id: "cal.week", title: () => "Неделя", icon: CalendarDays, component: CalendarDays, props: { class: "week" } };
 const broken = (() => {
   throw new Error("boom");
 }) as unknown as Component;
@@ -104,7 +104,7 @@ describe("a plugin page in the main window", () => {
   it("that fails shows one quiet line, names its plugin in the console, and the sidebar goes on", async () => {
     const logged = vi.spyOn(console, "error").mockImplementation(() => {});
     await show({ ...week, component: broken });
-    expect(document.querySelector("section.wide")!.textContent!.trim()).toBe("Страница «Календарь» не открылась");
+    expect(document.querySelector("section.wide")!.textContent!.trim()).toBe("Страница «Неделя» не открылась");
     expect(document.querySelector("section.wide [role=status]")).not.toBeNull();
     expect(logged).toHaveBeenCalledWith("plugin cal: page cal.week failed:", expect.any(Error));
     const unread = [...document.querySelectorAll<HTMLButtonElement>("nav.side button.item")].find((b) => b.textContent!.trim() === "Непрочитанные")!;
@@ -124,7 +124,7 @@ describe("a plugin page that fails late, and the next one", () => {
     await show({ ...week, component: ThrowsInEffect });
     await tick();
     expect(document.querySelector("section.wide .drawn")).toBeNull();
-    expect(document.querySelector("section.wide [role=status]")!.textContent!.trim()).toBe("Страница «Календарь» не открылась");
+    expect(document.querySelector("section.wide [role=status]")!.textContent!.trim()).toBe("Страница «Неделя» не открылась");
     expect(logged).toHaveBeenCalledWith("plugin cal: page cal.week failed:", expect.any(Error));
     logged.mockRestore();
   });
@@ -142,7 +142,7 @@ describe("a plugin page that fails late, and the next one", () => {
   it("takes the focus when opened from the sidebar: the row it was on is gone", async () => {
     registry.add("pages", "cal", week);
     flushSync();
-    const entry = [...document.querySelectorAll<HTMLButtonElement>("nav.side button.item")].find((b) => b.textContent!.trim() === "Календарь")!;
+    const entry = [...document.querySelectorAll<HTMLButtonElement>("nav.side button.item")].find((b) => b.textContent!.trim() === "Неделя")!;
     entry.click();
     await flush();
     flushSync();
@@ -152,12 +152,11 @@ describe("a plugin page that fails late, and the next one", () => {
   });
 });
 
-describe("the main window without a plugin page", () => {
-  it("shows the list and the letter, and the sidebar ends with «Контакты»", () => {
+describe("the main window without a plugin page open", () => {
+  it("shows the list and the letter, and the pages' entries follow «Контакты»", () => {
     expect(document.querySelector("section.wide")).toBeNull();
     expect(document.querySelectorAll(".pane")).toHaveLength(2);
     const smart = [...document.querySelectorAll<HTMLButtonElement>("nav.side button.item")].map((b) => b.textContent!.trim());
-    expect(smart).toContain("Контакты");
-    expect(smart.indexOf("Контакты")).toBe(smart.length - 1);
+    expect(smart.slice(-2)).toEqual(["Контакты", "Календарь"]);
   });
 });

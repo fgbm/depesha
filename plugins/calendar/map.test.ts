@@ -1,0 +1,110 @@
+import { afterAll, describe, expect, it } from "vitest";
+import type { Event, Wall } from "./events";
+import { shown } from "./map";
+
+// The grid is drawn in the reader's own zone: the test takes Moscow and puts the zone back.
+const TZ = process.env.TZ;
+process.env.TZ = "Europe/Moscow";
+afterAll(() => {
+  if (TZ === undefined) delete process.env.TZ;
+  else process.env.TZ = TZ;
+});
+
+const wall = (iso: string): Wall => {
+  const d = new Date(iso);
+  return { year: d.getUTCFullYear(), month: d.getUTCMonth() + 1, day: d.getUTCDate(), hour: d.getUTCHours(), minute: d.getUTCMinutes(), all_day: false, zone: "UTC", offset: 0 };
+};
+
+let n = 0;
+const event = (from: string, to: string, over: Partial<Event> = {}): Event => ({
+  account_id: "a",
+  id: `item-${++n}`,
+  change_key: null,
+  uid: null,
+  title: "Планёрка",
+  start: wall(from),
+  end: wall(to),
+  all_day: false,
+  location: null,
+  organizer: null,
+  mine: "accepted",
+  cancelled: false,
+  ...over,
+});
+
+const colors: Record<string, string> = { a: "#3f7cc4", b: "#c77d1a" };
+const show = (events: Event[]) => shown(events, (id) => colors[id] ?? "", "ru");
+
+describe("which meetings the grid shows, and how", () => {
+  it("leaves declined meetings out", () => {
+    const list = show([event("2026-12-10T07:00Z", "2026-12-10T08:00Z", { mine: "declined" }), event("2026-12-10T09:00Z", "2026-12-10T10:00Z")]);
+    expect(list).toHaveLength(1);
+    expect(list[0].start).toBe("2026-12-10T09:00:00.000Z");
+  });
+
+  it("draws an invitation without an answer as a frame, a cancelled meeting pale", () => {
+    const [ask, cancelled, unansweredCancelled, accepted] = show([
+      event("2026-12-07T07:00Z", "2026-12-07T08:00Z", { mine: "unanswered" }),
+      event("2026-12-08T07:00Z", "2026-12-08T08:00Z", { cancelled: true }),
+      event("2026-12-09T07:00Z", "2026-12-09T08:00Z", { mine: "unanswered", cancelled: true }),
+      event("2026-12-10T07:00Z", "2026-12-10T08:00Z"),
+    ]);
+    expect(ask.classNames).toEqual(["ask"]);
+    expect(cancelled.classNames).toEqual(["pale"]);
+    expect(unansweredCancelled.classNames).toEqual(["pale"]);
+    expect(accepted.classNames).toEqual([]);
+  });
+
+  it("paints each meeting in the colour of its mailbox, and nothing but a colour gets into the style", () => {
+    const [a, b, c] = show([
+      event("2026-12-10T07:00Z", "2026-12-10T08:00Z"),
+      event("2026-12-11T07:00Z", "2026-12-11T08:00Z", { account_id: "b" }),
+      event("2026-12-12T07:00Z", "2026-12-12T08:00Z", { account_id: "x" }),
+    ]);
+    expect(a.styles).toEqual(["--c: #3f7cc4"]);
+    expect(b.styles).toEqual(["--c: #c77d1a"]);
+    expect(shown([event("2026-12-10T07:00Z", "2026-12-10T08:00Z")], () => "red; background: url(x)", "ru")[0].styles).toEqual(["--c: var(--accent)"]);
+    expect(c.styles).toEqual(["--c: var(--accent)"]);
+  });
+
+  it("keeps an id per mailbox and item, and says the time and the place under the title", () => {
+    const [one] = show([event("2026-12-10T08:00Z", "2026-12-10T09:30Z", { id: "AAMk1", location: "Переговорная 2" })]);
+    expect(one.id).toBe("a:AAMk1");
+    expect(one).toMatchObject({ title: "Планёрка", allDay: false, start: "2026-12-10T08:00:00.000Z", end: "2026-12-10T09:30:00.000Z" });
+    expect(one.extendedProps.sub).toBe("11:00–12:30 · Переговорная 2");
+    expect(show([event("2026-12-10T08:00Z", "2026-12-10T09:30Z")])[0].extendedProps.sub).toBe("11:00–12:30");
+  });
+});
+
+describe("a meeting for the whole day", () => {
+  it("takes the local midnights nearest to its ends: a Moscow day read in Moscow", () => {
+    const [day] = show([event("2026-12-08T21:00Z", "2026-12-09T21:00Z", { all_day: true, location: "Офис" })]);
+    expect(day).toMatchObject({ allDay: true, start: "2026-12-09", end: "2026-12-10" });
+    expect(day.extendedProps.sub).toBe("Офис");
+  });
+
+  it("is the same day for a Vladivostok mailbox read in Moscow", () => {
+    const [day] = show([event("2026-12-08T14:00Z", "2026-12-09T14:00Z", { all_day: true })]);
+    expect(day).toMatchObject({ allDay: true, start: "2026-12-09", end: "2026-12-10" });
+  });
+
+  it("lasts a day at least", () => {
+    const [day] = show([event("2026-12-08T21:00Z", "2026-12-09T02:00Z", { all_day: true })]);
+    expect(day).toMatchObject({ start: "2026-12-09", end: "2026-12-10" });
+  });
+});
+
+describe("meetings at the same time", () => {
+  it("lifts the one the grid shifts over another, as the grid places them", () => {
+    const list = show([
+      event("2026-12-10T08:00Z", "2026-12-10T09:00Z", { id: "short" }),
+      event("2026-12-10T07:00Z", "2026-12-10T10:00Z", { id: "long" }),
+      event("2026-12-10T07:00Z", "2026-12-10T07:30Z", { id: "same-start" }),
+      event("2026-12-10T11:00Z", "2026-12-10T12:00Z", { id: "alone" }),
+      event("2026-12-11T08:30Z", "2026-12-11T09:00Z", { id: "next-day" }),
+    ]);
+    const over = Object.fromEntries(list.map((e) => [e.id.slice(2), e.classNames.includes("over")]));
+    expect(over).toEqual({ long: false, "same-start": true, short: true, alone: false, "next-day": false });
+    expect(list.map((e) => e.id.slice(2))).toEqual(["long", "same-start", "short", "alone", "next-day"]);
+  });
+});
