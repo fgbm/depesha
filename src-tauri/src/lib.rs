@@ -1,5 +1,6 @@
 mod background;
 mod calendar;
+mod calendar_remind;
 mod commands;
 mod config;
 mod desktop_notify;
@@ -238,6 +239,7 @@ pub fn run() {
                 signatures: Default::default(),
                 mcp: Default::default(),
                 calendar: Default::default(),
+                calendar_remind: Notify::new(),
             });
             app.manage(state.clone());
             state.apply_language();
@@ -296,6 +298,7 @@ pub fn run() {
                 label_strip::resume_all(&state);
                 tauri::async_runtime::spawn(scheduler::run(state.clone()));
                 tauri::async_runtime::spawn(meeting_answers::run(state.clone()));
+                tauri::async_runtime::spawn(calendar_remind::run(state.clone()));
                 tauri::async_runtime::spawn(updater::run(state.clone()));
                 tauri::async_runtime::spawn(read_importance_of_cached(state.clone()));
                 mcp::sync(&handle);

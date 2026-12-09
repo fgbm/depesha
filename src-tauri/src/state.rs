@@ -102,6 +102,8 @@ pub struct AppState {
     pub mcp: crate::mcp::Service,
     /// The calendar's sessions with the Exchange mailboxes.
     pub calendar: crate::calendar::Service,
+    /// Wakes the meeting reminders after a save of the settings.
+    pub calendar_remind: Notify,
 }
 
 /// The newest `message_open` sequence per window (its label), for cancelling a body load

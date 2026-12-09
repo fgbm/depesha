@@ -524,8 +524,8 @@ describe("the calendar's line about another meeting at that time", () => {
         return (set[new Intl.PluralRules(i18n.lang).select(n) as keyof PluralForms] ?? set.other).replace("{n}", String(n));
       },
       mail: { accounts: () => [{ id: "a", exchange: true }] },
-      backend,
-      ui: { page: () => {}, meetingNote: (p: (m: MeetingAt) => Rendered | null) => registry.add("meetingNotes", "calendar", p) },
+      backend, onBackend: () => {},
+      ui: { page: () => {}, settingsSection: () => {}, meetingNote: (p: (m: MeetingAt) => Rendered | null) => registry.add("meetingNotes", "calendar", p) },
     } as unknown as PluginContext;
     calendar.activate(ctx);
   }

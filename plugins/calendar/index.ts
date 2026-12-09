@@ -2,6 +2,8 @@ import CalendarDays from "@lucide/svelte/icons/calendar-days";
 import type { Plugin } from "@depesha/plugin-api";
 import CalendarPage from "./CalendarPage.svelte";
 import OverlapShell from "./OverlapShell.svelte";
+import { followReminders } from "./remind";
+import RemindShell from "./RemindShell.svelte";
 import { SHELL } from "./shell";
 
 // On from the start: nothing else in the app shows an Exchange user the meetings they are due at,
@@ -22,5 +24,8 @@ export default {
     // that is over needs no warning.
     const coming = (end: number) => end > Date.now() / 1000;
     ctx.ui.meetingNote((at) => (exchange() && !at.meeting.all_day && at.end > at.start && coming(at.end) ? { component: OverlapShell, props: { ctx, at } } : null));
+    // The backend reminds of a meeting (decision 6.1 А); the toast is for the main window in front.
+    ctx.ui.settingsSection({ title: () => ctx.t(SHELL.reminders), component: RemindShell, props: { ctx } });
+    followReminders(ctx);
   },
 } satisfies Plugin;

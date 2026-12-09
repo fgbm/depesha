@@ -1,0 +1,450 @@
+//! Reminders of the meetings of the Exchange mailboxes, a set time before each (decision 6.1 А).
+
+use std::collections::HashSet;
+use std::sync::Arc;
+use std::time::Duration;
+
+use chrono::{DateTime, TimeZone, Utc};
+use depesha_calendar::{Event, Mine};
+use depesha_core::calendar::Wall;
+use depesha_core::mailbox_tag;
+use serde_json::{Value, json};
+
+use crate::calendar::{self, Span};
+use crate::config::Settings;
+use crate::desktop_notify::ru_form;
+use crate::lang::pick;
+use crate::state::AppState;
+use crate::tr;
+
+const PLUGIN: &str = "calendar";
+// Minutes before a meeting, when the plugin's settings name none (`plugins/calendar/remind.ts`).
+const LEAD: i64 = 10;
+// Seconds between two asks of the mailboxes.
+const ASK_EVERY: i64 = 5 * 60;
+// How far ahead the mailboxes are asked, seconds; no lead is longer.
+const AHEAD: i64 = 2 * 3600;
+// The longest sleep, seconds. A sleep's clock stops while the computer sleeps, so a long one
+// would wake late after it.
+const NAP: i64 = 60;
+
+/// Idle while the plugin or its reminders are off; a save of the settings wakes it.
+pub async fn run(state: Arc<AppState>) {
+    let mut plan = Plan::default();
+    let mut asked: Option<i64> = None;
+    loop {
+        let Some(lead) = lead(&state.settings()) else {
+            // Switched on again, it asks at once.
+            asked = None;
+            state.calendar_remind.notified().await;
+            continue;
+        };
+        let now = Utc::now().timestamp();
+        // A clock set back asks again too.
+        if asked.is_none_or(|at| !(at..at + ASK_EVERY).contains(&now)) {
+            asked = Some(now);
+            ask(&state, &mut plan, now).await;
+        }
+        let now = Utc::now().timestamp();
+        // Held back, not dropped: a meeting still ahead when «Do not disturb» ends is told then.
+        if state.settings().may_remind() {
+            for m in plan.due(now, lead) {
+                tell(&state, m, now);
+            }
+        }
+        let wake = plan.next(now, lead).map_or(NAP, |at| (at - now).clamp(1, NAP));
+        tokio::select! {
+            () = state.calendar_remind.notified() => {}
+            () = tokio::time::sleep(Duration::from_secs(wake.unsigned_abs())) => {}
+        }
+    }
+}
+
+async fn ask(state: &Arc<AppState>, plan: &mut Plan, now: i64) {
+    match calendar::events(state, now, now + AHEAD).await {
+        Ok(span) => {
+            // Kind and tag only: the error's words may quote the server's answer (#191).
+            for f in &span.failed {
+                tracing::debug!(
+                    account = %mailbox_tag(&f.account_id),
+                    kind = f.error.kind.as_str(),
+                    tag = f.error.tag,
+                    "calendar reminders: a mailbox did not answer"
+                );
+            }
+            plan.took(span, now);
+        }
+        Err(e) => tracing::warn!(
+            kind = e.kind.as_str(),
+            tag = e.tag,
+            "calendar reminders: the meetings were not asked"
+        ),
+    }
+}
+
+// The main window in front shows it as a toast; otherwise the system does, and a click brings
+// the window up.
+fn tell(state: &AppState, m: &Meeting, now: i64) {
+    let (title, body) = (heading(m, now), when(m, &chrono::Local));
+    if crate::background::main_in_front(&state.app) {
+        state.emit_main("calendar-reminder", json!({ "title": title, "body": body }));
+    } else {
+        state.notifier.notify(&state.app, &title, &body, None);
+    }
+}
+
+// The lead in seconds, while the plugin and its reminders are on.
+fn lead(settings: &Settings) -> Option<i64> {
+    // On by default, the calendar is named only in `disabled_plugins`, and only while off.
+    if settings.disabled_plugins.iter().any(|p| p == PLUGIN) {
+        return None;
+    }
+    let own = |key: &str| settings.plugin_settings.get(PLUGIN).and_then(|o| o.get(key));
+    if own("remind").and_then(Value::as_bool) == Some(false) {
+        return None;
+    }
+    let minutes = own("lead")
+        .and_then(Value::as_i64)
+        .filter(|m| (1..=AHEAD / 60).contains(m))
+        .unwrap_or(LEAD);
+    Some(minutes * 60)
+}
+
+// A meeting a reminder may be shown for; times in unix seconds.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Meeting {
+    account_id: String,
+    id: String,
+    title: String,
+    location: Option<String>,
+    start: i64,
+    end: i64,
+}
+
+impl Meeting {
+    // With the start: a meeting moved to another time is reminded of again.
+    fn key(&self) -> (String, String, i64) {
+        (self.account_id.clone(), self.id.clone(), self.start)
+    }
+}
+
+// The meetings of the last answers, and those already reminded of. Kept in memory only, so a
+// restart inside a meeting's lead reminds of it once more.
+#[derive(Default)]
+struct Plan {
+    meetings: Vec<Meeting>,
+    reminded: HashSet<(String, String, i64)>,
+}
+
+impl Plan {
+    // A mailbox that did not answer keeps its meetings of the last answer.
+    fn took(&mut self, span: Span, now: i64) {
+        let failed: HashSet<&str> = span.failed.iter().map(|f| f.account_id.as_str()).collect();
+        self.meetings.retain(|m| failed.contains(m.account_id.as_str()));
+        self.meetings.extend(span.events.into_iter().filter_map(meeting));
+        self.reminded.retain(|(_, _, start)| *start > now);
+    }
+
+    // The meetings whose moment has come and that have not started yet, each only once.
+    fn due(&mut self, now: i64, lead: i64) -> Vec<&Meeting> {
+        let reminded = &mut self.reminded;
+        self.meetings
+            .iter()
+            .filter(|m| m.start - lead <= now && now < m.start && reminded.insert(m.key()))
+            .collect()
+    }
+
+    // The next moment of a meeting not reminded of yet.
+    fn next(&self, now: i64, lead: i64) -> Option<i64> {
+        self.meetings
+            .iter()
+            .filter(|m| m.start - lead > now && !self.reminded.contains(&m.key()))
+            .map(|m| m.start - lead)
+            .min()
+    }
+}
+
+fn meeting(e: Event) -> Option<Meeting> {
+    if e.cancelled || e.all_day || e.start.all_day || e.mine == Mine::Declined {
+        return None;
+    }
+    Some(Meeting {
+        start: instant(&e.start)?,
+        end: instant(&e.end)?,
+        account_id: e.account_id,
+        id: e.id,
+        title: e.title,
+        location: e.location,
+    })
+}
+
+// The walls of Exchange are all in UTC (`depesha_calendar::ews`).
+fn instant(w: &Wall) -> Option<i64> {
+    Utc.with_ymd_and_hms(w.year, w.month, w.day, w.hour, w.minute, 0)
+        .single()
+        .map(|t| t.timestamp())
+}
+
+// «Через 10 минут: Созвон»; a part of a minute counts as a whole one.
+fn heading(m: &Meeting, now: i64) -> String {
+    let n = usize::try_from((m.start - now + 59) / 60).unwrap_or(0).max(1);
+    let title = match m.title.trim() {
+        "" => pick("(no title)", "(без названия)"),
+        title => title,
+    };
+    let en = if n == 1 { "minute" } else { "minutes" };
+    let ru = ru_form(n, "минуту", "минуты", "минут");
+    tr!("In {n} {en}: {title}", "Через {n} {ru}: {title}")
+}
+
+// «16:00–17:00 · Переговорная 3», in the time of `zone`.
+fn when<Tz: TimeZone>(m: &Meeting, zone: &Tz) -> String
+where
+    Tz::Offset: std::fmt::Display,
+{
+    let time = |t: i64| {
+        DateTime::from_timestamp(t, 0)
+            .map(|t| t.with_timezone(zone).format("%H:%M").to_string())
+            .unwrap_or_default()
+    };
+    let times = format!("{}–{}", time(m.start), time(m.end));
+    match m.location.as_deref().map(str::trim) {
+        Some(place) if !place.is_empty() => format!("{times} · {place}"),
+        _ => times,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use chrono::FixedOffset;
+    use depesha_core::ErrorKind;
+    use serde_json::json;
+
+    use super::*;
+    use crate::calendar::Failed;
+    use crate::error::CmdError;
+    use crate::lang::{self, Lang};
+
+    const MINUTE: i64 = 60;
+
+    fn at(hour: u32, minute: u32) -> i64 {
+        Utc.with_ymd_and_hms(2026, 12, 9, hour, minute, 0).unwrap().timestamp()
+    }
+
+    fn wall(hour: u32, all_day: bool) -> Wall {
+        Wall {
+            year: 2026,
+            month: 12,
+            day: 9,
+            hour,
+            minute: 0,
+            all_day,
+            zone: Some("UTC".into()),
+            offset: Some(0),
+        }
+    }
+
+    fn event(account_id: &str, id: &str, hour: u32) -> Event {
+        Event {
+            account_id: account_id.into(),
+            id: id.into(),
+            change_key: None,
+            uid: None,
+            title: format!("Meeting {id}"),
+            start: wall(hour, false),
+            end: wall(hour + 1, false),
+            all_day: false,
+            location: None,
+            organizer: None,
+            mine: Mine::Accepted,
+            cancelled: false,
+        }
+    }
+
+    fn answered(events: Vec<Event>) -> Span {
+        Span {
+            events,
+            failed: Vec::new(),
+        }
+    }
+
+    fn ids(due: &[&Meeting]) -> Vec<String> {
+        due.iter().map(|m| m.id.clone()).collect()
+    }
+
+    fn plan_of(events: Vec<Event>, now: i64) -> Plan {
+        let mut plan = Plan::default();
+        plan.took(answered(events), now);
+        plan
+    }
+
+    #[test]
+    fn a_meeting_is_due_the_lead_before_it_starts() {
+        let lead = 10 * MINUTE;
+        let mut plan = plan_of(vec![event("a", "four", 16), event("a", "five", 17)], at(15, 0));
+        assert!(plan.due(at(15, 49), lead).is_empty());
+        assert_eq!(plan.next(at(15, 49), lead), Some(at(15, 50)));
+        assert_eq!(ids(&plan.due(at(15, 50), lead)), ["four"]);
+        assert_eq!(plan.next(at(15, 50), lead), Some(at(16, 50)));
+        // Another lead moves the moments of the meetings already asked.
+        assert_eq!(plan.next(at(15, 50), 30 * MINUTE), Some(at(16, 30)));
+    }
+
+    #[test]
+    fn declined_cancelled_and_all_day_meetings_are_not_reminded() {
+        let mut declined = event("a", "declined", 16);
+        declined.mine = Mine::Declined;
+        let mut cancelled = event("a", "cancelled", 16);
+        cancelled.cancelled = true;
+        let mut all_day = event("a", "all-day", 16);
+        all_day.all_day = true;
+        let mut whole_day = event("a", "whole-day", 16);
+        whole_day.start = wall(0, true);
+        let mut tentative = event("a", "tentative", 16);
+        tentative.mine = Mine::Tentative;
+        let events = vec![
+            declined,
+            cancelled,
+            all_day,
+            whole_day,
+            tentative,
+            event("a", "kept", 16),
+        ];
+        let mut plan = plan_of(events, at(15, 0));
+        assert_eq!(ids(&plan.due(at(15, 55), 10 * MINUTE)), ["tentative", "kept"]);
+    }
+
+    #[test]
+    fn a_meeting_is_reminded_once_and_again_when_it_moves() {
+        let lead = 10 * MINUTE;
+        let mut plan = plan_of(vec![event("a", "m", 16)], at(15, 0));
+        assert_eq!(ids(&plan.due(at(15, 50), lead)), ["m"]);
+        assert!(plan.due(at(15, 51), lead).is_empty());
+        assert_eq!(plan.next(at(15, 51), lead), None);
+        plan.took(answered(vec![event("a", "m", 16)]), at(15, 55));
+        assert!(plan.due(at(15, 55), lead).is_empty());
+        // Moved to another hour, it is another meeting for the reminder.
+        plan.took(answered(vec![event("a", "m", 17)]), at(15, 56));
+        assert_eq!(ids(&plan.due(at(16, 50), lead)), ["m"]);
+    }
+
+    #[test]
+    fn a_moment_missed_while_asleep_still_reminds_before_the_start() {
+        let lead = 10 * MINUTE;
+        let mut plan = plan_of(vec![event("a", "m", 16), event("a", "gone", 15)], at(14, 30));
+        // Asleep from 14:30 to 15:58: «gone» started meanwhile, «m» has not yet.
+        assert_eq!(ids(&plan.due(at(15, 58), lead)), ["m"]);
+        let mut late = plan_of(vec![event("a", "m", 16)], at(15, 0));
+        assert!(late.due(at(16, 0), lead).is_empty());
+        // Asked for the first time inside the lead, it is due at once.
+        let mut first = plan_of(vec![event("a", "m", 16)], at(15, 55));
+        assert_eq!(ids(&first.due(at(15, 55), lead)), ["m"]);
+    }
+
+    #[test]
+    fn a_mailbox_that_did_not_answer_keeps_its_meetings_of_the_last_answer() {
+        let lead = 10 * MINUTE;
+        let mut plan = plan_of(vec![event("a", "one", 16), event("b", "two", 16)], at(15, 0));
+        plan.took(
+            Span {
+                events: vec![event("a", "three", 17)],
+                failed: vec![Failed {
+                    account_id: "b".into(),
+                    error: CmdError::new(ErrorKind::Network, "down"),
+                }],
+            },
+            at(15, 5),
+        );
+        assert_eq!(ids(&plan.due(at(15, 50), lead)), ["two"]);
+        assert_eq!(ids(&plan.due(at(16, 50), lead)), ["three"]);
+    }
+
+    fn settings(disabled: &[&str], own: Option<serde_json::Value>) -> Settings {
+        let mut s = Settings {
+            disabled_plugins: disabled.iter().map(|&p| p.to_owned()).collect(),
+            ..Settings::default()
+        };
+        if let Some(own) = own {
+            s.plugin_settings.insert("calendar".into(), own);
+        }
+        s
+    }
+
+    #[test]
+    fn nothing_is_reminded_while_the_plugin_or_its_reminders_are_off() {
+        assert_eq!(lead(&settings(&[], None)), Some(10 * MINUTE));
+        assert_eq!(
+            lead(&settings(&["snooze"], Some(json!({ "lead": 30 })))),
+            Some(30 * MINUTE)
+        );
+        assert_eq!(lead(&settings(&["calendar"], None)), None);
+        assert_eq!(lead(&settings(&[], Some(json!({ "remind": false, "lead": 5 })))), None);
+        assert_eq!(
+            lead(&settings(&[], Some(json!({ "remind": true, "lead": 5 })))),
+            Some(5 * MINUTE)
+        );
+        // A lead the settings cannot give falls back to the default.
+        for odd in [json!(0), json!(-5), json!(600), json!("15"), json!(null)] {
+            assert_eq!(
+                lead(&settings(&[], Some(json!({ "lead": odd })))),
+                Some(10 * MINUTE),
+                "{odd}"
+            );
+        }
+    }
+
+    fn meeting_at(start: i64, title: &str, location: Option<&str>) -> Meeting {
+        Meeting {
+            account_id: "a".into(),
+            id: "m".into(),
+            title: title.into(),
+            location: location.map(Into::into),
+            start,
+            end: start + 3600,
+        }
+    }
+
+    #[test]
+    fn the_heading_counts_the_minutes_left() {
+        let start = at(16, 0);
+        let m = meeting_at(start, "Созвон с подрядчиком", None);
+        lang::pin(Lang::Ru);
+        assert_eq!(heading(&m, start - 10 * MINUTE), "Через 10 минут: Созвон с подрядчиком");
+        assert_eq!(heading(&m, start - MINUTE), "Через 1 минуту: Созвон с подрядчиком");
+        assert_eq!(heading(&m, start - 2 * MINUTE), "Через 2 минуты: Созвон с подрядчиком");
+        assert_eq!(heading(&m, start - 5 * MINUTE), "Через 5 минут: Созвон с подрядчиком");
+        assert_eq!(
+            heading(&m, start - 21 * MINUTE),
+            "Через 21 минуту: Созвон с подрядчиком"
+        );
+        // A part of a minute counts as a whole one: «in 0 minutes» says nothing.
+        assert_eq!(
+            heading(&m, start - 9 * MINUTE - 1),
+            "Через 10 минут: Созвон с подрядчиком"
+        );
+        assert_eq!(heading(&m, start - 20), "Через 1 минуту: Созвон с подрядчиком");
+        assert_eq!(
+            heading(&meeting_at(start, " ", None), start - 600),
+            "Через 10 минут: (без названия)"
+        );
+        lang::pin(Lang::En);
+        assert_eq!(heading(&m, start - MINUTE), "In 1 minute: Созвон с подрядчиком");
+        assert_eq!(heading(&m, start - 10 * MINUTE), "In 10 minutes: Созвон с подрядчиком");
+    }
+
+    #[test]
+    fn the_body_has_the_local_times_and_the_place() {
+        let msk = FixedOffset::east_opt(3 * 3600).unwrap();
+        let m = meeting_at(at(13, 0), "x", Some("Переговорная 3"));
+        assert_eq!(when(&m, &msk), "16:00–17:00 · Переговорная 3");
+        assert_eq!(when(&meeting_at(at(13, 0), "x", None), &Utc), "13:00–14:00");
+        assert_eq!(when(&meeting_at(at(13, 0), "x", Some("  ")), &Utc), "13:00–14:00");
+    }
+
+    #[test]
+    fn the_walls_of_exchange_are_read_as_utc() {
+        assert_eq!(instant(&wall(16, false)), Some(at(16, 0)));
+        let m = meeting(event("a", "m", 16)).unwrap();
+        assert_eq!((m.start, m.end, m.title.as_str()), (at(16, 0), at(17, 0), "Meeting m"));
+    }
+}

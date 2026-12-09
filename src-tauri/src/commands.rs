@@ -2592,6 +2592,7 @@ pub(crate) fn apply_side_effects(state: &AppState, before: Settings, settings: S
     crate::background::sync_autostart(&state.app, Some(&before), &settings);
     state.emit("settings-changed", serde_json::json!({}));
     crate::mcp::sync(&state.app);
+    state.calendar_remind.notify_one();
     // A wider offline window starts downloading at once.
     if offline_changed {
         for account in state.accounts() {
@@ -2620,6 +2621,7 @@ pub fn plugin_settings_set(state: St<'_>, plugin: String, values: serde_json::Va
         Ok(())
     })?;
     state.emit("settings-changed", serde_json::json!({}));
+    state.calendar_remind.notify_one();
     Ok(())
 }
 

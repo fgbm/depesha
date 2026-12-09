@@ -289,6 +289,12 @@ impl Settings {
             _ => !bulk,
         }
     }
+
+    /// Whether a reminder of a meeting may be shown now: the level of notifications is about
+    /// mail, so only «Do not disturb» holds it.
+    pub fn may_remind(&self) -> bool {
+        self.dnd_until <= chrono::Utc::now().timestamp()
+    }
 }
 
 /// Keys the user changed, by command id (`core.reply`, `snooze.open`); the defaults live
@@ -461,6 +467,24 @@ mod tests {
         assert!(old.markdown_parts_note && Settings::default().markdown_parts_note);
         let closed: Settings = serde_json::from_str(r#"{"markdown_parts_note":false}"#).unwrap();
         assert!(!closed.markdown_parts_note);
+    }
+
+    /// A meeting's reminder waits out «Do not disturb», and only that: the level of
+    /// notifications is about mail.
+    #[test]
+    fn a_meeting_reminder_waits_only_for_do_not_disturb() {
+        let now = chrono::Utc::now().timestamp();
+        for notify in ["none", "people", "all"] {
+            let mut s = Settings {
+                notify: notify.into(),
+                ..Settings::default()
+            };
+            assert!(s.may_remind(), "{notify}");
+            s.dnd_until = now + 3600;
+            assert!(!s.may_remind(), "{notify}");
+            s.dnd_until = now - 1;
+            assert!(s.may_remind(), "{notify}");
+        }
     }
 
     #[test]
