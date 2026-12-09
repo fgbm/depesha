@@ -30,6 +30,7 @@ const answer: DraftAsk = {
   account_id: "a",
   reply_to: 7,
   reply_all: false,
+  forward: null,
   to: [],
   cc: [],
   subject: "",
@@ -88,7 +89,7 @@ describe("a draft an agent asks for", () => {
       subject: "Plans",
     });
     expect(toast.mock.calls[0]![0]).toBe(
-      "Claude Code prepared a letter: “Plans”",
+      "Claude Code prepared a letter for ann@x.org: “Plans”",
     );
   });
 
@@ -100,23 +101,94 @@ describe("a draft an agent asks for", () => {
       message_id: "m3",
     });
     expect(toast.mock.calls[0]![0]).toBe(
-      "Claude Code поправил черновик: «Plans»",
+      "Claude Code поправил черновик для ann@x.org: «Plans»",
     );
   });
+
 
   it("leaves out the subject when there is none and cuts a long one", async () => {
     saveDraft.mockResolvedValue({ copy: COPY, subject: "" });
     await ask(letter);
-    expect(toast.mock.calls[0]![0]).toBe("Claude Code подготовил письмо");
+    expect(toast.mock.calls[0]![0]).toBe(
+      "Claude Code подготовил письмо для ann@x.org",
+    );
     toast.mockClear();
     backend.mockClear();
     saveDraft.mockResolvedValue({ copy: COPY, subject: "я".repeat(80) });
     await ask(letter);
     expect(toast.mock.calls[0]![0]).toBe(
-      `Claude Code подготовил письмо: «${"я".repeat(60)}…»`,
+      `Claude Code подготовил письмо для ann@x.org: «${"я".repeat(60)}…»`,
     );
   });
 
+});
+
+describe("whom the toast of a draft names", () => {
+  it("says a revised answer is a revised draft, with no recipient", async () => {
+    await ask({ ...answer, replace: { id: 3, message_id: "m3" } });
+    expect(toast.mock.calls[0]![0]).toBe(
+      "Claude Code поправил черновик: «Re: Договор»",
+    );
+  });
+
+  it("names no recipient of a new letter with no address", async () => {
+    saveDraft.mockResolvedValue({ copy: COPY, subject: "" });
+    await ask({ ...letter, to: [] });
+    expect(toast.mock.calls[0]![0]).toBe("Claude Code подготовил письмо");
+  });
+});
+
+describe("a forward an agent asks for", () => {
+  const fwd: DraftAsk = {
+    ...answer,
+    reply_to: null,
+    forward: 7,
+    to: [{ name: "Ann", email: "ann@x.org" }],
+    cc: [],
+  };
+
+  it("forwards the letter to whom it is told, with no answer and no subject of its own", async () => {
+    saveDraft.mockResolvedValue({ copy: COPY, subject: "Fwd: Договор" });
+    await ask({ ...fwd, subject: "ignored" });
+    expect(saveDraft).toHaveBeenCalledWith({
+      account_id: "a",
+      text: "Thanks",
+      forward: 7,
+      to: fwd.to,
+      cc: [],
+    });
+    expect(toast.mock.calls[0]![0]).toBe(
+      "Claude Code подготовил пересылку для ann@x.org: «Fwd: Договор»",
+    );
+  });
+
+  it("names the first recipient and counts the rest, copies included", async () => {
+    saveDraft.mockResolvedValue({ copy: COPY, subject: "" });
+    const cc = [
+      { name: null, email: "bob@x.org" },
+      { name: null, email: "eve@x.org" },
+    ];
+    await ask({ ...fwd, cc }, "en");
+    expect(saveDraft.mock.calls[0]![0].cc).toEqual(cc);
+    expect(toast.mock.calls[0]![0]).toBe(
+      "Claude Code prepared a forward for ann@x.org and 2 more",
+    );
+    toast.mockClear();
+    backend.mockClear();
+    await ask({ ...fwd, to: [], cc: cc.slice(0, 1) });
+    expect(toast.mock.calls[0]![0]).toBe(
+      "Claude Code подготовил пересылку для bob@x.org",
+    );
+  });
+
+  it("says a revised forward is a revised draft and still names the recipient", async () => {
+    saveDraft.mockResolvedValue({ copy: COPY, subject: "" });
+    await ask({ ...fwd, replace: { id: 3, message_id: "m3" } });
+    expect(saveDraft.mock.calls[0]![0]).toMatchObject({ forward: 7, replace: { id: 3, message_id: "m3" } });
+    expect(toast.mock.calls[0]![0]).toBe(
+      "Claude Code поправил черновик для ann@x.org",
+    );
+  });
 });
 
 describe("what the user is told of a draft", () => {

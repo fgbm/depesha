@@ -98,15 +98,162 @@ async fn the_answer_names_the_saved_draft() {
         &letter(BOB, "Re: Deal", "d1", None, 2, "x"),
         Body::Cached,
     );
-    *fake.drafted.lock().unwrap() = Some(Ok(Some(fake.row("a", "Drafts", "d1"))));
+    let row = fake.row("a", "Drafts", "d1");
+    *fake.drafted.lock().unwrap() = Some(Ok(Some(row.clone())));
     let draft = fake.id("a", "Drafts", "d1");
     let server = start(&fake).await;
     let said = write(&server, json!({ "text": "Hello" })).await;
     assert_eq!(
         said.text,
         format!(
+            "The draft is in Drafts of a@example.org, id {draft}. The user reads it and sends it. To change it, call write_draft with replaces {draft}.\nThis link opens the draft in Depesha; give it to the user:\ndepesha://test/a/{}",
+            row.id
+        )
+    );
+    *fake.links.lock().unwrap() = false;
+    let said = write(&server, json!({ "text": "Hello" })).await;
+    assert_eq!(
+        said.text,
+        format!(
             "The draft is in Drafts of a@example.org, id {draft}. The user reads it and sends it. To change it, call write_draft with replaces {draft}."
         )
+    );
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn a_forward_goes_to_the_host_with_its_letter_and_recipients() {
+    let fake = Fake::writer(&["a", "b"]);
+    let id = inbox(&fake);
+    fake.put("a", "Drafts", 1, &letter(BOB, "d", "d1", None, 6, "x"), Body::Cached);
+    let server = start(&fake).await;
+    let said = write(
+        &server,
+        json!({
+            "forward": id,
+            "to": ["Ann Lee <ann@example.org>"],
+            "cc": ["c@example.org"],
+            "text": "For you",
+            "replaces": fake.id("a", "Drafts", "d1"),
+        }),
+    )
+    .await;
+    assert!(!said.error, "{}", said.text);
+    assert_eq!(
+        said.text,
+        "The draft is in Drafts of a@example.org. The user reads it and sends it."
+    );
+    let drafts = fake.drafts.lock().unwrap().clone();
+    assert_eq!(drafts.len(), 1);
+    let (client, letter) = &drafts[0];
+    assert_eq!(client, "c1");
+    assert_eq!(letter.account_id, "a");
+    assert_eq!(letter.forward.as_ref().unwrap().id, fake.row("a", "INBOX", "m1").id);
+    assert!(letter.reply_to.is_none() && !letter.reply_all);
+    let to: Vec<_> = letter
+        .to
+        .iter()
+        .map(|a| (a.name.as_deref(), a.email.as_str()))
+        .collect();
+    assert_eq!(to, [(Some("Ann Lee"), "ann@example.org")]);
+    assert_eq!(letter.cc[0].email, "c@example.org");
+    assert_eq!((letter.subject.as_str(), letter.text.as_str()), ("", "For you"));
+    assert_eq!(letter.replaces.as_ref().unwrap().id, fake.row("a", "Drafts", "d1").id);
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn a_forward_is_checked() {
+    let fake = Fake::writer(&["a"]);
+    let id = inbox(&fake);
+    fake.put("b", "INBOX", 1, &letter(BOB, "o", "other", None, 5, "x"), Body::Cached);
+    fake.put("a", "Drafts", 1, &letter(BOB, "d", "d1", None, 6, "x"), Body::Cached);
+    let server = start(&fake).await;
+    let to = ["ann@example.org"];
+    let text = refused(
+        &server,
+        &fake,
+        json!({ "forward": id, "reply_to": id, "to": to, "text": "Hi" }),
+    )
+    .await;
+    assert_eq!(
+        text,
+        "A draft either answers a letter or forwards one: give reply_to or forward, not both."
+    );
+    let text = refused(
+        &server,
+        &fake,
+        json!({ "forward": id, "reply_all": true, "to": to, "text": "Hi" }),
+    )
+    .await;
+    assert_eq!(text, "reply_all goes with reply_to.");
+    let text = refused(
+        &server,
+        &fake,
+        json!({ "forward": id, "to": to, "text": "x".repeat(50_001) }),
+    )
+    .await;
+    assert!(text.contains("50000"), "{text}");
+    for extra in [json!({ "mailbox": "a" }), json!({ "subject": "s" })] {
+        let mut args = json!({ "forward": id, "to": to, "text": "Hi" });
+        args.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        let text = refused(&server, &fake, args).await;
+        assert_eq!(
+            text,
+            "A forward takes its mailbox and subject from the letter: leave out mailbox and subject."
+        );
+    }
+    for args in [
+        json!({ "forward": id, "text": "Hi" }),
+        json!({ "forward": id, "to": [], "text": "Hi" }),
+        json!({ "forward": id, "cc": to, "text": "Hi" }),
+    ] {
+        let text = refused(&server, &fake, args).await;
+        assert_eq!(text, "Say who gets the forward: give to.");
+    }
+    let text = refused(
+        &server,
+        &fake,
+        json!({ "forward": fake.id("a", "Drafts", "d1"), "to": to, "text": "Hi" }),
+    )
+    .await;
+    assert_eq!(text, "That letter is a draft: a draft cannot be forwarded.");
+    let text = refused(
+        &server,
+        &fake,
+        json!({ "forward": fake.id("b", "INBOX", "other"), "to": to, "text": "Hi" }),
+    )
+    .await;
+    assert_eq!(text, NO_LETTER);
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn a_forward_needs_no_words_of_its_own_and_a_letter_does() {
+    let fake = Fake::writer(&["a"]);
+    let id = inbox(&fake);
+    let server = start(&fake).await;
+    let empty = "text is empty. Write what the letter says.";
+    for args in [
+        json!({ "reply_to": id, "text": "" }),
+        json!({ "to": ["ann@example.org"], "text": " \n\u{7} " }),
+    ] {
+        assert_eq!(refused(&server, &fake, args).await, empty);
+    }
+    for text in ["", " \n\u{7} "] {
+        let said = write(
+            &server,
+            json!({ "forward": id, "to": ["ann@example.org"], "text": text }),
+        )
+        .await;
+        assert!(!said.error, "{}", said.text);
+    }
+    let drafts = fake.drafts.lock().unwrap().clone();
+    assert_eq!(drafts.len(), 2);
+    assert!(
+        drafts
+            .iter()
+            .all(|(_, letter)| letter.text.is_empty() && letter.forward.is_some())
     );
     server.stop().await;
 }

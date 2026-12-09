@@ -8,6 +8,7 @@ vi.mock("./api", async (orig) => ({ ...(await orig<object>()), api: (await impor
 import { ComposeManager, type ComposeHost } from "./composes.svelte";
 import { bus } from "./bus";
 import { emptyDraft } from "./compose";
+import { t } from "./i18n.svelte";
 import { api } from "./testing";
 import type { CachedDraft, ComposeDraft, OpenedMessage } from "./types";
 
@@ -306,6 +307,80 @@ describe("a letter kept without a window", () => {
     expect(api.draftSave).not.toHaveBeenCalled();
   });
 
+});
+
+describe("a forward kept without a window", () => {
+  const file = { index: 1, name: "act.pdf", size: 10, mime: "application/pdf", inline: false, content_id: null };
+  const withFile = () => {
+    const l = letter();
+    l.view.attachments = [file] as OpenedMessage["view"]["attachments"];
+    return l;
+  };
+  const to = [{ name: "Ann", email: "ann@example.org" }];
+  const cc = [{ name: null, email: "bob@example.org" }];
+
+  it("forwards a letter as «Forward» does, to whom it is told, the text over the signature and the letter", async () => {
+    api.open.mockResolvedValue(withFile());
+    const m = mgr(sigAcc);
+    const out = await m.saveDraft({ account_id: "a", forward: 7, to, cc, text: "FYI" });
+    expect(api.open).toHaveBeenCalledWith(7, false, undefined, true);
+    const draft = api.draftSave.mock.calls[0][1] as ComposeDraft;
+    expect([draft.to, draft.cc, draft.subject, draft.in_reply_to]).toEqual([to, cc, "Fwd: Счёт", "m2@example.org"]);
+    expect(draft.acts_on?.act).toBe("forward");
+    expect(draft.attachments).toEqual([{ kind: "message", id: 7, index: 1, name: "act.pdf", size: 10 }]);
+    expect(draft.text.startsWith("FYI")).toBe(true);
+    expect(draft.text.indexOf("Reply")).toBeGreaterThan(draft.text.indexOf("FYI"));
+    expect(draft.text.indexOf(t("compose.fwd.header"))).toBeGreaterThan(draft.text.indexOf("Reply"));
+    expect(draft.text.indexOf("Hello")).toBeGreaterThan(draft.text.indexOf(t("compose.fwd.header")));
+    expect(draft.text).not.toContain("Default");
+    expect(out.subject).toBe("Fwd: Счёт");
+    expect(m.windows).toEqual([]);
+    expect(saw).not.toHaveBeenCalled();
+  });
+
+  it("puts the text over the forwarded letter in an HTML mailbox", async () => {
+    api.open.mockResolvedValue(letter());
+    await mgr({ ...sigAcc, compose_format: "html" }).saveDraft({ account_id: "a", forward: 7, to, text: "FYI" });
+    const draft = api.draftSave.mock.calls[0][1] as ComposeDraft;
+    const html = draft.html ?? "";
+    expect(draft.format).toBe("html");
+    expect(html.indexOf("FYI")).toBeGreaterThan(-1);
+    expect(html.indexOf("Reply")).toBeGreaterThan(html.indexOf("FYI"));
+    expect(html.indexOf("depesha-quote")).toBeGreaterThan(html.indexOf("Reply"));
+    expect(html.indexOf("Hello")).toBeGreaterThan(html.indexOf("depesha-quote"));
+    expect(draft.text.startsWith("FYI")).toBe(true);
+    expect(draft.cc).toEqual([]);
+  });
+
+  it("refuses a letter of another mailbox, and an answer that also forwards", async () => {
+    api.open.mockResolvedValue(letter({ row: { id: 7, account_id: "b", message_id: "m" } }));
+    await expect(mgr().saveDraft({ account_id: "a", forward: 7, to, text: "x" })).rejects.toMatchObject({ kind: "not-found" });
+    api.open.mockClear();
+    await expect(mgr().saveDraft({ account_id: "a", reply_to: 7, forward: 7, to, text: "x" })).rejects.toMatchObject({
+      message: t("compose.replyOrForward"),
+    });
+    expect(api.open).not.toHaveBeenCalled();
+    expect(api.draftSave).not.toHaveBeenCalled();
+  });
+});
+
+describe("a forward with no text of its own kept without a window", () => {
+  const to = [{ name: "Ann", email: "ann@example.org" }];
+
+  it("keeps a forward with no text of its own as «Forward» makes it", async () => {
+    api.open.mockResolvedValue(letter());
+    const saved = async (format: string, text: string) => {
+      api.draftSave.mockClear();
+      await mgr({ ...sigAcc, compose_format: format }).saveDraft({ account_id: "a", forward: 7, to, text });
+      return api.draftSave.mock.calls[0][1] as ComposeDraft;
+    };
+    const [plain, plainFyi] = [await saved("plain", ""), await saved("plain", "FYI")];
+    expect(plain.text).toContain("Hello");
+    expect(plainFyi.text).toBe(`FYI${plain.text}`);
+    const [html, htmlFyi] = [await saved("html", ""), await saved("html", "FYI")];
+    expect(html.html).toContain("Hello");
+    expect(htmlFyi.html).toBe(`<p>FYI</p>${html.html}`);
+  });
 });
 
 describe("a draft kept without a window, opened again", () => {

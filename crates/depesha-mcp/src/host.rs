@@ -26,6 +26,8 @@ pub trait Host: Send + Sync + 'static {
     fn undo(&self, client: &Grant, action: u64) -> BoxFuture<Result<(), String>>;
     /// Saves a draft; answers with the saved letter, or none when the server does not show it.
     fn draft(&self, client: &Grant, letter: NewLetter) -> BoxFuture<Result<Option<MessageRow>, String>>;
+    /// A link the user can open to see this letter in Depesha; `None` when the letter has no Message-ID.
+    fn link(&self, row: &MessageRow) -> Option<String>;
 }
 
 /// A draft an agent asked for; the app writes it with the mailbox's signature, quote and format.
@@ -34,6 +36,7 @@ pub struct NewLetter {
     pub account_id: String,
     pub reply_to: Option<MessageRow>,
     pub reply_all: bool,
+    pub forward: Option<MessageRow>,
     pub to: Vec<Addr>,
     pub cc: Vec<Addr>,
     pub subject: String,

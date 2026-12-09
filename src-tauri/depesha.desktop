@@ -2,7 +2,7 @@
 Categories={{categories}}
 Comment=Почтовый клиент для любого IMAP/SMTP-сервера
 Comment[ru]=Почтовый клиент для любого IMAP/SMTP-сервера
-Exec={{exec}}
+Exec={{exec}} %u
 StartupWMClass={{exec}}
 Icon={{icon}}
 Name=Депеша
@@ -10,3 +10,6 @@ Name[ru]=Депеша
 Keywords=mail;email;imap;smtp;exchange;почта;
 Terminal=false
 Type=Application
+{{#if mime_type}}
+MimeType={{mime_type}}
+{{/if}}

@@ -268,6 +268,7 @@ export interface NewDraft {
     account_id: string;
     reply_to?: number;
     all?: boolean;
+    forward?: number;
     to?: Addr[];
     cc?: Addr[];
     subject?: string;

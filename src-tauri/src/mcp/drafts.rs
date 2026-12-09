@@ -126,10 +126,10 @@ async fn run(app: &tauri::AppHandle, client: &Grant, letter: NewLetter) -> Resul
     if !running(&state, &letter.account_id) {
         return Err(PAUSED.to_owned());
     }
-    if let Some(row) = &letter.reply_to
-        && !still_there(&state, std::slice::from_ref(row))
-    {
-        return Err(CHANGED_MEANWHILE.to_owned());
+    for row in [&letter.reply_to, &letter.forward].into_iter().flatten() {
+        if !still_there(&state, std::slice::from_ref(row)) {
+            return Err(CHANGED_MEANWHILE.to_owned());
+        }
     }
     let claimed = letter
         .replaces
@@ -185,6 +185,7 @@ async fn ask_window(state: &AppState, client: &Grant, letter: &NewLetter) -> Res
             "account_id": letter.account_id,
             "reply_to": letter.reply_to.as_ref().map(|r| r.id),
             "reply_all": letter.reply_all,
+            "forward": letter.forward.as_ref().map(|r| r.id),
             "to": letter.to,
             "cc": letter.cc,
             "subject": letter.subject,

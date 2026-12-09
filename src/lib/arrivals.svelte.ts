@@ -98,6 +98,11 @@ export class Arrivals {
     layout.showList();
     if (p.gone) {
       const { subject, from } = p.gone;
+      // A `depesha://` link (an agent's, a Windows toast's) names neither: there is nothing to search by.
+      if (!subject && !from) {
+        host.ui.toast(t("arrivals.goneLink"));
+        return;
+      }
       const shown = subject || t("noSubject");
       host.ui.toast(t("arrivals.gone", { subject: shown }), false, {
         label: t("arrivals.find"),

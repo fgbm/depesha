@@ -336,6 +336,11 @@ impl Host for AppHost {
         Box::pin(drafts::draft(self.app.clone(), client.clone(), letter))
     }
 
+    fn link(&self, row: &MessageRow) -> Option<String> {
+        let mid = row.message_id.as_deref()?;
+        Some(crate::desktop_notify::letter_link(&row.account_id, row.id, mid))
+    }
+
     fn sender(&self, row: &MessageRow, raw: &[u8]) -> Sender {
         let Some(state) = self.state() else {
             return Sender::Unconfirmed;

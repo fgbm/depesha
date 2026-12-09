@@ -1,6 +1,8 @@
+use std::sync::Arc;
+
 use depesha_core::{
     domain::{Addr, FolderRole},
-    store::{FolderInfo, LetterId, MessageRow},
+    store::{FolderInfo, LetterId, MessageRow, Reader},
 };
 use rmcp::schemars::JsonSchema;
 use serde::Deserialize;
@@ -24,18 +26,34 @@ pub struct DraftArgs {
     pub reply_to: Option<String>,
     /// With reply_to: answer everyone, not only the sender.
     pub reply_all: Option<bool>,
-    /// Of a new letter: the id, address or name from list_mailboxes. May be left out when you have one mailbox.
+    /// The id of a letter to forward, as search_letters or read_thread gave it. The subject, the letter and its files come from it; say who gets it with to and cc.
+    pub forward: Option<String>,
+    /// Of a new letter only: the id, address or name from list_mailboxes. May be left out when you have one mailbox.
     pub mailbox: Option<String>,
-    /// Of a new letter: up to 50 addresses with cc, as a@b.org or Name <a@b.org>.
+    /// Of a new letter or a forward: up to 50 addresses with cc, as a@b.org or Name <a@b.org>.
     pub to: Option<Vec<String>>,
-    /// Of a new letter.
+    /// Of a new letter or a forward.
     pub cc: Option<Vec<String>>,
-    /// Of a new letter, up to 300 characters.
+    /// Of a new letter only, up to 300 characters.
     pub subject: Option<String>,
-    /// What to write: plain text, up to 50000 characters, without signature and quote.
+    /// What to write: plain text, up to 50000 characters, without signature, quote or the forwarded letter. Of a forward it may be empty.
     pub text: String,
     /// The id of a draft you wrote before, which this one takes the place of.
     pub replaces: Option<String>,
+}
+
+// Bidi controls and line separators reorder or break how a name or an address looks.
+// Joiners stay allowed in a name: Persian and Indic names and emoji sequences use them.
+fn reorders(c: char) -> bool {
+    matches!(
+        c,
+        '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{2028}'..='\u{202E}' | '\u{2066}'..='\u{2069}'
+    )
+}
+
+// An address with an invisible character looks like another address.
+fn invisible(c: char) -> bool {
+    reorders(c) || matches!(c, '\u{200B}'..='\u{200D}' | '\u{2060}'..='\u{2064}' | '\u{FEFF}')
 }
 
 /// One address as `a@b.org` or `Name <a@b.org>`.
@@ -51,12 +69,12 @@ fn parse_addr(wanted: &str) -> Option<Addr> {
         .and_then(|n| n.strip_suffix('"'))
         .unwrap_or(name)
         .trim();
-    if name.chars().any(char::is_control) || name.chars().count() > NAME_MOST {
+    if name.chars().any(|c| c.is_control() || reorders(c)) || name.chars().count() > NAME_MOST {
         return None;
     }
     let email = email.trim();
     let (local, domain) = email.split_once('@')?;
-    let bad = |c: char| c.is_control() || c.is_whitespace() || "<>,;\"@".contains(c);
+    let bad = |c: char| c.is_control() || c.is_whitespace() || invisible(c) || "<>,;\"@".contains(c);
     if local.is_empty()
         || domain.is_empty()
         || local.chars().any(bad)
@@ -93,9 +111,6 @@ fn clean_text(wanted: &str) -> Result<String, String> {
         .filter(|c| !c.is_control() || matches!(c, '\n' | '\t'))
         .collect();
     let kept = kept.trim();
-    if kept.is_empty() {
-        return Err("text is empty. Write what the letter says.".to_owned());
-    }
     if kept.chars().count() > TEXT_MOST {
         return Err(format!("text is longer than {TEXT_MOST} characters. Shorten it."));
     }
@@ -128,8 +143,24 @@ impl Env {
         }
     }
 
+    /// The letter a draft answers or forwards: never a draft itself.
+    async fn based_on(&self, reader: &Arc<Reader>, id: &str, is_draft: &str) -> Result<MessageRow, String> {
+        let row = self.find(reader, id).await?;
+        let folders = self.folders_of(reader, vec![row.account_id.clone()]).await?;
+        if in_drafts(&folders, &row) {
+            return Err(is_draft.to_owned());
+        }
+        Ok(row)
+    }
+
     pub async fn write_draft(&self, args: DraftArgs) -> Out {
         let answering = args.reply_to.is_some();
+        let forwarding = args.forward.is_some();
+        if forwarding && answering {
+            return Err(
+                "A draft either answers a letter or forwards one: give reply_to or forward, not both.".to_owned(),
+            );
+        }
         if answering && (args.mailbox.is_some() || args.to.is_some() || args.cc.is_some() || args.subject.is_some()) {
             return Err(
                 "An answer takes its recipients and subject from the letter: leave out mailbox, to, cc and subject."
@@ -139,7 +170,18 @@ impl Env {
         if !answering && args.reply_all.is_some() {
             return Err("reply_all goes with reply_to.".to_owned());
         }
+        if forwarding && (args.mailbox.is_some() || args.subject.is_some()) {
+            return Err(
+                "A forward takes its mailbox and subject from the letter: leave out mailbox and subject.".to_owned(),
+            );
+        }
+        if forwarding && args.to.as_ref().is_none_or(Vec::is_empty) {
+            return Err("Say who gets the forward: give to.".to_owned());
+        }
         let text_of_letter = clean_text(&args.text)?;
+        if text_of_letter.is_empty() && !forwarding {
+            return Err("text is empty. Write what the letter says.".to_owned());
+        }
         let subject = clean_subject(args.subject.as_deref().unwrap_or_default());
         let to = parse_addrs(args.to, "to")?;
         let cc = parse_addrs(args.cc, "cc")?;
@@ -148,17 +190,20 @@ impl Env {
         }
         let reader = self.reader()?;
         let reply_to = match &args.reply_to {
-            Some(id) => {
-                let row = self.find(&reader, id).await?;
-                let folders = self.folders_of(&reader, vec![row.account_id.clone()]).await?;
-                if in_drafts(&folders, &row) {
-                    return Err("That letter is a draft: a draft cannot be answered.".to_owned());
-                }
-                Some(row)
-            }
+            Some(id) => Some(
+                self.based_on(&reader, id, "That letter is a draft: a draft cannot be answered.")
+                    .await?,
+            ),
             None => None,
         };
-        let account_id = match &reply_to {
+        let forward = match &args.forward {
+            Some(id) => Some(
+                self.based_on(&reader, id, "That letter is a draft: a draft cannot be forwarded.")
+                    .await?,
+            ),
+            None => None,
+        };
+        let account_id = match reply_to.as_ref().or(forward.as_ref()) {
             Some(row) => row.account_id.clone(),
             None => self.mailbox_of_new(args.mailbox.as_deref())?,
         };
@@ -179,6 +224,7 @@ impl Env {
             account_id: account_id.clone(),
             reply_to,
             reply_all: args.reply_all.unwrap_or(false),
+            forward,
             to,
             cc,
             subject,
@@ -191,8 +237,12 @@ impl Env {
         text(match saved {
             Some(row) => {
                 let id = LetterId::of(&row);
+                // The link goes last, alone on its line: a dot after it gets copied into its `sig`.
+                let link = self.host.link(&row).map_or_else(String::new, |link| {
+                    format!("\nThis link opens the draft in Depesha; give it to the user:\n{link}")
+                });
                 format!(
-                    "The draft is in Drafts of {email}, id {id}. The user reads it and sends it. To change it, call write_draft with replaces {id}."
+                    "The draft is in Drafts of {email}, id {id}. The user reads it and sends it. To change it, call write_draft with replaces {id}.{link}"
                 )
             }
             None => format!("The draft is in Drafts of {email}. The user reads it and sends it."),
@@ -219,6 +269,11 @@ mod tests {
         assert_eq!(parse_addr("Иван <i@пример.рф>"), some(Some("Иван"), "i@пример.рф"));
         assert_eq!(parse_addr(" <a@b.org>"), some(None, "a@b.org"));
         assert_eq!(parse_addr("\"\" <a@b.org>"), some(None, "a@b.org"));
+        let joined = "\u{0645}\u{06CC}\u{200C}\u{062E}";
+        assert_eq!(
+            parse_addr(&format!("{joined} <a@b.org>")),
+            some(Some(joined), "a@b.org")
+        );
     }
 
     #[test]
@@ -241,6 +296,17 @@ mod tests {
             "a@b.org>",
             "Ann <<a@b.org>>",
             "\"a@b.org",
+            "a\u{202E}gro.b@c.org",
+            "a@b\u{200B}.org",
+            "a\u{200D}@b.org",
+            "\u{FEFF}a@b.org",
+            "Ann <a@b.org\u{2060}>",
+            "Ann\u{202E} <a@b.org>",
+            "\u{2066}Ann <a@b.org>",
+            "An\u{2028}n <a@b.org>",
+            "Ann\u{061C} <a@b.org>",
+            "a\u{061C}@b.org",
+            "Ann\u{200F} <a@b.org>",
         ] {
             assert_eq!(parse_addr(bad), None, "{bad:?}");
         }
@@ -252,7 +318,7 @@ mod tests {
     #[test]
     fn the_text_is_cleaned() {
         assert_eq!(clean_text("  a\r\nb\tc\u{7}d\r\n").as_deref(), Ok("a\nb\tcd"));
-        assert!(clean_text(" \n\u{7} ").is_err());
+        assert_eq!(clean_text(" \n\u{7} ").as_deref(), Ok(""));
         assert!(clean_text(&"x".repeat(TEXT_MOST)).is_ok());
         assert!(clean_text(&"x".repeat(TEXT_MOST + 1)).is_err());
     }

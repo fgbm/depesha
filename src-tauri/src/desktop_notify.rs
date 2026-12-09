@@ -649,7 +649,6 @@ fn signed_text(route: &Route) -> String {
 
 /// The `depesha://` URL of a link body, with the signature of its route. Without a secret the
 /// signature is empty and the URL goes out unsigned (it will only bring the window forward).
-#[cfg_attr(not(windows), allow(dead_code, reason = "only the Windows build uses it"))]
 fn signed_url(core: &str, route: &Route) -> String {
     let sig = crate::install_secret::sign(signed_text(route).as_bytes());
     if sig.is_empty() {
@@ -789,7 +788,6 @@ fn query(u: &url::Url, key: &str) -> Option<String> {
 }
 
 /// Percent-encodes a value for a `depesha://` URL (everything outside the unreserved set).
-#[cfg_attr(not(windows), allow(dead_code, reason = "only the Windows build uses it"))]
 fn enc(value: &str) -> String {
     const HEX: &[u8; 16] = b"0123456789ABCDEF";
     let mut out = String::with_capacity(value.len());
@@ -957,6 +955,20 @@ fn show(_app: &AppHandle, _notes: &mut Vec<Note>, title: &str, body: &str, _targ
     }
 }
 
+/// A signed link that opens one letter from outside the app, the way a toast's click does.
+pub fn letter_link(account_id: &str, id: i64, message_id: &str) -> String {
+    let body = format!("message/{}/{id}?mid={}", enc(account_id), enc(message_id));
+    let route = Route::Target(Target {
+        account_id: Some(account_id.to_owned()),
+        folder: Some("INBOX".into()),
+        id: Some(id),
+        ids: vec![id],
+        message_id: Some(message_id.to_owned()),
+        ..Target::default()
+    });
+    signed_url(&body, &route)
+}
+
 /// Windows refuses a toast whose `launch` is over 512 characters, so a summary's letters go
 /// in only while they fit.
 #[cfg_attr(not(windows), allow(dead_code, reason = "only the Windows build uses it"))]
@@ -986,8 +998,7 @@ fn launch_url(target: Option<&Target>) -> String {
         let Some(mid) = t.message_id.as_deref() else {
             return signed_url("open", &Route::Window);
         };
-        let body = format!("message/{}/{}?mid={}", enc(account), id, enc(mid));
-        return signed_url(&body, &Route::Target(t.clone()));
+        return letter_link(account, id, mid);
     }
     let mut body = match &t.account_id {
         Some(account) => format!("inbox/{}", enc(account)),
@@ -1672,6 +1683,43 @@ mod tests {
         let url = launch_url(Some(&all));
         assert!(url.starts_with("depesha://inbox?ids=3,5"), "{url}");
         assert_eq!(parse_signed_url(&url), Some(Route::Target(all.clone())));
+    }
+
+    fn letter_route(account: &str, id: i64, mid: &str) -> Route {
+        Route::Target(Target {
+            account_id: Some(account.into()),
+            folder: Some("INBOX".into()),
+            id: Some(id),
+            ids: vec![id],
+            message_id: Some(mid.into()),
+            ..Target::default()
+        })
+    }
+
+    #[test]
+    fn a_letter_link_opens_that_letter() {
+        crate::install_secret::init_with([1u8; 32]);
+        let url = letter_link("a", 7, "<7@x>");
+        assert!(url.starts_with("depesha://message/a/7?mid=%3C7%40x%3E&sig="), "{url}");
+        assert_eq!(parse_signed_url(&url), Some(letter_route("a", 7, "<7@x>")));
+    }
+
+    #[test]
+    fn a_letter_link_carries_characters_that_need_encoding() {
+        crate::install_secret::init_with([1u8; 32]);
+        let url = letter_link("a b@x", 7, "<1@x>");
+        assert!(
+            url.starts_with("depesha://message/a%20b%40x/7?mid=%3C1%40x%3E&sig="),
+            "{url}"
+        );
+        assert_eq!(parse_signed_url(&url), Some(letter_route("a b@x", 7, "<1@x>")));
+    }
+
+    #[test]
+    fn a_letter_link_with_another_id_only_brings_the_window() {
+        crate::install_secret::init_with([1u8; 32]);
+        let url = letter_link("a", 7, "<7@x>");
+        assert_eq!(parse_signed_url(&url.replace("a/7?", "a/8?")), Some(Route::Window));
     }
 
     /// A summary of more letters than the URL holds signs the letters it names, so the click

@@ -47,6 +47,8 @@ pub struct Fake {
     pub drafts: Mutex<Vec<(String, NewLetter)>>,
     /// The answer of `draft`; `None`: saved, and the server does not show it.
     pub drafted: Mutex<Option<Result<Option<MessageRow>, String>>>,
+    /// On: the host gives `depesha://test/<mailbox>/<row number>` for any letter; off: none.
+    pub links: Mutex<bool>,
     _dir: tempfile::TempDir,
 }
 
@@ -121,6 +123,7 @@ impl Fake {
             revoke_in_raw: Mutex::new(false),
             drafts: Mutex::new(Vec::new()),
             drafted: Mutex::new(None),
+            links: Mutex::new(true),
             _dir: dir,
         })
     }
@@ -251,6 +254,9 @@ impl Host for Fake {
         self.drafts.lock().unwrap().push((client.client_id.clone(), letter));
         let answer = self.drafted.lock().unwrap().clone().unwrap_or(Ok(None));
         Box::pin(async move { answer })
+    }
+    fn link(&self, row: &MessageRow) -> Option<String> {
+        (*self.links.lock().unwrap()).then(|| format!("depesha://test/{}/{}", row.account_id, row.id))
     }
     fn sender(&self, row: &MessageRow, _raw: &[u8]) -> Sender {
         match &row.from {

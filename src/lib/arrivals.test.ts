@@ -126,6 +126,17 @@ describe("a click on a notification about a letter moved or gone", () => {
     expect(s.list.view).toEqual({ kind: "search", text: 'from:ivan.petrov@example.com subject:"Invoice for October"' });
   });
 
+  it("says a letter of a link is gone, with nothing to find it by", async () => {
+    api.messages.mockResolvedValue([row(1)]);
+    const s = await started();
+    emit("notification-open", { account_id: "a", folder: "INBOX", id: null, ids: [], gone: { subject: "", from: "" } });
+    await flush();
+    const toast = s.ui.toasts.find((x) => x.text.includes("gone"));
+    expect(toast?.text).toBe("This letter is gone: it was moved, sent or deleted.");
+    expect(toast?.action).toBeUndefined();
+    expect(s.ui.toasts.some((x) => x.text.includes("Inbox"))).toBe(false);
+  });
+
 });
 
 describe("a click on a notification about letters that missed their time", () => {

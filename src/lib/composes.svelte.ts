@@ -153,16 +153,18 @@ export class ComposeManager {
     return withSignature(reply(msg, { name: acc.display_name, email: acc.email }, all, this.format(acc)), replySignature(acc));
   }
 
-  /** A plugin's letter kept in Drafts with no window: written as if typed into «Reply» or a new letter. */
+  /** A plugin's letter kept in Drafts with no window: written as if typed into «Reply», «Forward» or a new letter. */
   async saveDraft(d: NewDraft): Promise<SavedDraft> {
     const acc = this.host.mailboxes.account(d.account_id);
     if (!acc) throw refusal(t("compose.noMailbox"));
+    if (d.reply_to !== undefined && d.forward !== undefined) throw refusal(t("compose.replyOrForward"));
     let draft: ComposeDraft;
-    if (d.reply_to !== undefined) {
+    const from = d.reply_to ?? d.forward;
+    if (from !== undefined) {
       // No `seq`: their open letter stays. `peek`: the person has not read this one.
-      const msg = await api.open(d.reply_to, false, undefined, true);
+      const msg = await api.open(from, false, undefined, true);
       if (msg.row.account_id !== acc.id) throw refusal(t("compose.noMailbox"));
-      draft = this.answer(msg, acc, !!d.all);
+      draft = d.reply_to !== undefined ? this.answer(msg, acc, !!d.all) : { ...this.forwarded(msg, acc), to: d.to ?? [], cc: d.cc ?? [] };
     } else {
       const blank = emptyDraft({ name: acc.display_name, email: acc.email }, this.format(acc));
       draft = withSignature({ ...blank, to: d.to ?? [], cc: d.cc ?? [], subject: d.subject ?? "" }, defaultSignature(acc));
@@ -193,8 +195,12 @@ export class ComposeManager {
     const acc = msg && this.host.mailboxes.account(msg.row.account_id);
     if (!msg || !acc) return;
     this.host.reader.saw([msg.row.id]);
-    const draft = withSignature(forward(msg, { name: acc.display_name, email: acc.email }, this.format(acc)), replySignature(acc));
-    this.open({ account_id: acc.id, draft, draft_id: null });
+    this.open({ account_id: acc.id, draft: this.forwarded(msg, acc), draft_id: null });
+  }
+
+  /** The forward of a letter with the mailbox's reply signature, as «Forward» makes it. */
+  private forwarded(msg: OpenedMessage, acc: AccountView): ComposeDraft {
+    return withSignature(forward(msg, { name: acc.display_name, email: acc.email }, this.format(acc)), replySignature(acc));
   }
 
   /**

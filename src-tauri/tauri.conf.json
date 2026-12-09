@@ -60,6 +60,9 @@
         ],
         "desktopTemplate": "depesha.desktop"
       },
+      "rpm": {
+        "desktopTemplate": "depesha.desktop"
+      },
       "appimage": {}
     },
     "createUpdaterArtifacts": true

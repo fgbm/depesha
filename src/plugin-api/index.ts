@@ -202,7 +202,9 @@ export interface NewDraft {
   reply_to?: number;
   /** With `reply_to`: the answer goes to everyone. */
   all?: boolean;
-  /** The next three: of a letter that answers none. */
+  /** The letter it forwards, by its number: the subject, the forwarded letter and its files come from it. */
+  forward?: number;
+  /** The next three: of a letter that answers none; a forward takes only `to` and `cc`. */
   to?: Addr[];
   cc?: Addr[];
   subject?: string;

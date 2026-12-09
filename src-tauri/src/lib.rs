@@ -257,6 +257,13 @@ pub fn run() {
                 {
                     state.set_pending_deep_link(url.as_str().to_owned());
                 }
+                // An AppImage is not installed, so nothing else tells the desktop who opens
+                // `depesha://`. A .deb or .rpm does it with depesha.desktop, the template both
+                // take in tauri.conf.json.
+                #[cfg(target_os = "linux")]
+                if app.env().appimage.is_some() {
+                    best_effort("register the depesha:// links", app.deep_link().register_all());
+                }
             }
 
             // The engine's own keys off before the window is seen: F5 has no page to reload here.
@@ -550,6 +557,25 @@ mod tests {
             .filter_map(|p| p.as_str()?.strip_prefix("allow-"))
             .map(|c| c.replace('-', "_"))
             .collect()
+    }
+
+    /// The .deb and the .rpm register `depesha://` only through the `MimeType` line of this
+    /// template, and the handler gets the link through `%u`. Tauri's own template has no `%u`.
+    #[test]
+    fn the_desktop_entry_opens_depesha_links() {
+        let entry = include_str!("../depesha.desktop");
+        assert!(entry.lines().any(|l| l == "MimeType={{mime_type}}"), "{entry}");
+        assert!(
+            entry.lines().any(|l| l.starts_with("Exec=") && l.ends_with(" %u")),
+            "{entry}"
+        );
+        let conf: serde_json::Value = serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+        for package in ["deb", "rpm"] {
+            assert_eq!(
+                conf["bundle"]["linux"][package]["desktopTemplate"], "depesha.desktop",
+                "{package}"
+            );
+        }
     }
 
     /// build.rs, `invoke_handler` and the capabilities name the same commands, and a

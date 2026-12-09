@@ -10,6 +10,7 @@ export interface DraftAsk {
   account_id: string;
   reply_to: number | null;
   reply_all: boolean;
+  forward: number | null;
   to: Addr[];
   cc: Addr[];
   subject: string;
@@ -18,7 +19,11 @@ export interface DraftAsk {
 }
 
 function wording(ctx: PluginContext, a: DraftAsk, subject: string): string {
-  const what = ctx.t(a.replace ? S.revisedDraft : a.reply_to === null ? S.preparedLetter : S.preparedAnswer, { client: a.client });
+  const said = a.replace ? S.revisedDraft : a.forward !== null ? S.preparedForward : a.reply_to === null ? S.preparedLetter : S.preparedAnswer;
+  let what = ctx.t(said, { client: a.client });
+  // The agent chose who gets it, and a letter can talk it into writing to a stranger: the toast names them.
+  const [first, ...rest] = a.reply_to === null ? [...a.to, ...a.cc] : [];
+  if (first) what = ctx.t(S.forWhom, { what, to: rest.length ? ctx.t(S.andMore, { to: first.email, n: rest.length }) : first.email });
   if (!subject) return what;
   const shown = subject.length > SUBJECT_SHOWN ? `${subject.slice(0, SUBJECT_SHOWN)}…` : subject;
   return ctx.t(S.draftSubject, { what, subject: shown });
@@ -26,9 +31,11 @@ function wording(ctx: PluginContext, a: DraftAsk, subject: string): string {
 
 async function write(ctx: PluginContext, a: DraftAsk): Promise<void> {
   const draft: NewDraft =
-    a.reply_to === null
-      ? { account_id: a.account_id, text: a.text, to: a.to, cc: a.cc, subject: a.subject }
-      : { account_id: a.account_id, text: a.text, reply_to: a.reply_to, all: a.reply_all };
+    a.forward !== null
+      ? { account_id: a.account_id, text: a.text, forward: a.forward, to: a.to, cc: a.cc }
+      : a.reply_to === null
+        ? { account_id: a.account_id, text: a.text, to: a.to, cc: a.cc, subject: a.subject }
+        : { account_id: a.account_id, text: a.text, reply_to: a.reply_to, all: a.reply_all };
   if (a.replace) draft.replace = a.replace;
   let saved;
   try {

@@ -215,7 +215,7 @@ impl Tools {
 
     #[tool(
         title = "Write a draft",
-        description = "Leave a draft in the Drafts folder of the user's mailbox: an answer to a letter (reply_to, and reply_all for everyone) or a new letter (mailbox, to, cc, subject). text is plain text without signature or quote: Depesha adds them. You cannot send letters: the user reads the draft and sends it. To change a draft you wrote, call again with replaces and the draft's id.",
+        description = "Leave a draft in the Drafts folder of the user's mailbox: an answer to a letter (reply_to, and reply_all for everyone), a forward of a letter (forward, to, cc) or a new letter (mailbox, to, cc, subject). text is plain text without signature, quote or the forwarded letter: Depesha adds them. You cannot send letters: the user reads the draft and sends it. The answer may have a link that opens the draft in Depesha: give it to the user. To change a draft you wrote, call again with replaces and the draft's id.",
         annotations(destructive_hint = false, open_world_hint = false)
     )]
     async fn write_draft(

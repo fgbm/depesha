@@ -2,7 +2,9 @@
 //
 // The run plays the agent program: it speaks MCP over HTTP to the app, as Claude Code does, and
 // looks at what the person sees of it.
-import { d, helper, screenshot, step, invoke, press, textOf, composeClosed, closeSettings, section, stamp } from "../kit.mjs";
+import { spawn } from "node:child_process";
+import { app, d, env, helper, openFolder, screenshot, step, invoke, press, textOf, composeClosed, closeSettings, section, stamp } from "../kit.mjs";
+import { exited, killGroup } from "../procs.mjs";
 
 // Not the app's own port: the developer's Depesha may hold it.
 const PORT = 25243;
@@ -37,16 +39,32 @@ function post(token, name, args) {
   });
 }
 
-/** What a tool answered; a call the app refused is an error of the step. */
-async function tool(token, name, args = {}) {
+/** What a tool answered, and whether the tool refused the call (`isError`). */
+async function call(token, name, args = {}) {
   const res = await post(token, name, args);
   const body = await res.text();
   if (!res.ok) throw new Error(`${name}: HTTP ${res.status} ${body.slice(0, 200)}`);
   const { result, error } = JSON.parse(body.slice(body.indexOf("{"), body.lastIndexOf("}") + 1));
   if (error) throw new Error(`${name}: ${error.message}`);
-  const text = result.content.map((c) => c.text ?? "").join("\n");
-  if (result.isError) throw new Error(`${name}: ${text}`);
+  return { text: result.content.map((c) => c.text ?? "").join("\n"), refused: !!result.isError };
+}
+
+/** What a tool answered; a call the app refused is an error of the step. */
+async function tool(token, name, args = {}) {
+  const { text, refused } = await call(token, name, args);
+  if (refused) throw new Error(`${name}: ${text}`);
   return text;
+}
+
+/** The names of a raw letter's attachments: RFC 2231 pieces (`filename*0*=utf-8''…`) joined and decoded. */
+function fileNames(raw) {
+  const names = [];
+  for (const [header] of raw.replace(/\r?\n[ \t]+/g, " ").matchAll(/^Content-Disposition:\s*attachment.*$/gim)) {
+    const plain = /filename="([^"]*)"/i.exec(header);
+    const pieces = [...header.matchAll(/filename\*(\d+)?\*?="?([^";]*)"?/gi)].sort((a, b) => Number(a[1] ?? 0) - Number(b[1] ?? 0));
+    names.push(plain ? plain[1] : decodeURIComponent(pieces.map((p) => p[2]).join("").replace(/^utf-8''/i, "")));
+  }
+  return names;
 }
 
 const portClosed = () => post("", "list_mailboxes", {}).then(() => false, (e) => e.cause?.code === "ECONNREFUSED");
@@ -75,7 +93,18 @@ export async function run() {
   // Within the plugin's page: the letter open behind the settings has buttons of the same names.
   const pressOnPage = async (text) =>
     d.click(await d.until(`button «${text}»`, () => d.xpath(`//section[@data-plugin='mcp']//button[normalize-space(.)=${JSON.stringify(text)}]`)));
-  const find = async () => JSON.parse(await tool(token, "search_letters", { query: `subject:"${subj}"` })).letters;
+  const find = async (subject = subj) => JSON.parse(await tool(token, "search_letters", { query: `subject:"${subject}"` })).letters;
+  const discardOpenDraft = async (subject) => {
+    await d.exec("document.querySelectorAll('.toasts .toast .close').forEach((b) => b.click())");
+    await d.click(await d.find(".compose [aria-label='Удалить черновик']"));
+    const asked = await d.until("discard question or closed", async () => {
+      if ((await d.findAll(".confirm")).length) return "question";
+      return (await d.findAll(".compose")).length === 0 ? "closed" : null;
+    });
+    if (asked === "question") await d.click(await d.until("confirm", () => d.find(".modal.confirm .btn.primary").catch(() => null)));
+    await composeClosed();
+    await d.until("draft gone", async () => helper("count", "Drafts", subject) === "0", 20000);
+  };
 
   await step("10.10", "«ИИ-агенты» выключены по умолчанию: порт закрыт, раздела нет", async () => {
     if (((await invoke("settings_get")).enabled_plugins ?? []).includes("mcp")) throw new Error("плагин включён на свежем профиле");
@@ -137,7 +166,7 @@ export async function run() {
 
   await step("10.10.5", "агент готовит ответ: черновик ждёт, окно открывает человек", async () => {
     const first = await tool(token, "write_draft", { reply_to: letter, text: "Добрый день!\n\nПравки посмотрел." });
-    const id = /with replaces (\S+)\.$/.exec(first)?.[1];
+    const id = /with replaces (\S+)\.(\n|$)/.exec(first)?.[1];
     if (!id) throw new Error(`ответ агенту: ${first}`);
     const text = `Claude Code подготовил ответ: «Re: ${subj}»`;
     await toastButton(text);
@@ -154,15 +183,59 @@ export async function run() {
     const subject = await d.exec("return document.querySelector('.compose .subject').value");
     if (subject !== `Re: ${subj}`) throw new Error(`тема: ${subject}`);
     await screenshot("mcp-draft-open");
+    await discardOpenDraft(subj);
+  });
+
+  await step("10.10.5.2", "агент готовит пересылку с файлом: черновик с вложением, в тосте получатель, ссылка на черновик", async () => {
+    const bill = `Счёт ${stamp.replaceAll(":", "")}`;
+    const fwd = `Fwd: ${bill}`;
+    helper("many-files", "INBOX", bill, "1");
+    const id = (await d.until("letter found", async () => (await find(bill))[0], 60000, 1000)).id;
+    const nobody = await call(token, "write_draft", { forward: id, text: "Посмотрите, пожалуйста." });
+    if (!nobody.refused || !nobody.text.includes("give to")) throw new Error(`пересылка без получателя: ${JSON.stringify(nobody)}`);
+    const answer = await tool(token, "write_draft", { forward: id, to: ["Анна <anna@example.org>"], text: "Посмотрите, пожалуйста." });
+    // The link is the last line, nothing after it: a dot glued to its `sig` would break the check.
+    const link = /\n(depesha:\/\/message\/\S+[?&]sig=[\w-]+)$/.exec(answer)?.[1];
+    if (!link) throw new Error(`ответ агенту: ${answer}`);
+    await toastButton("Claude Code подготовил пересылку для anna@example.org");
+    await screenshot("mcp-forward", { toasts: true });
+    if ((await d.findAll(".compose")).length) throw new Error("окно открылось само");
+    if (helper("count", "Drafts", fwd) !== "1") throw new Error("черновиков не один");
+    const raw = helper("raw", "Drafts", fwd);
+    const to = /^To:.*$/im.exec(raw.replace(/\r?\n[ \t]+/g, " "))?.[0] ?? "";
+    if (!to.includes("anna@example.org")) throw new Error(`кому: ${to}`);
+    const files = fileNames(raw);
+    if (files.length !== 1 || !files[0].startsWith("Скан договора поставки №1")) throw new Error(`файлы черновика: ${JSON.stringify(files)}`);
+    const plain = helper("plain", "Drafts", fwd);
+    for (const want of ["Посмотрите, пожалуйста.", "Строка 1 письма с акта сверки"]) if (!plain.includes(want)) throw new Error(`в черновике нет «${want}»: ${plain}`);
     await d.exec("document.querySelectorAll('.toasts .toast .close').forEach((b) => b.click())");
-    await d.click(await d.find(".compose [aria-label='Удалить черновик']"));
-    const asked = await d.until("discard question or closed", async () => {
-      if ((await d.findAll(".confirm")).length) return "question";
-      return (await d.findAll(".compose")).length === 0 ? "closed" : null;
-    });
-    if (asked === "question") await d.click(await d.until("confirm", () => d.find(".modal.confirm .btn.primary").catch(() => null)));
-    await composeClosed();
-    await d.until("draft gone", async () => helper("count", "Drafts", subj) === "0", 20000);
+    if ((await d.findAll(".compose")).length) throw new Error("окно письма открыто до ссылки");
+    // The desktop starts the app with the link; single-instance hands it to the running app over D-Bus and exits.
+    const second = spawn(app, [link], { env, detached: true, stdio: ["ignore", "ignore", "pipe"] });
+    let said = "";
+    second.stderr.on("data", (b) => (said = (said + b).slice(-500)));
+    let quit = false;
+    try {
+      quit = await Promise.race([exited(second).then(() => true), new Promise((r) => setTimeout(() => r(false), 10000))]);
+      if (!quit) throw new Error(`второй процесс не вышел за 10 с: открылось второе окно. ${said}`);
+      if (second.exitCode !== 0) throw new Error(`второй процесс вышел с ${second.exitCode ?? second.signalCode}: ${said}`);
+    } finally {
+      // A group that has exited may already carry another process's number.
+      if (!quit) killGroup(second);
+    }
+    // The link turns the window to the draft, a letter of Drafts; «Продолжить черновик» opens it to edit.
+    await d.until("the draft of the link", async () => (await textOf(".reader h1")).trim() === fwd, 20000);
+    if ((await d.findAll(".compose")).length) throw new Error("окно письма открылось без человека");
+    await screenshot("mcp-forward-link");
+    await d.button("Продолжить черновик");
+    await d.until("compose of the link", async () => {
+      if ((await d.findAll(".compose")).length !== 1) return false;
+      return (await d.exec("return document.querySelector('.compose .subject').value")) === fwd;
+    }, 20000);
+    await d.until("the file", async () => (await d.findAll(".compose .files .file")).length === 1, 15000);
+    await discardOpenDraft(fwd);
+    helper("delete", "INBOX", bill);
+    await openFolder("Входящие");
   });
 
   await step("10.10.6", "отозванный агент получает отказ, выключенный плагин закрывает порт", async () => {
