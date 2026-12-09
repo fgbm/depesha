@@ -5,6 +5,7 @@
 //
 //   const ews = await startFakeEws({ meetings: [{ subject, start, end, response: "Accept" }] });
 //   …the account's `ews.url` is ews.url…
+//   ews.failCalendar();   the next calendar view gets an error of Exchange
 //   await ews.stop();
 //
 // A meeting: `subject`, `start` and `end` (a Date, ms or an ISO instant), `allDay` (its ends are
@@ -119,6 +120,7 @@ function answer(op, body, meetings) {
 export async function startFakeEws({ meetings = [] } = {}) {
   const list = meetings.map((m, i) => ({ id: `AAMkMeeting${i + 1}`, uid: `040000008200E00074C5B7101A82E0080000000000000000000000000000000${i + 1}`, ...m }));
   const ops = [];
+  let refusals = 0;
   const server = createServer((req, res) => {
     const chunks = [];
     req.on("data", (c) => chunks.push(c));
@@ -132,7 +134,9 @@ export async function startFakeEws({ meetings = [] } = {}) {
       const body = Buffer.concat(chunks).toString("utf-8");
       const op = body.match(/<(?:\w+:)?Body[^>]*>\s*<(?:\w+:)?(\w+)/)?.[1] ?? "?";
       ops.push(op);
-      const reply = answer(op, body, list);
+      const refused = op === "FindItem" && refusals > 0 && body.includes("<m:CalendarView ");
+      if (refused) refusals--;
+      const reply = refused ? wrap(op, err(op, "ErrorServerBusy")) : answer(op, body, list);
       if (reply) return send(200, reply);
       console.error(`fake EWS: no answer for ${op}`);
       send(500, fault(op));
@@ -149,6 +153,10 @@ export async function startFakeEws({ meetings = [] } = {}) {
   return {
     url: `http://127.0.0.1:${port}/EWS/Exchange.asmx`,
     ops,
+    /** The next `times` calendar views get `ErrorServerBusy`; the mail folders are answered as before. */
+    failCalendar: (times = 1) => {
+      refusals = times;
+    },
     /** Closes the port and every open connection: the mailbox stops answering. */
     stop: () =>
       new Promise((resolve) => {

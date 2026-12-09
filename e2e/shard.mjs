@@ -18,6 +18,8 @@ export const SECTIONS = [
   { name: "list", weight: 123 },
   { name: "send", weight: 129 },
   { name: "typography", weight: 3 },
+  // Not yet from CI: 9 s locally, times the CI/local ratio of the setup steps (about 1.2).
+  { name: "calendar", weight: 12 },
   { name: "triage", weight: 66 },
   { name: "triage2", weight: 100 },
   { name: "sendlater", weight: 21 },
