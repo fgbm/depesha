@@ -506,7 +506,7 @@ describe("a line a plugin adds to the card", () => {
 });
 
 describe("the calendar's line about another meeting at that time", () => {
-  // A meeting still to come: the calendar says nothing about one that is over. 15:00–16:00 in Moscow.
+  // 15:00–16:00 in Moscow, still to come by the pinned clock: the calendar says nothing about a meeting that is over.
   const coming = () => notice({ events: [meeting({ start: wall({ year: 2030 }), end: wall({ year: 2030, hour: 16 }) })] });
   const utc = (hour: number, minute: number): ExchangeWall => ({ year: 2030, month: 11, day: 6, hour, minute, all_day: false, zone: "UTC", offset: 0 });
   const report: Event = {
@@ -540,8 +540,12 @@ describe("the calendar's line about another meeting at that time", () => {
     }
   }
 
-  beforeEach(() => backend.mockClear());
+  beforeEach(() => {
+    backend.mockClear();
+    vi.setSystemTime(new Date("2030-11-01T00:00:00Z"));
+  });
   afterEach(() => {
+    vi.useRealTimers();
     registry.removeOwner("calendar");
     registry.removeOwner("test");
   });
