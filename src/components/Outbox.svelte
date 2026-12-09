@@ -33,13 +33,14 @@
             {t("outbox.sending")}
           {:else if item.failed}
             {t("outbox.failed")}
-          {:else if item.attempts === 0 && item.next_attempt - item.created > 60}
+          {:else if item.attempts === 0 && (item.by || item.next_attempt - item.created > 60)}
             {t("outbox.scheduled", { when: when(item.next_attempt) })}
           {:else if item.attempts > 0}
             {t("outbox.attempt", { n: item.attempts + 1, when: shortDateTime(item.next_attempt) })}
           {:else}
             {t("outbox.sending")}
           {/if}
+          {#if item.by}· {item.by}{/if}
         </div>
       </div>
       <div class="actions">

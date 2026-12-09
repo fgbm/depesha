@@ -259,7 +259,7 @@ async fn outbox_holds_a_letter_whose_server_closed_before_confirming_delivery() 
     }))
     .unwrap();
     let id = store
-        .outbox_add(&account.id, &draft(), 1, 1, 0, &Default::default())
+        .outbox_add(&account.id, &draft(), 1, 1, 0, &Default::default(), None)
         .unwrap();
     let item = store.outbox().unwrap().remove(0);
     let mut sender = OutboxSender {
@@ -326,7 +326,7 @@ async fn hidden_recipients_are_in_neither_the_letter_sent_nor_its_copy() {
     let bcc = message::bcc(&saved);
     assert_eq!(bcc, [hidden]);
     store
-        .outbox_add("a", &Draft { bcc, ..draft() }, 1, 1, 0, &Default::default())
+        .outbox_add("a", &Draft { bcc, ..draft() }, 1, 1, 0, &Default::default(), None)
         .unwrap();
     let item = store.outbox().unwrap().remove(0);
     let mut sender = OutboxSender {
@@ -362,7 +362,9 @@ async fn hidden_recipients_are_in_neither_the_letter_sent_nor_its_copy() {
 #[tokio::test]
 async fn a_letter_tried_again_goes_with_the_same_message_id() {
     let store = Store::open_in_memory().unwrap();
-    store.outbox_add("a", &draft(), 1, 1, 0, &Default::default()).unwrap();
+    store
+        .outbox_add("a", &draft(), 1, 1, 0, &Default::default(), None)
+        .unwrap();
     let mut ids = Vec::new();
     for script in [Script::FinalReply("451 try again\r\n"), Script::Accept] {
         let (port, seen) = fake_exchange(script).await;

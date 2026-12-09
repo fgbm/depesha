@@ -397,7 +397,7 @@ mod tests {
             ..Default::default()
         };
         // Leaves after the undo delay: the letter is marked now, and goes to wait.
-        let item = store.outbox_add("a", &draft, 1_000, 1_010, 0, &park).unwrap();
+        let item = store.outbox_add("a", &draft, 1_000, 1_010, 0, &park, None).unwrap();
         let r = row(&store, id);
         assert_eq!(
             r.outgoing,
@@ -420,7 +420,7 @@ mod tests {
 
         // Sent later: no mark until it leaves, and the letter stays where it is.
         let item = store
-            .outbox_add("a", &draft, 1_000, 90_000, 0, &FollowupPlan::default())
+            .outbox_add("a", &draft, 1_000, 90_000, 0, &FollowupPlan::default(), None)
             .unwrap();
         let r = row(&store, id);
         assert_eq!(

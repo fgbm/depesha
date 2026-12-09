@@ -274,7 +274,7 @@ mod tests {
     fn a_sent_letter_leaves_its_copy_in_place_of_its_outbox_row() {
         let store = Store::open_in_memory().unwrap();
         let id = store
-            .outbox_add("a", &Default::default(), 1, 1, 0, &Default::default())
+            .outbox_add("a", &Default::default(), 1, 1, 0, &Default::default(), None)
             .unwrap();
         store.outbox_sent_with_copy(id, &copy(b"raw")).unwrap();
         assert!(store.outbox().unwrap().is_empty(), "the letter is not sent twice");
@@ -288,7 +288,7 @@ mod tests {
     fn a_copy_waits_for_its_time_and_goes_only_when_filed() {
         let store = Store::open_in_memory().unwrap();
         let id = store
-            .outbox_add("a", &Default::default(), 1, 1, 0, &Default::default())
+            .outbox_add("a", &Default::default(), 1, 1, 0, &Default::default(), None)
             .unwrap();
         let copy_id = store.outbox_sent_with_copy(id, &copy(b"raw")).unwrap();
         assert_eq!(store.sent_copies_due(0).unwrap().len(), 1, "due at once");
@@ -305,7 +305,7 @@ mod tests {
     fn a_refused_copy_is_held_until_the_user_resumes_it() {
         let store = Store::open_in_memory().unwrap();
         let id = store
-            .outbox_add("a", &Default::default(), 1, 1, 0, &Default::default())
+            .outbox_add("a", &Default::default(), 1, 1, 0, &Default::default(), None)
             .unwrap();
         let copy_id = store.outbox_sent_with_copy(id, &copy(b"raw")).unwrap();
         store.sent_copy_refused(copy_id, 100, "full", false).unwrap();
@@ -365,7 +365,7 @@ mod tests {
         {
             let store = Store::open(&path).unwrap();
             let id = store
-                .outbox_add("a", &Default::default(), 1, 1, 0, &Default::default())
+                .outbox_add("a", &Default::default(), 1, 1, 0, &Default::default(), None)
                 .unwrap();
             store.outbox_sent_with_copy(id, &copy(b"raw")).unwrap();
         }

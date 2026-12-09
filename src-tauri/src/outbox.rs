@@ -721,7 +721,9 @@ mod tests {
             attachments: vec![file("a.txt", b"one"), file("a.txt", b"two!")],
             ..Default::default()
         };
-        let id = store.outbox_add("a", &draft, 1, 100, 0, &Default::default()).unwrap();
+        let id = store
+            .outbox_add("a", &draft, 1, 100, 0, &Default::default(), None)
+            .unwrap();
         (store, id, dir)
     }
 
@@ -918,7 +920,7 @@ mod tests {
     fn a_pending_resend_is_honoured_once_the_attempt_in_flight_settles() {
         let store = depesha_core::store::Store::open_in_memory().unwrap();
         let id = store
-            .outbox_add("a", &Default::default(), 1, 100, 0, &Default::default())
+            .outbox_add("a", &Default::default(), 1, 100, 0, &Default::default(), None)
             .unwrap();
         // The round claims the letter: it is on the wire.
         assert!(store.outbox_sending(id, 100).unwrap().is_some());

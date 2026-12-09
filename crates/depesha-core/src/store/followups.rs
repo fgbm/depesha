@@ -1106,7 +1106,9 @@ mod tests {
             park: None,
             archive: Some(true),
         };
-        store.outbox_add("a", &Draft::default(), 1, 1, 3_600, &plan).unwrap();
+        store
+            .outbox_add("a", &Draft::default(), 1, 1, 3_600, &plan, None)
+            .unwrap();
         let item = &store.outbox().unwrap()[0];
         assert_eq!((item.followup_secs, &item.followup), (3_600, &plan));
     }

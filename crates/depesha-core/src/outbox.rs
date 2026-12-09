@@ -549,7 +549,7 @@ mod tests {
             ..Draft::default()
         };
         let id = store
-            .outbox_add("a", &draft, 1, at, followup_secs, &FollowupPlan::default())
+            .outbox_add("a", &draft, 1, at, followup_secs, &FollowupPlan::default(), None)
             .unwrap();
         store.outbox().unwrap().into_iter().find(|i| i.id == id).unwrap()
     }
@@ -581,7 +581,7 @@ mod tests {
     /// A letter sent, its copy kept; the outbox row is gone.
     fn sent(store: &Store) -> SentCopy {
         let id = store
-            .outbox_add("a", &Default::default(), 1, 1, 0, &Default::default())
+            .outbox_add("a", &Default::default(), 1, 1, 0, &Default::default(), None)
             .unwrap();
         store
             .outbox_sent_with_copy(
@@ -602,7 +602,7 @@ mod tests {
 
     fn sent_pending(store: &Store) -> SentCopy {
         let id = store
-            .outbox_add("a", &Default::default(), 1, 1, 0, &Default::default())
+            .outbox_add("a", &Default::default(), 1, 1, 0, &Default::default(), None)
             .unwrap();
         let item = store.outbox().unwrap().remove(0);
         store
@@ -972,6 +972,7 @@ mod tests {
             created: 0,
             followup_secs: 0,
             followup: FollowupPlan::default(),
+            by: None,
         }
     }
 

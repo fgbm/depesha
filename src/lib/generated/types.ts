@@ -859,7 +859,11 @@ followup_secs: number,
 /**
  * Remaining fields of the wait plan.
  */
-followup: FollowupPlan, };
+followup: FollowupPlan, 
+/**
+ * Name of the agent that queued the letter; `None` when the user did.
+ */
+by: string | null, };
 
 export type Outgoing = { act: Act, 
 /**

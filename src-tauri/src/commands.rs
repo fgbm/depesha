@@ -2445,7 +2445,7 @@ pub async fn unsubscribe(state: St<'_>, id: i64, way: String) -> CmdResult<Unsub
             let now = chrono::Utc::now().timestamp();
             state
                 .store
-                .outbox_add(&account.id, &draft, now, now, 0, &FollowupPlan::default())?;
+                .outbox_add(&account.id, &draft, now, now, 0, &FollowupPlan::default(), None)?;
             state.outbox_notify.notify_one();
             state.emit("outbox-changed", serde_json::json!({}));
             Ok(Unsubscribed::MailSent { to })
@@ -3704,7 +3704,8 @@ pub struct Queued {
 /// the undo delay from the settings. `followup_secs` (or the older `followup_days`)
 /// asks for a reminder when no answer comes that long after sending; `followup` says the
 /// rest of that wait: a deadline, repeats, the awaited recipient, the choice's name.
-/// `discard_draft` removes the server draft it came from.
+/// `discard_draft` removes the server draft it came from. `by` names the agent that queues the
+/// letter; the user's own letters pass nothing.
 #[tauri::command]
 #[allow(
     clippy::too_many_arguments,
@@ -3721,6 +3722,7 @@ pub async fn send(
     followup_days: Option<u32>,
     followup_secs: Option<i64>,
     followup: Option<FollowupPlan>,
+    by: Option<String>,
 ) -> CmdResult<Queued> {
     let account = state.account(&account_id)?;
     let draft = resolve(&state, window.label(), draft).await?;
@@ -3735,9 +3737,10 @@ pub async fn send(
     let (park, archive) = depesha_core::waiting::decide(&state.store, &account, &draft, followup_secs, &followup)?;
     followup.park = Some(park);
     followup.archive = Some(archive);
+    let by = by.as_deref().map(str::trim).filter(|b| !b.is_empty());
     let id = state
         .store
-        .outbox_add(&account.id, &draft, now, at, followup_secs, &followup)?;
+        .outbox_add(&account.id, &draft, now, at, followup_secs, &followup, by)?;
     state.outbox_notify.notify_one();
     state.emit("outbox-changed", serde_json::json!({}));
     if let Some(d) = discard_draft {

@@ -237,7 +237,7 @@ impl Outbox {
 
     fn queue(&self, draft: Draft) {
         self.store
-            .outbox_add("a", &draft, 1, 1, 0, &Default::default())
+            .outbox_add("a", &draft, 1, 1, 0, &Default::default(), None)
             .unwrap();
     }
 

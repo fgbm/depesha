@@ -231,8 +231,9 @@ export const api = {
   /** A letter in Markdown as the HTML it goes out as. */
   markdownHtml: (text: string) => call<string>("markdown_html", { text }),
   openLink: (url: string) => call<void>("open_link", { url }),
-  send: (accountId: string, draft: ComposeDraft, discardDraft: number | null, discardMessageId: string | null, at: number | null, followupSecs: number | null, followup: FollowupPlan | null = null) =>
-    call<{ id: number; at: number }>("send", { accountId, draft: wireDraft(draft), discardDraft, discardMessageId, at, followupSecs, followup }),
+  /** `by` names the agent that queues the letter; the user's own letters leave it null. */
+  send: (accountId: string, draft: ComposeDraft, discardDraft: number | null, discardMessageId: string | null, at: number | null, followupSecs: number | null, followup: FollowupPlan | null = null, by: string | null = null) =>
+    call<{ id: number; at: number }>("send", { accountId, draft: wireDraft(draft), discardDraft, discardMessageId, at, followupSecs, followup, by }),
   draftSave: (accountId: string, draft: ComposeDraft, replace: number | null, replaceMessageId: string | null, localId: string | null = null) =>
     call<{ id: number; message_id: string | null } | null>("draft_save", { accountId, draft: wireDraft(draft), replace, replaceMessageId, localId, generation: draftGeneration }),
   draftDiscard: (accountId: string, id: number, messageId: string | null) => call<void>("draft_discard", { accountId, id, messageId }),

@@ -43,6 +43,7 @@ const item = (id: number, over: Partial<OutboxItem> = {}): OutboxItem => ({
   created: 1,
   followup_secs: 0,
   followup: {} as OutboxItem["followup"],
+  by: null,
   ...over,
 });
 
@@ -113,6 +114,27 @@ describe("a letter already on the wire", () => {
     show([item(9, { attempts: 1, sending_started: 0, next_attempt: 10 })]);
     const sendNow = [...target.querySelectorAll("button")].find((b) => b.textContent?.trim() === "Отправить сейчас");
     expect(sendNow?.disabled).toBe(false);
+  });
+});
+
+describe("a letter an agent queued", () => {
+  const now = Math.floor(Date.now() / 1000);
+  const status = () => target.querySelector(".item .main > .muted.small:last-child")?.textContent?.trim();
+
+  it("is scheduled under the agent's name even within a minute", () => {
+    show([item(11, { by: "Claude Code", created: now, next_attempt: now + 60 })]);
+    expect(status()).toMatch(/^Запланировано: отправится .+ · Claude Code$/);
+  });
+
+  it("keeps the agent's name after a failed attempt", () => {
+    show([item(12, { by: "Claude Code", attempts: 1, created: now, next_attempt: now + 60 })]);
+    expect(status()).toMatch(/^Попытка .+ · Claude Code$/);
+  });
+
+  it("leaves the user's own letter as it was", () => {
+    show([item(13, { created: now, next_attempt: now + 60 })]);
+    expect(status()).toBe("Отправляется…");
+    expect(target.textContent).not.toContain(" · Claude Code");
   });
 });
 

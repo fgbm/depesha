@@ -794,6 +794,7 @@ mod tests {
             created: 0,
             followup_secs: secs,
             followup: plan,
+            by: None,
         }
     }
 

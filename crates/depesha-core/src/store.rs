@@ -98,6 +98,7 @@ const MIGRATIONS: &[Step] = &[
     v32_outbox_message_id,
     v33_outbox_possibly_sent,
     ews_sync::v34_ews_sync_state,
+    v35_outbox_queued_by,
 ];
 
 /// Tables as step 1 creates them; later columns are added by their steps. Caches of the
@@ -555,6 +556,12 @@ fn v33_outbox_possibly_sent(conn: &Connection) -> Result<()> {
     Ok(())
 }
 
+/// 35: the name of an agent that queued a letter; the user's own letters have none.
+fn v35_outbox_queued_by(conn: &Connection) -> Result<()> {
+    add_column(conn, "outbox", "queued_by", "TEXT")?;
+    Ok(())
+}
+
 /// Counts again the rows of `threads` that match `which`, `{0}` standing for the table.
 fn count_threads(which: &str) -> String {
     let rows = which.replace("{0}", "");
@@ -696,6 +703,9 @@ pub struct OutboxItem {
     pub followup_secs: i64,
     /// Remaining fields of the wait plan.
     pub followup: FollowupPlan,
+    /// Name of the agent that queued the letter; `None` when the user did.
+    #[serde(default)]
+    pub by: Option<String>,
 }
 
 /// A queued letter taken to be sent.
@@ -2943,6 +2953,8 @@ impl Store {
 
     /// Queues a message to go out at `at` (now, after the undo delay, or a scheduled time).
     /// `followup_secs`: wait for an answer and remind that long after sending, as `followup` asks.
+    /// `by`: the agent that queues it, `None` for the user.
+    #[allow(clippy::too_many_arguments, reason = "one queued letter, each argument a column")]
     pub fn outbox_add(
         &self,
         account_id: &str,
@@ -2951,14 +2963,15 @@ impl Store {
         at: i64,
         followup_secs: i64,
         followup: &FollowupPlan,
+        by: Option<&str>,
     ) -> Result<i64> {
         let json = serde_json::to_string(draft).map_err(|e| crate::Error::Compose(e.to_string()))?;
         let acts = draft.acts_on.as_ref().filter(|a| a.account_id == account_id);
         Ok(self.conn().query_row(
             "INSERT INTO outbox (account_id, draft, next_attempt, created, followup_secs,
                 followup_deadline_secs, followup_repeat_secs, followup_expect, followup_kind,
-                followup_due_at, followup_deadline_at, acts_on, acts_kind, followup_park, followup_archive)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15) RETURNING id",
+                followup_due_at, followup_deadline_at, acts_on, acts_kind, followup_park, followup_archive, queued_by)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16) RETURNING id",
             params![
                 account_id,
                 json,
@@ -2974,7 +2987,8 @@ impl Store {
                 acts.map(|a| a.message_id.trim_matches(['<', '>'])),
                 acts.map(|a| a.act.as_str()),
                 followup.park,
-                followup.archive
+                followup.archive,
+                by
             ],
             |r| r.get(0),
         )?)
@@ -2985,7 +2999,7 @@ impl Store {
         let mut stmt = conn.prepare(
             "SELECT id, account_id, draft, attempts, next_attempt, last_error, failed, sending_started, created, followup_secs,
                 followup_deadline_secs, followup_repeat_secs, followup_expect, followup_kind,
-                followup_due_at, followup_deadline_at, followup_park, followup_archive, possibly_sent
+                followup_due_at, followup_deadline_at, followup_park, followup_archive, possibly_sent, queued_by
              FROM outbox ORDER BY next_attempt, id",
         )?;
         // A draft that does not parse is not sent as a blank letter and is not hidden: the row
@@ -3024,6 +3038,7 @@ impl Store {
                         park: r.get(16)?,
                         archive: r.get(17)?,
                     },
+                    by: r.get(19)?,
                 })
             })?
             .collect::<rusqlite::Result<_>>()?;
@@ -4527,7 +4542,7 @@ mod tests {
     fn a_send_started_is_remembered_until_it_ends() {
         let store = mailbox();
         let id = store
-            .outbox_add("a", &Draft::default(), 100, 100, 0, &FollowupPlan::default())
+            .outbox_add("a", &Draft::default(), 100, 100, 0, &FollowupPlan::default(), None)
             .unwrap();
         // Marked as sending: a restart reading the cache can see the send was cut short.
         assert!(store.outbox_sending(id, 150).unwrap().is_some());
@@ -4551,13 +4566,27 @@ mod tests {
         );
     }
 
+    #[test]
+    fn an_outbox_letter_keeps_the_agent_that_queued_it() {
+        let store = mailbox();
+        let plan = FollowupPlan::default();
+        store
+            .outbox_add("a", &Draft::default(), 100, 100, 0, &plan, Some("Claude Code"))
+            .unwrap();
+        store
+            .outbox_add("a", &Draft::default(), 100, 200, 0, &plan, None)
+            .unwrap();
+        let by: Vec<Option<String>> = store.outbox().unwrap().into_iter().map(|i| i.by).collect();
+        assert_eq!(by, [Some("Claude Code".to_owned()), None]);
+    }
+
     /// A letter on the wire and a letter that is no longer there are told apart: only the
     /// first is worth remembering a «send now» for, since nothing will settle for the second.
     #[test]
     fn a_send_now_tells_a_letter_gone_from_one_on_the_wire() {
         let store = mailbox();
         let id = store
-            .outbox_add("a", &Draft::default(), 100, 100, 0, &FollowupPlan::default())
+            .outbox_add("a", &Draft::default(), 100, 100, 0, &FollowupPlan::default(), None)
             .unwrap();
         assert_eq!(store.outbox_requeue(id + 1, 100).unwrap(), Requeued::Gone);
         store.outbox_sending(id, 100).unwrap();
@@ -6081,6 +6110,22 @@ mod tests {
     }
 
     #[test]
+    fn an_outbox_letter_queued_before_agents_could_queue_is_the_users() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("mail.sqlite");
+        {
+            let mut conn = Connection::open(&path).unwrap();
+            migrate(&mut conn, &MIGRATIONS[..34]).unwrap();
+            conn.execute_batch(
+                "INSERT INTO outbox (account_id, draft, next_attempt, created) VALUES ('a', '{}', 1, 1);",
+            )
+            .unwrap();
+        }
+        let store = Store::open(&path).unwrap();
+        assert_eq!(store.outbox().unwrap()[0].by, None);
+    }
+
+    #[test]
     fn a_failed_step_changes_nothing_and_the_next_start_goes_on() {
         fn broken(conn: &Connection) -> Result<()> {
             conn.execute_batch("ALTER TABLE messages ADD COLUMN doomed TEXT")?;
@@ -6269,10 +6314,10 @@ mod tests {
                 .queue_meeting_answer(account, "<n@x>", crate::calendar::Answer::Declined, 1)
                 .unwrap();
             store
-                .outbox_add(account, &Draft::default(), 1, 1, 0, &FollowupPlan::default())
+                .outbox_add(account, &Draft::default(), 1, 1, 0, &FollowupPlan::default(), None)
                 .unwrap();
             let sent = store
-                .outbox_add(account, &Draft::default(), 1, 1, 0, &FollowupPlan::default())
+                .outbox_add(account, &Draft::default(), 1, 1, 0, &FollowupPlan::default(), None)
                 .unwrap();
             store
                 .outbox_sent_with_copy(

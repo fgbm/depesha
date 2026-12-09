@@ -585,6 +585,7 @@ mod tests {
             created: 0,
             followup_secs: 0,
             followup: FollowupPlan::default(),
+            by: None,
         }
     }
 

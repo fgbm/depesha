@@ -91,7 +91,7 @@ mod tests {
 
     fn broken_draft(store: &Store) -> i64 {
         let id = store
-            .outbox_add("a", &Draft::default(), 100, 100, 0, &FollowupPlan::default())
+            .outbox_add("a", &Draft::default(), 100, 100, 0, &FollowupPlan::default(), None)
             .unwrap();
         store
             .conn()
@@ -158,9 +158,9 @@ mod tests {
             park: Some(true),
             ..Default::default()
         };
-        let bad = store.outbox_add("a", &draft, 1_000, 1_010, 0, &park).unwrap();
+        let bad = store.outbox_add("a", &draft, 1_000, 1_010, 0, &park, None).unwrap();
         let good = store
-            .outbox_add("a", &Draft::default(), 100, 100, 0, &FollowupPlan::default())
+            .outbox_add("a", &Draft::default(), 100, 100, 0, &FollowupPlan::default(), None)
             .unwrap();
         assert!(
             store.get(letter).unwrap().unwrap().outgoing.is_some(),
@@ -237,7 +237,7 @@ mod tests {
     fn a_failed_letter_that_can_be_read_is_not_discarded() {
         let store = mailbox();
         let id = store
-            .outbox_add("a", &Draft::default(), 100, 100, 0, &FollowupPlan::default())
+            .outbox_add("a", &Draft::default(), 100, 100, 0, &FollowupPlan::default(), None)
             .unwrap();
         store.outbox_retry_later(id, 200, "no such user", true).unwrap();
         assert!(store.outbox().unwrap()[0].failed);
@@ -250,7 +250,7 @@ mod tests {
         let store = mailbox();
         let bad = broken_draft(&store);
         let fine = store
-            .outbox_add("a", &Draft::default(), 100, 100, 0, &FollowupPlan::default())
+            .outbox_add("a", &Draft::default(), 100, 100, 0, &FollowupPlan::default(), None)
             .unwrap();
         assert!(
             !store.outbox_discard(bad).unwrap(),
@@ -273,12 +273,12 @@ mod tests {
             ..Default::default()
         };
         let a = store
-            .outbox_add("a", &draft, 100, 100, 0, &FollowupPlan::default())
+            .outbox_add("a", &draft, 100, 100, 0, &FollowupPlan::default(), None)
             .unwrap();
         assert_eq!(store.outbox_remove(a).unwrap().unwrap().subject, "Счёт");
         assert_eq!(rows(&store, "outbox"), 0);
         let b = store
-            .outbox_add("a", &draft, 100, 100, 0, &FollowupPlan::default())
+            .outbox_add("a", &draft, 100, 100, 0, &FollowupPlan::default(), None)
             .unwrap();
         assert!(matches!(store.outbox_withdraw(b).unwrap(), crate::store::Withdrawn::Draft(d) if d.subject == "Счёт"));
         assert_eq!(rows(&store, "outbox"), 0);
@@ -363,7 +363,7 @@ mod tests {
     fn a_sent_copy_with_a_pending_that_does_not_parse_is_still_listed() {
         let store = Store::open_in_memory().unwrap();
         let out = store
-            .outbox_add("a", &Draft::default(), 1, 1, 0, &FollowupPlan::default())
+            .outbox_add("a", &Draft::default(), 1, 1, 0, &FollowupPlan::default(), None)
             .unwrap();
         let id = store
             .outbox_sent_with_copy(

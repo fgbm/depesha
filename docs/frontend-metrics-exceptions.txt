@@ -13,7 +13,7 @@ component	src/components/account/FoldersTable.svelte	187	строка импор
 component	src/components/sidebar/FavouriteRow.svelte	86	строка импорта labels вместо проброса app.labels (#140, шаг 2); строка избранного принимает брошенное письмо: подсветка drop, pointerenter и pointerleave
 component	src/components/sidebar/FolderRow.svelte	116	строка импорта labels вместо проброса app.labels (#140, шаг 2); строка папки принимает брошенное письмо: data-account, подсветка drop, pointerenter и pointerleave
 component	src/components/sidebar/Labels.svelte	61	строка импорта labels вместо проброса app.labels (#140, шаг 2)
-component	src/components/Outbox.svelte	97	ветка {#if item.broken} выбирает строку повреждённого письма; сама строка вынесена в OutboxBroken.svelte (#146); «Отправляется…» и недоступная «Отправить сейчас» показываются по sending_started, а не только по attempts (#173); -webkit-user-select рядом с user-select: текст ошибки копируется и в WebKitGTK
+component	src/components/Outbox.svelte	98	ветка {#if item.broken} выбирает строку повреждённого письма; сама строка вынесена в OutboxBroken.svelte (#146); «Отправляется…» и недоступная «Отправить сейчас» показываются по sending_started, а не только по attempts (#173); -webkit-user-select рядом с user-select: текст ошибки копируется и в WebKitGTK; строка с именем агента, поставившего письмо в очередь (#57)
 function	plugins/followups/fixtures.ts::letter	38	типы теперь из Rust (#143): фикстура называет каждое поле, которое бэкенд присылает всегда; поле meeting_answer строки письма (0.8.24)
 function	plugins/snooze/index.test.ts::fakeContext	45	типы теперь из Rust (#143): фикстура называет каждое поле, которое бэкенд присылает всегда
 function	src/lib/compose.test.ts::msg	40	типы теперь из Rust (#143): фикстура называет каждое поле, которое бэкенд присылает всегда; поля why_unverified (#167) и server_checks_sender (0.8.13, 5.1 Б)
@@ -92,7 +92,7 @@ function	src/components/RichEditor.svelte::onkeydown	14	таблица заме�
 function	src/lib/list.svelte.ts::withTail	7	При смене письма-представителя строка переписки сохраняет свой ключ во время обновления списка (0.8.21).
 function	src/lib/compose.ts::fromDraft	33	скрытая копия черновика: нужна и письму, и правилу, по которому адрес автора в «Кому» считается заглушкой
 function	src/components/Compose.client.test.ts::open	14	тест окна с заполненной скрытой копией
-function	src/components/Outbox.test.ts::item	28	новое поле possibly_sent в образце строки очереди
+function	src/components/Outbox.test.ts::item	29	новое поле possibly_sent в образце строки очереди; поле by — агент, поставивший письмо в очередь (#57)
 component	src/components/viewer/ImageView.svelte	87	класс copyable у картинки: по нему меню движка копирует её (#206)
 component	src/components/account/GeneralSection.svelte	31	порядок избранного на странице ящика (#199): импорт FavouritesField и его строка
 component	src/components/reader/MeetingCard.svelte	562	ответы на приглашение (0.8.24): три кнопки, строка «Вы приняли» с «Изменить», «⋯» с действиями файла и строка о прежнем ответе; прежний ряд кнопок остаётся для ящиков без ответа
