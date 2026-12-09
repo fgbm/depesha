@@ -92,6 +92,27 @@ describe("the toast about deleted drafts", () => {
   });
 });
 
+describe("the toast about letters deleted permanently", () => {
+  const erased = (letters: number, lang: "ru" | "en" = "ru") => {
+    follow(ctxOf(lang));
+    handlers["mcp-erased"]!({ client: "Codex", letters });
+    return toast.mock.calls.at(-1)!;
+  };
+
+  it("counts the letters with the right form, without a way back", () => {
+    expect([1, 3, 5, 21].map((n) => erased(n))).toEqual([
+      ["Codex удалил насовсем 1 письмо"],
+      ["Codex удалил насовсем 3 письма"],
+      ["Codex удалил насовсем 5 писем"],
+      ["Codex удалил насовсем 21 письмо"],
+    ]);
+  });
+
+  it("speaks English", () => {
+    expect([1, 2].map((n) => erased(n, "en")[0])).toEqual(["Codex deleted 1 letter permanently", "Codex deleted 2 letters permanently"]);
+  });
+});
+
 describe("taking back from the toast", () => {
   it("asks the backend once, says so, and reads the journal again", async () => {
     tell(moved({ action: 7 }))[1].action.run();

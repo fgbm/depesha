@@ -16,7 +16,7 @@ use rmcp::{
 
 use crate::{
     access::{Grant, Right},
-    changing::{DeleteArgs, MarkArgs, MoveArgs, SnoozeArgs, UndoArgs},
+    changing::{DeleteArgs, ForeverArgs, MarkArgs, MoveArgs, SnoozeArgs, UndoArgs},
     drafting::DraftArgs,
     host::{Call, Host, Outcome},
     reading::{AttachmentArgs, Env, LetterArgs, Note, SearchArgs, ThreadArgs, done},
@@ -35,6 +35,7 @@ const RIGHTS: &[(&str, Right)] = &[
     ("undo", Right::Order),
     ("write_draft", Right::Drafts),
     ("delete_drafts", Right::Drafts),
+    ("delete_forever", Right::DeleteForever),
 ];
 
 const CALL_LIMIT: Duration = Duration::from_secs(120);
@@ -79,12 +80,17 @@ fn now() -> i64 {
         .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
 }
 
-// The app waits 5 minutes for the user's answer: QUESTION_WAIT.
+// Both: the app waits 5 minutes for the user's answer, QUESTION_WAIT.
 const DELETE_DESCRIPTION: &str = "Delete drafts: they go to the Trash, as when the user deletes a draft. Up to 50 \
 drafts at once; every id must be a draft, and one wrong id refuses the whole call. Drafts you wrote since Depesha \
 started go at once. Deleting any other draft needs the right to others' drafts and the user's yes in Depesha: the \
 call then waits up to 5 minutes for the answer, and nothing is deleted without it. Let your tool timeout allow \
 those 5 minutes: a cancelled call withdraws the question. A draft the user has open cannot be deleted.";
+const FOREVER_DESCRIPTION: &str = "Delete letters for good: they do not go to the Trash, and nothing can take them \
+back. Every call asks the user in Depesha and waits up to 5 minutes for the answer; nothing is deleted without the \
+user's yes. Let your tool timeout allow those 5 minutes: a cancelled call withdraws the question. Up to 50 letters \
+of one folder of one mailbox at a time; one wrong id refuses the whole call. Drafts are deleted with delete_drafts. \
+Letters in the Trash and Spam are not visible to you.";
 
 const SEARCH_DESCRIPTION: &str = "Search the user's letters, newest first. Query operators: from: to: subject: \
 in:<folder or inbox|sent|drafts|archive> label: is:unread is:flagged is:important has:attachment \
@@ -247,6 +253,19 @@ impl Tools {
     ) -> Result<CallToolResult, ErrorData> {
         Ok(done(self.env(&context)?.delete_drafts(args).await))
     }
+
+    #[tool(
+        title = "Delete letters for good",
+        description = FOREVER_DESCRIPTION,
+        annotations(destructive_hint = true, open_world_hint = false)
+    )]
+    async fn delete_forever(
+        &self,
+        Parameters(args): Parameters<ForeverArgs>,
+        context: RequestContext<RoleServer>,
+    ) -> Result<CallToolResult, ErrorData> {
+        Ok(done(self.env(&context)?.delete_forever(args).await))
+    }
 }
 
 impl ServerHandler for Tools {
@@ -383,13 +402,14 @@ mod tests {
             ("undo", Right::Order),
             ("write_draft", Right::Drafts),
             ("delete_drafts", Right::Drafts),
+            ("delete_forever", Right::DeleteForever),
         ];
         assert_eq!(RIGHTS, expected);
     }
 
     #[test]
-    fn the_tools_that_may_move_a_draft_to_the_trash_are_destructive() {
-        for name in ["write_draft", "delete_drafts"] {
+    fn the_tools_that_delete_are_destructive() {
+        for name in ["write_draft", "delete_drafts", "delete_forever"] {
             let tool = Tools::tool_router()
                 .list_all()
                 .into_iter()

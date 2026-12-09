@@ -12,10 +12,8 @@ use serde_json::{Value, json};
 use tokio::sync::oneshot;
 
 use super::PAUSED;
-use super::changes::{
-    self, CHANGED_MEANWHILE, INTERRUPTED, REVOKED, Toast, app_state, running, still_member, still_there, unchanged,
-};
-use super::questions::{self, Answer, Question};
+use super::changes::{self, CHANGED_MEANWHILE, INTERRUPTED, Toast, app_state, running, still_there};
+use super::questions::{self, Question, checked_again};
 use crate::state::{AppState, lock};
 
 const WRITTEN_MAX: usize = 100;
@@ -205,7 +203,7 @@ async fn run(app: &tauri::AppHandle, client: &Grant, letter: NewLetter) -> Resul
 /// The draft of another, once the copy that replaces it is saved; a failed move leaves it in Drafts.
 async fn trash_replaced(app: &tauri::AppHandle, state: &AppState, client: &Grant, old: MessageRow) -> OldDraft {
     let rows = vec![old];
-    let moved = match checked_again(state, client, &rows) {
+    let moved = match checked_again(state, client, &rows, OPEN_TO_DELETE) {
         // The window's toast of the draft tells of the move.
         Ok(()) => trash(app, state, client, rows, Toast::Silent).await,
         Err(why) => Err(why),
@@ -255,14 +253,8 @@ async fn delete_now(
     let others = others(&lock(&state.mcp.written), &state.clearing.open_ids(), client, &rows)
         .map_err(|why| NotDone::Refused(why.to_owned()))?;
     if others > 0 {
-        let asked = questions::ask(&state, client, Question::delete_drafts(&rows), cancelled).await;
-        match asked.map_err(|why| NotDone::Refused(why.to_owned()))? {
-            Answer::Allowed => {}
-            Answer::Declined => return Err(NotDone::Declined),
-            Answer::Unanswered => return Err(NotDone::Unanswered),
-        }
-        // The user may have taken the time to change the mail.
-        checked_again(&state, client, &rows)?;
+        let what = Question::delete_drafts(&rows);
+        questions::allowed(&state, client, what, &rows, cancelled, OPEN_TO_DELETE).await?;
     }
     Ok(trash(app, &state, client, rows, Toast::Drafts).await?)
 }
@@ -283,39 +275,6 @@ async fn trash(
         }
     }
     Ok(changed)
-}
-
-/// The client and the drafts are as they were when the user was asked or the agent called;
-/// `fresh` is how the cache has the drafts now.
-fn as_asked(member: bool, asked: &[MessageRow], fresh: &[MessageRow], open: &[i64]) -> Result<(), &'static str> {
-    if !member {
-        return Err(REVOKED);
-    }
-    // The question named the drafts by their subjects.
-    let same = |row: &MessageRow| {
-        let now = fresh.iter().find(|f| f.id == row.id);
-        unchanged(row, now) && now.is_some_and(|f| f.subject == row.subject)
-    };
-    if !asked.iter().all(same) {
-        return Err(CHANGED_MEANWHILE);
-    }
-    if asked.iter().any(|r| open.contains(&r.id)) {
-        return Err(OPEN_TO_DELETE);
-    }
-    Ok(())
-}
-
-/// `as_asked` against the app now. A paused mailbox refuses in `changes::run`, which follows.
-fn checked_again(state: &AppState, client: &Grant, rows: &[MessageRow]) -> Result<(), String> {
-    let ids: Vec<i64> = rows.iter().map(|r| r.id).collect();
-    let fresh: Vec<MessageRow> = match state.store.get_many_at(&ids) {
-        Ok(found) => found.into_iter().map(|(row, _)| row).collect(),
-        Err(e) => {
-            tracing::debug!(error = %e, "mcp: the drafts were not read again");
-            return Err(CHANGED_MEANWHILE.to_owned());
-        }
-    };
-    as_asked(still_member(state, client), rows, &fresh, &state.clearing.open_ids()).map_err(str::to_owned)
 }
 
 /// The copy as the cache has it, when the number still names the letter the window saved.
@@ -625,40 +584,5 @@ mod tests {
             (new["ask"].clone(), new["client"].clone(), new["subject"].clone()),
             (json!(8), json!("Agent"), json!("Hi"))
         );
-    }
-
-    #[test]
-    fn drafts_as_the_user_was_asked_go() {
-        let asked = [draft(1, "m1"), draft(2, "m2")];
-        assert_eq!(as_asked(true, &asked, &asked, &[]), Ok(()));
-    }
-
-    #[test]
-    fn a_revoked_client_moves_nothing() {
-        let asked = [draft(1, "m1")];
-        assert_eq!(as_asked(false, &asked, &asked, &[]), Err(REVOKED));
-    }
-
-    #[test]
-    fn a_draft_opened_after_the_yes_is_not_moved() {
-        let asked = [draft(1, "m1"), draft(2, "m2")];
-        assert_eq!(as_asked(true, &asked, &asked, &[2]), Err(OPEN_TO_DELETE));
-    }
-
-    #[test]
-    fn a_changed_or_gone_draft_moves_nothing() {
-        let asked = [draft(1, "m1"), draft(2, "m2")];
-        let mut moved = asked.clone();
-        moved[1].uid = 9;
-        assert_eq!(as_asked(true, &asked, &moved, &[]), Err(CHANGED_MEANWHILE));
-        assert_eq!(as_asked(true, &asked, &asked[..1], &[]), Err(CHANGED_MEANWHILE));
-    }
-
-    #[test]
-    fn a_draft_with_another_subject_than_the_question_named_is_not_moved() {
-        let asked = [draft(1, "m1")];
-        let mut renamed = asked.clone();
-        renamed[0].subject = "Other".into();
-        assert_eq!(as_asked(true, &asked, &renamed, &[]), Err(CHANGED_MEANWHILE));
     }
 }

@@ -1,8 +1,10 @@
 <script lang="ts">
   import { onDestroy, tick } from "svelte";
   import type { PluginContext } from "@depesha/plugin-api";
+  import { mailboxName } from "./journal";
   import { mcp, type Question } from "./state.svelte";
   import { S } from "./strings";
+  import { folderName } from "./toasts";
 
   let { ctx }: { ctx: PluginContext } = $props();
 
@@ -24,8 +26,21 @@
   const subject = (s: string) => s || ctx.t(S.noSubject);
 
   function title(ask: Question): string {
+    if (ask.kind === "delete_forever") return ctx.t(S.askForever, { client: ask.client, count: ctx.plural(ask.count, S.letters) });
     if (ask.count === 1) return ctx.t(S.askDraft, { client: ask.client, subject: subject(ask.subjects[0] ?? "") });
     return ctx.t(S.askDrafts, { client: ask.client, count: ask.count });
+  }
+
+  function mailbox(id: string): string {
+    const a = ctx.mail.accounts().find((x) => x.id === id);
+    if (!a) return ctx.t(S.noMailbox);
+    const name = mailboxName(a);
+    return name === a.email ? name : `${name} · ${a.email}`;
+  }
+
+  function note(ask: Question): string {
+    if (ask.kind === "delete_drafts") return ctx.t(S.askWaits, { client: ask.client });
+    return ctx.t(ask.count === 1 ? S.askForeverWaitsOne : S.askForeverWaits, { client: ask.client });
   }
 
   // The next question takes the focus as the first one did; the last one gives it back.
@@ -80,17 +95,32 @@
 
 <svelte:window onkeydowncapture={onKey} />
 
+{#snippet more(listed: number, count: number)}
+  {#if count > listed}<li class="muted">{ctx.t(S.askMore, { n: count - listed })}</li>{/if}
+{/snippet}
+
 {#if q}
   <div class="modal-backdrop ask-backdrop" role="presentation" onpointerdown={(e) => e.target === e.currentTarget && answer(false)}>
     <div class="modal ask" role="alertdialog" aria-modal="true" aria-labelledby="mcp-ask-title" aria-describedby="mcp-ask-note">
       <h3 id="mcp-ask-title" class="selectable">{title(q)}</h3>
-      {#if q.count > 1}
+      {#if q.kind === "delete_forever"}
+        <dl class="kv selectable">
+          <dt>{ctx.t(S.askMailbox)}</dt>
+          <dd>{mailbox(q.account_id)}</dd>
+          <dt>{ctx.t(S.askFolder)}</dt>
+          <dd>{folderName(ctx, q.account_id, q.folder)}</dd>
+        </dl>
+        <ul class="items selectable">
+          {#each q.letters as l, i (i)}<li><b>{subject(l.subject)}</b>{l.from ? ` · ${l.from}` : ""}</li>{/each}
+          {@render more(q.letters.length, q.count)}
+        </ul>
+      {:else if q.count > 1}
         <ul class="items selectable">
           {#each q.subjects as s, i (i)}<li>{subject(s)}</li>{/each}
-          {#if q.count > q.subjects.length}<li class="muted">{ctx.t(S.askMore, { n: q.count - q.subjects.length })}</li>{/if}
+          {@render more(q.subjects.length, q.count)}
         </ul>
       {/if}
-      <p id="mcp-ask-note" class="note">{ctx.t(S.askWaits, { client: q.client })}</p>
+      <p id="mcp-ask-note" class="note">{note(q)}</p>
       <div class="buttons">
         <!-- aria-disabled, not disabled: a disabled button loses the focus, and it must stay on «Отклонить». -->
         <button class="btn" type="button" bind:this={decline} aria-disabled={busy || held} onclick={() => answer(false)}>{ctx.t(S.decline)}</button>
@@ -118,6 +148,24 @@
     margin: 0;
     font-size: 15px;
     line-height: 1.4;
+    overflow-wrap: anywhere;
+  }
+
+  .kv {
+    display: grid;
+    grid-template-columns: auto 1fr;
+    gap: 3px 12px;
+    margin: 0;
+    line-height: 1.45;
+  }
+
+  .kv dt {
+    color: var(--muted);
+  }
+
+  .kv dd {
+    margin: 0;
+    min-width: 0;
     overflow-wrap: anywhere;
   }
 

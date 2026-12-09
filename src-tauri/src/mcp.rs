@@ -24,6 +24,7 @@ use crate::worker::{Output, Work};
 
 mod changes;
 mod drafts;
+mod erasing;
 mod questions;
 
 pub use drafts::DraftCopy;
@@ -353,6 +354,15 @@ impl Host for AppHost {
         Box::pin(drafts::delete(self.app.clone(), client.clone(), rows, cancelled))
     }
 
+    fn delete_forever(
+        &self,
+        client: &Grant,
+        rows: Vec<MessageRow>,
+        cancelled: CancellationToken,
+    ) -> BoxFuture<Result<usize, NotDone>> {
+        Box::pin(erasing::erase(self.app.clone(), client.clone(), rows, cancelled))
+    }
+
     fn undo(&self, client: &Grant, action: u64) -> BoxFuture<Result<(), String>> {
         let (app, client) = (self.app.clone(), client.client_id.clone());
         Box::pin(async move { changes::take_back(&app, action, &client).await })
@@ -645,6 +655,17 @@ mod tests {
         assert_eq!(config.mcp.clients[0].rights, [Right::Read, Right::Drafts]);
         let saved = serde_json::to_string(&config).unwrap();
         assert!(saved.contains(r#""rights":["read","drafts"]"#), "{saved}");
+    }
+
+    #[test]
+    fn the_right_to_delete_forever_is_saved_by_its_name_and_brings_nothing_else() {
+        let mut config = config();
+        let (client, _) = connect(&mut config, "n", vec![Right::DeleteForever], vec!["a".into()], 0).unwrap();
+        assert_eq!(client.rights, [Right::Read, Right::DeleteForever]);
+        let saved = serde_json::to_string(&config).unwrap();
+        assert!(saved.contains(r#""rights":["read","delete_forever"]"#), "{saved}");
+        let again: Config = serde_json::from_str(&saved).unwrap();
+        assert_eq!(again.mcp.clients[0].rights, [Right::Read, Right::DeleteForever]);
     }
 
     #[test]

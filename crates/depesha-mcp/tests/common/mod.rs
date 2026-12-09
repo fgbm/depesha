@@ -49,6 +49,10 @@ pub struct Fake {
     pub hold: Mutex<bool>,
     /// A held `delete_drafts` saw its call cancelled.
     pub withdrawn: Arc<AtomicBool>,
+    /// What `delete_forever` was asked: the client, the rows' numbers.
+    pub erases: Mutex<Vec<(String, Vec<i64>)>>,
+    /// The answer of `delete_forever`; `None`: every letter erased.
+    pub erased: Mutex<Option<Result<usize, NotDone>>>,
     /// The answer of `change`; `None`: every letter changed, as action 1.
     pub answer: Mutex<Option<Result<Changed, String>>>,
     pub delay: Mutex<std::time::Duration>,
@@ -134,6 +138,8 @@ impl Fake {
             deleted: Mutex::new(None),
             hold: Mutex::new(false),
             withdrawn: Arc::new(AtomicBool::new(false)),
+            erases: Mutex::new(Vec::new()),
+            erased: Mutex::new(None),
             answer: Mutex::new(None),
             delay: Mutex::new(std::time::Duration::ZERO),
             same_name: Mutex::new(None),
@@ -290,6 +296,19 @@ impl Host for Fake {
             }
             answer
         })
+    }
+    fn delete_forever(
+        &self,
+        client: &Grant,
+        rows: Vec<MessageRow>,
+        _cancelled: CancellationToken,
+    ) -> BoxFuture<Result<usize, NotDone>> {
+        self.erases
+            .lock()
+            .unwrap()
+            .push((client.client_id.clone(), rows.iter().map(|r| r.id).collect()));
+        let answer = self.erased.lock().unwrap().clone().unwrap_or(Ok(rows.len()));
+        Box::pin(async move { answer })
     }
     fn undo(&self, client: &Grant, action: u64) -> BoxFuture<Result<(), String>> {
         self.undos.lock().unwrap().push((client.client_id.clone(), action));

@@ -193,9 +193,9 @@ describe("the rights of an agent", () => {
 
   it("lists them in English with only the first one capitalised", () => {
     const ctx = { ...sayIn("en") } as unknown as PluginContext;
-    const names = rightNames(ctx, ["read", "order", "drafts", "others_drafts"]);
-    expect(names.map((r) => r.name).join(", ")).toBe("Read, tidy up, drafts, others’ drafts");
-    expect(names.filter((r) => r.danger).map((r) => r.id)).toEqual(["others_drafts"]);
+    const names = rightNames(ctx, ["read", "order", "drafts", "others_drafts", "delete_forever"]);
+    expect(names.map((r) => r.name).join(", ")).toBe("Read, tidy up, drafts, others’ drafts, permanent deletion");
+    expect(names.filter((r) => r.danger).map((r) => r.id)).toEqual(["others_drafts", "delete_forever"]);
   });
 });
 
@@ -209,7 +209,7 @@ describe("the dangerous rights", () => {
     const group = document.querySelector<HTMLElement>('[role="group"][aria-labelledby="mcp-danger"]')!;
     expect(group.querySelector(".dz")?.textContent).toBe("Опасное");
     expect(group.querySelector(".dzt")?.textContent).toMatch(/^Письма пишут посторонние.*«С вопросом» — Депеша спросит вас в окне, агент ждёт ответа\.$/);
-    expect([...group.querySelectorAll('[role="switch"]')].map((b) => b.getAttribute("value"))).toEqual(["others_drafts"]);
+    expect([...group.querySelectorAll('[role="switch"]')].map((b) => b.getAttribute("value"))).toEqual(["others_drafts", "delete_forever"]);
     expect(right("others_drafts").getAttribute("aria-checked")).toBe("false");
     expect(document.getElementById("mcp-right-others_drafts")?.textContent).toBe("Править и удалять любые черновики, в том числе ваши. Удаление — с вопросом.");
     expect(document.getElementById("mcp-right-drafts")?.textContent).toBe("Писать ответы, пересылки и новые письма; править и удалять свои черновики.");
@@ -250,8 +250,29 @@ describe("the dangerous rights", () => {
   });
 
   it("are in the warning colour in the row of an agent", () => {
-    open({ ...base, clients: [{ ...CLIENT, rights: ["read", "drafts", "others_drafts"] }] });
-    expect(document.querySelector(".ag small")?.textContent).toBe("Чтение, черновики, чужие черновики · Работа, Личная");
-    expect([...document.querySelectorAll(".ag small .wn")].map((e) => e.textContent)).toEqual(["чужие черновики"]);
+    open({ ...base, clients: [{ ...CLIENT, rights: ["read", "drafts", "others_drafts", "delete_forever"] }] });
+    expect(document.querySelector(".ag small")?.textContent).toBe("Чтение, черновики, чужие черновики, удаление насовсем · Работа, Личная");
+    expect([...document.querySelectorAll(".ag small .wn")].map((e) => e.textContent)).toEqual(["чужие черновики", "удаление насовсем"]);
+  });
+});
+
+describe("the right to delete letters permanently", () => {
+  const right = (id: Right) => document.querySelector<HTMLButtonElement>(`button[role="switch"][value="${id}"]`)!;
+
+  it("stands last among the dangerous ones, switched off, and needs no other group", async () => {
+    open({ ...base, clients: [] });
+    button("Подключить агента").click();
+    flushSync();
+    expect([...document.querySelectorAll('[role="switch"]')].map((b) => b.getAttribute("value"))).toEqual(["read", "order", "drafts", "others_drafts", "delete_forever"]);
+    expect([right("delete_forever").getAttribute("aria-label"), right("delete_forever").getAttribute("aria-checked")]).toEqual(["Удаление насовсем", "false"]);
+    expect(document.getElementById("mcp-right-delete_forever")?.textContent).toBe("Стирать письма без возврата. Каждый раз — с вопросом.");
+    right("delete_forever").click();
+    document.querySelector<HTMLInputElement>('input[name="mcp-box"]')!.click();
+    flushSync();
+    expect(document.querySelectorAll('[role="switch"][aria-checked="true"]')).toHaveLength(2);
+    button("Подключить").click();
+    await settle();
+    expect(backend).toHaveBeenCalledWith("mcp_connect", { name: "Claude Code", rights: ["read", "delete_forever"], accounts: ["a"] });
+    expect(document.querySelector("p.first .wn")?.textContent).toBe("удаление насовсем");
   });
 });

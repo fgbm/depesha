@@ -2,7 +2,7 @@ import type { PluginContext, Text } from "@depesha/plugin-api";
 import type { Entry } from "./journal";
 import { S } from "./strings";
 
-export type Right = "read" | "order" | "drafts" | "others_drafts";
+export type Right = "read" | "order" | "drafts" | "others_drafts" | "delete_forever";
 
 // The order of the form; the backend lists a client's rights in the same order.
 // A `danger` group stands after the «Опасное» line; a group is on only with the one it `needs`.
@@ -11,6 +11,7 @@ export const RIGHTS: { id: Right; name: Text; note: Text; danger?: boolean; need
   { id: "order", name: S.rightOrder, note: S.rightOrderNote },
   { id: "drafts", name: S.rightDrafts, note: S.rightDraftsNote },
   { id: "others_drafts", name: S.rightOthersDrafts, note: S.rightOthersDraftsNote, danger: true, needs: "drafts" },
+  { id: "delete_forever", name: S.rightForever, note: S.rightForeverNote, danger: true },
 ];
 
 // Only the first letter goes down: a group name may hold a proper noun.
@@ -38,8 +39,13 @@ interface Asked {
   until: number;
 }
 
-// An action the agent asks the user about first; `subjects` holds the first five, "" for no subject.
-export type Question = Asked & { kind: "delete_drafts"; count: number; subjects: string[] };
+// An action the agent asks the user about first. `subjects` holds the first five drafts and `letters`
+// the first three letters, "" for no subject; `folder` is the name as the server knows it.
+export type Question = Asked &
+  (
+    | { kind: "delete_drafts"; count: number; subjects: string[] }
+    | { kind: "delete_forever"; count: number; account_id: string; folder: string; letters: { subject: string; from: string }[] }
+  );
 
 export interface McpView {
   status: "off" | "running" | "busy" | "failed";

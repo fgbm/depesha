@@ -58,6 +58,14 @@ describe("what an agent did", () => {
     expect(what({ ...entry("delete_drafts", 0), outcome: "declined" }, en)).toBe("tried to delete drafts");
   });
 
+  it("counts the letters deleted permanently, and words a deletion that did not happen", () => {
+    const en = sayIn("en") as unknown as typeof say;
+    const asked = (outcome: Entry["outcome"], lang = say) => what({ ...entry("delete_forever", 3), outcome }, lang);
+    expect([1, 3, 14].map((n) => what(entry("delete_forever", n), say))).toEqual(["удалил насовсем 1 письмо", "удалил насовсем 3 письма", "удалил насовсем 14 писем"]);
+    expect([asked("declined"), asked("unanswered"), what(entry("delete_forever", 0), say)]).toEqual(Array(3).fill("удалял письма насовсем"));
+    expect([what(entry("delete_forever", 1), en), asked("declined", en)]).toEqual(["deleted 1 letter permanently", "tried to delete letters permanently"]);
+  });
+
   it("keeps the name of a tool it does not know", () => {
     expect(what(entry("send_letter", 4), say)).toBe("send_letter");
   });

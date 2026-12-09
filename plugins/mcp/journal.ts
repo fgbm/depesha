@@ -35,9 +35,11 @@ export function what(entry: Entry, ctx: Say): string {
       return entry.letters === 0 ? ctx.t(S.didSnoozeNone) : ctx.plural(entry.letters, S.didSnooze);
     case "write_draft":
       return ctx.t(entry.letters === 0 ? S.didDraftNone : S.didDraft);
+    // A declined or unanswered call may still count what it asked for.
     case "delete_drafts":
-      // A declined or unanswered call may still count the drafts it asked for.
       return entry.letters > 0 && (entry.outcome === "done" || entry.outcome === "undone") ? ctx.plural(entry.letters, S.didDeleteDrafts) : ctx.t(S.didDeleteDraftsNone);
+    case "delete_forever":
+      return entry.letters > 0 && entry.outcome === "done" ? ctx.plural(entry.letters, S.didErase) : ctx.t(S.didEraseNone);
     case "undo":
       return ctx.t(S.didUndo);
     default:

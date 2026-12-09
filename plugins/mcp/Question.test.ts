@@ -11,7 +11,20 @@ const backend = vi.fn(async (_command: string, _args?: unknown): Promise<unknown
 const fail = vi.fn();
 const toast = vi.fn();
 
-const ask = (patch: Partial<Asked> = {}): Asked => ({ id: 1, client: "Codex", kind: "delete_drafts", count: 1, subjects: ["Договор"], at: 0, until: 300, ...patch });
+type Drafts = Extract<Asked, { kind: "delete_drafts" }>;
+type Forever = Extract<Asked, { kind: "delete_forever" }>;
+const ask = (patch: Partial<Drafts> = {}): Drafts => ({ id: 1, client: "Codex", kind: "delete_drafts", count: 1, subjects: ["Договор"], at: 0, until: 300, ...patch });
+const LETTERS = [
+  { subject: "Счёт за ноябрь", from: "Иван Смирнов" },
+  { subject: "", from: "Анна Петрова" },
+  { subject: "Планёрка в четверг", from: "" },
+];
+const forever = (patch: Partial<Forever> = {}): Forever => ({ id: 1, client: "Codex", kind: "delete_forever", count: 14, account_id: "a", folder: "Archive", letters: LETTERS, at: 0, until: 300, ...patch });
+const ACCOUNTS = [
+  { id: "a", email: "ivan@example.com", display_name: "Работа" },
+  { id: "b", email: "home@example.org", display_name: "" },
+];
+const FOLDERS = [{ account_id: "a", name: "Archive", display_name: "Архив" }];
 const state = (questions: Asked[]) => ({ status: "running", error: null, port: 25143, url: "", clients: [], journal: [], questions }) as McpView;
 
 // The button that had the focus before the question.
@@ -26,7 +39,7 @@ const wait = (ms: number) => {
 // The question as it comes, its buttons still held.
 async function open(...questions: Asked[]) {
   mcp.view = state(questions);
-  const ctx = { ...say, lang: () => "ru", backend, fail, toast } as unknown as PluginContext;
+  const ctx = { ...say, lang: () => "ru", backend, fail, toast, mail: { accounts: () => ACCOUNTS, folders: () => FOLDERS } } as unknown as PluginContext;
   view = mount(Question, { target: document.body, props: { ctx } });
   flushSync();
   await tick();
@@ -94,6 +107,63 @@ describe("the words of the question", () => {
   it("does not say «и ещё» when every draft is listed", async () => {
     await show(ask({ count: 2, subjects: ["Смета", "План"] }));
     expect([...dialog()!.querySelectorAll("li")].map((li) => li.textContent)).toEqual(["Смета", "План"]);
+  });
+});
+
+describe("the question about deleting letters permanently", () => {
+  const rows = () => [...dialog()!.querySelectorAll("dt")].map((dt) => [dt.textContent, dt.nextElementSibling?.textContent]);
+  const items = () => [...dialog()!.querySelectorAll("li")].map((li) => li.textContent);
+
+  it("counts the letters with the right form", async () => {
+    await show(forever());
+    const said = (count: number) => {
+      mcp.view = state([forever({ id: count, count })]);
+      flushSync();
+      return `${dialog()!.querySelector("h3")?.textContent} / ${dialog()!.querySelector(".note")?.textContent}`;
+    };
+    expect([1, 3, 14].map(said)).toEqual([
+      "Codex хочет удалить насовсем 1 письмо / Вернуть его будет нельзя. Codex ждёт ответа.",
+      "Codex хочет удалить насовсем 3 письма / Вернуть их будет нельзя. Codex ждёт ответа.",
+      "Codex хочет удалить насовсем 14 писем / Вернуть их будет нельзя. Codex ждёт ответа.",
+    ]);
+  });
+
+  it("names the mailbox and the folder as the user sees them", async () => {
+    await show(forever());
+    expect(rows()).toEqual([
+      ["Ящик", "Работа · ivan@example.com"],
+      ["Папка", "Архив"],
+    ]);
+    mcp.view = state([forever({ id: 2, account_id: "b", folder: "Work/2024" })]);
+    flushSync();
+    expect(rows()).toEqual([
+      ["Ящик", "home@example.org"],
+      ["Папка", "Work/2024"],
+    ]);
+  });
+
+  it("lists the first letters by subject and sender, and counts the rest", async () => {
+    await show(forever());
+    expect(items()).toEqual(["Счёт за ноябрь · Иван Смирнов", "(без темы) · Анна Петрова", "Планёрка в четверг", "и ещё 11"]);
+    mcp.view = state([forever({ id: 2, count: 1, letters: LETTERS.slice(0, 1) })]);
+    flushSync();
+    expect(items()).toEqual(["Счёт за ноябрь · Иван Смирнов"]);
+  });
+
+  it("keeps the keys of the other question", async () => {
+    await open(forever({ id: 21 }));
+    expect(focused()).toBe("Отклонить");
+    key("Enter");
+    await settle();
+    expect(answers()).toEqual([]);
+    wait(HOLD);
+    key("Tab");
+    expect(focused()).toBe("Разрешить");
+    key("Tab");
+    key("Enter");
+    await settle();
+    expect(answers()).toEqual([{ id: 21, allow: false }]);
+    expect(document.activeElement).toBe(outside);
   });
 });
 

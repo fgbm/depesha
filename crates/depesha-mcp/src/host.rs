@@ -30,6 +30,13 @@ pub trait Host: Send + Sync + 'static {
         rows: Vec<MessageRow>,
         cancelled: CancellationToken,
     ) -> BoxFuture<Result<Changed, NotDone>>;
+    /// Erases letters of one folder that the server has checked, after the user's yes, and answers how many went; `cancelled` withdraws the question.
+    fn delete_forever(
+        &self,
+        client: &Grant,
+        rows: Vec<MessageRow>,
+        cancelled: CancellationToken,
+    ) -> BoxFuture<Result<usize, NotDone>>;
     /// Takes back an action of this client.
     fn undo(&self, client: &Grant, action: u64) -> BoxFuture<Result<(), String>>;
     /// Saves a draft as the window writes one; the error is a phrase for the agent.

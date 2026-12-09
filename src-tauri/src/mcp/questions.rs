@@ -6,34 +6,82 @@ use std::time::Duration;
 
 use depesha_core::store::MessageRow;
 use depesha_core::{unheard, visible};
-use depesha_mcp::{CancellationToken, Grant};
+use depesha_mcp::{CancellationToken, Grant, NotDone};
 use serde::Serialize;
 use serde_json::json;
 use tauri::{AppHandle, Manager, UserAttentionType};
 use tokio::sync::oneshot;
 
-use super::changes::{REVOKED, still_member};
+use super::changes::{CHANGED_MEANWHILE, REVOKED, still_member, unchanged};
 use crate::state::{AppState, lock};
 
 pub const QUESTION_WAIT: Duration = Duration::from_secs(5 * 60);
 const SUBJECTS_SHOWN: usize = 5;
+const LETTERS_SHOWN: usize = 3;
 const WAITING: &str = "A question to the user is already waiting. Wait for its answer.";
 
 /// What an agent asks to do; each kind carries what the window shows of it.
 #[derive(Serialize, Clone, Debug, PartialEq, Eq)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Question {
-    DeleteDrafts { count: u32, subjects: Vec<String> },
+    DeleteDrafts {
+        count: u32,
+        subjects: Vec<String>,
+    },
+    DeleteForever {
+        count: u32,
+        account_id: String,
+        /// As the cache stores it.
+        folder: String,
+        letters: Vec<Shown>,
+    },
+}
+
+/// A letter as the question names it.
+#[derive(Serialize, Clone, Debug, PartialEq, Eq)]
+pub struct Shown {
+    pub subject: String,
+    /// The sender's name, or the address when there is none.
+    pub from: String,
+}
+
+fn count(rows: &[MessageRow]) -> u32 {
+    u32::try_from(rows.len()).unwrap_or(u32::MAX)
 }
 
 impl Question {
     pub(super) fn delete_drafts(rows: &[MessageRow]) -> Self {
         Self::DeleteDrafts {
-            count: u32::try_from(rows.len()).unwrap_or(u32::MAX),
+            count: count(rows),
             subjects: rows
                 .iter()
                 .take(SUBJECTS_SHOWN)
                 .map(|r| visible::line(&r.subject))
+                .collect(),
+        }
+    }
+
+    /// `rows` are of one folder of one mailbox.
+    pub(super) fn delete_forever(rows: &[MessageRow]) -> Self {
+        let first = rows.first();
+        Self::DeleteForever {
+            count: count(rows),
+            account_id: first.map(|r| r.account_id.clone()).unwrap_or_default(),
+            folder: first.map(|r| r.folder.clone()).unwrap_or_default(),
+            letters: rows
+                .iter()
+                .take(LETTERS_SHOWN)
+                .map(|r| Shown {
+                    subject: visible::line(&r.subject),
+                    from: r.from.as_ref().map_or_else(String::new, |from| {
+                        let name = from.name.as_deref().map(visible::line).unwrap_or_default();
+                        if name.is_empty() {
+                            visible::line(&from.email)
+                        } else {
+                            name
+                        }
+                    }),
+                })
                 .collect(),
         }
     }
@@ -143,6 +191,71 @@ pub(super) async fn ask(
         state.emit_main("mcp-changed", json!({}));
     }
     Ok(answer)
+}
+
+/// Asks the user and, after the yes, checks that the client and the letters are as they were
+/// asked about; `open_refusal` is the answer when a window has one of them open.
+pub(super) async fn allowed(
+    state: &AppState,
+    client: &Grant,
+    what: Question,
+    rows: &[MessageRow],
+    cancelled: &CancellationToken,
+    open_refusal: &'static str,
+) -> Result<(), NotDone> {
+    let asked = ask(state, client, what, cancelled).await;
+    match asked.map_err(|why| NotDone::Refused(why.to_owned()))? {
+        Answer::Allowed => {}
+        Answer::Declined => return Err(NotDone::Declined),
+        Answer::Unanswered => return Err(NotDone::Unanswered),
+    }
+    // The user may have taken the time to change the mail.
+    Ok(checked_again(state, client, rows, open_refusal)?)
+}
+
+/// The client and the letters are as they were when the user was asked or the agent called;
+/// `fresh` is how the cache has the letters now, and `open` the letters a window has open.
+fn as_asked(
+    member: bool,
+    asked: &[MessageRow],
+    fresh: &[MessageRow],
+    open: &[i64],
+    open_refusal: &'static str,
+) -> Result<(), &'static str> {
+    if !member {
+        return Err(REVOKED);
+    }
+    // The question named the letters by their subjects.
+    let same = |row: &MessageRow| {
+        let now = fresh.iter().find(|f| f.id == row.id);
+        unchanged(row, now) && now.is_some_and(|f| f.subject == row.subject)
+    };
+    if !asked.iter().all(same) {
+        return Err(CHANGED_MEANWHILE);
+    }
+    if asked.iter().any(|r| open.contains(&r.id)) {
+        return Err(open_refusal);
+    }
+    Ok(())
+}
+
+/// `as_asked` against the app now. A paused mailbox is refused by the change that follows.
+pub(super) fn checked_again(
+    state: &AppState,
+    client: &Grant,
+    rows: &[MessageRow],
+    open_refusal: &'static str,
+) -> Result<(), String> {
+    let ids: Vec<i64> = rows.iter().map(|r| r.id).collect();
+    let fresh: Vec<MessageRow> = match state.store.get_many_at(&ids) {
+        Ok(found) => found.into_iter().map(|(row, _)| row).collect(),
+        Err(e) => {
+            tracing::debug!(error = %e, "mcp: the letters were not read again");
+            return Err(CHANGED_MEANWHILE.to_owned());
+        }
+    };
+    let member = still_member(state, client);
+    as_asked(member, rows, &fresh, &state.clearing.open_ids(), open_refusal).map_err(str::to_owned)
 }
 
 /// Adds the question; `None` when the call is already withdrawn, so nobody is asked.
@@ -414,8 +527,87 @@ mod tests {
                 row
             })
             .collect();
-        let Question::DeleteDrafts { count, subjects } = Question::delete_drafts(&rows);
-        assert_eq!(count, 7);
-        assert_eq!(subjects, ["S1", "S2", "S3", "S4", "S5"]);
+        assert_eq!(
+            Question::delete_drafts(&rows),
+            Question::DeleteDrafts {
+                count: 7,
+                subjects: ["S1", "S2", "S3", "S4", "S5"].map(str::to_owned).to_vec(),
+            }
+        );
+    }
+
+    fn from(row: &mut MessageRow, name: Option<&str>, email: &str) {
+        row.from = Some(depesha_core::domain::Addr {
+            name: name.map(str::to_owned),
+            email: email.to_owned(),
+        });
+    }
+
+    #[test]
+    fn a_question_about_erasing_counts_all_and_names_three_by_subject_and_sender() {
+        let mut rows: Vec<MessageRow> = (1..=14).map(|n| sample_row(n, 1, Some("m"))).collect();
+        rows[0].subject = "Счёт\u{202E} за\nдекабрь".into();
+        from(&mut rows[0], Some("Анна\u{200B} Петрова"), "anna@example.org");
+        rows[1].subject = "Отчёт".into();
+        from(&mut rows[1], None, "bob@example.org");
+        rows[2].subject = "Привет".into();
+        from(&mut rows[2], Some(" \u{202E} "), "eve@example.org");
+        let mut posed = Questions::default();
+        posed.add(&agent("c1", "Codex"), Question::delete_forever(&rows), 10, 310);
+        assert_eq!(
+            serde_json::to_value(&posed.listed()[0]).unwrap(),
+            json!({
+                "id": 1, "client": "Codex", "kind": "delete_forever", "count": 14,
+                "account_id": "a", "folder": "INBOX",
+                "letters": [
+                    { "subject": "Счёт за декабрь", "from": "Анна Петрова" },
+                    { "subject": "Отчёт", "from": "bob@example.org" },
+                    { "subject": "Привет", "from": "eve@example.org" }
+                ],
+                "at": 10, "until": 310
+            })
+        );
+    }
+
+    const OPEN: &str = "open";
+
+    fn asked() -> [MessageRow; 2] {
+        [sample_row(1, 1, Some("m1")), sample_row(2, 2, Some("m2"))]
+    }
+
+    #[test]
+    fn letters_as_the_user_was_asked_go() {
+        assert_eq!(as_asked(true, &asked(), &asked(), &[], OPEN), Ok(()));
+    }
+
+    #[test]
+    fn a_revoked_client_changes_nothing() {
+        assert_eq!(as_asked(false, &asked(), &asked(), &[], OPEN), Err(REVOKED));
+    }
+
+    #[test]
+    fn a_letter_opened_after_the_yes_is_refused_in_the_words_of_the_caller() {
+        assert_eq!(as_asked(true, &asked(), &asked(), &[2], OPEN), Err(OPEN));
+    }
+
+    #[test]
+    fn a_changed_or_gone_letter_changes_nothing() {
+        let mut renumbered = asked();
+        renumbered[1].uid = 9;
+        assert_eq!(as_asked(true, &asked(), &renumbered, &[], OPEN), Err(CHANGED_MEANWHILE));
+        let mut moved = asked();
+        moved[0].folder = "Archive".into();
+        assert_eq!(as_asked(true, &asked(), &moved, &[], OPEN), Err(CHANGED_MEANWHILE));
+        assert_eq!(
+            as_asked(true, &asked(), &asked()[..1], &[], OPEN),
+            Err(CHANGED_MEANWHILE)
+        );
+    }
+
+    #[test]
+    fn a_letter_with_another_subject_than_the_question_named_is_refused() {
+        let mut renamed = asked();
+        renamed[0].subject = "Other".into();
+        assert_eq!(as_asked(true, &asked(), &renamed, &[], OPEN), Err(CHANGED_MEANWHILE));
     }
 }

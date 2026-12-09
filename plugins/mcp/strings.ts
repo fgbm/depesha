@@ -87,6 +87,11 @@ export const S = {
     ru: { one: "удалил {n} черновик", few: "удалил {n} черновика", many: "удалил {n} черновиков", other: "удалил {n} черновика" },
   },
   didDeleteDraftsNone: { en: "tried to delete drafts", ru: "удалял черновики" },
+  didErase: {
+    en: { one: "deleted {n} letter permanently", other: "deleted {n} letters permanently" },
+    ru: { one: "удалил насовсем {n} письмо", few: "удалил насовсем {n} письма", many: "удалил насовсем {n} писем", other: "удалил насовсем {n} письма" },
+  },
+  didEraseNone: { en: "tried to delete letters permanently", ru: "удалял письма насовсем" },
   didUndo: { en: "undid its own action", ru: "отменял своё действие" },
   undoneResult: { en: "undone", ru: "отменено" },
   declinedResult: { en: "you declined", ru: "вы отклонили" },
@@ -96,6 +101,7 @@ export const S = {
   undone: { en: "Undone", ru: "Отменено" },
   movedTo: { en: "{client} moved {count} to {to}", ru: "{client} перенёс {count} в «{to}»" },
   deletedDrafts: { en: "{client} deleted {count}", ru: "{client} удалил {count}" },
+  erased: { en: "{client} deleted {count} permanently", ru: "{client} удалил насовсем {count}" },
   snoozedUntil: { en: "{client} snoozed {count} until {when}", ru: "{client} отложил {count} до {when}" },
   preparedAnswer: { en: "{client} prepared an answer", ru: "{client} подготовил ответ" },
   preparedLetter: { en: "{client} prepared a letter", ru: "{client} подготовил письмо" },
@@ -149,6 +155,11 @@ export const S = {
     en: "Revise and delete any draft, yours too. Deleting asks you first.",
     ru: "Править и удалять любые черновики, в том числе ваши. Удаление — с вопросом.",
   },
+  rightForever: { en: "Permanent deletion", ru: "Удаление насовсем" },
+  rightForeverNote: {
+    en: "Erase letters with no way back. Asks you first every time.",
+    ru: "Стирать письма без возврата. Каждый раз — с вопросом.",
+  },
   closed: {
     en: "Always closed: the agent does not see “Spam” and “Trash”, does not read saved passwords and tokens, and does not change the rights of agents.",
     ru: "Закрыто всегда: «Спам» и «Корзина» агенту не видны; сохранённые пароли и токены он не читает; права агентов не меняет.",
@@ -187,8 +198,19 @@ export const S = {
 
   askDraft: { en: "{client} wants to delete your draft “{subject}”", ru: "{client} хочет удалить ваш черновик «{subject}»" },
   askDrafts: { en: "{client} wants to delete your drafts: {count}", ru: "{client} хочет удалить ваши черновики: {count}" },
+  askForever: { en: "{client} wants to delete {count} permanently", ru: "{client} хочет удалить насовсем {count}" },
+  askMailbox: { en: "Mailbox", ru: "Ящик" },
+  askFolder: { en: "Folder", ru: "Папка" },
   askMore: { en: "and {n} more", ru: "и ещё {n}" },
   askWaits: { en: "{client} is waiting for the answer.", ru: "{client} ждёт ответа." },
+  askForeverWaits: {
+    en: "They cannot be brought back. {client} is waiting for the answer.",
+    ru: "Вернуть их будет нельзя. {client} ждёт ответа.",
+  },
+  askForeverWaitsOne: {
+    en: "It cannot be brought back. {client} is waiting for the answer.",
+    ru: "Вернуть его будет нельзя. {client} ждёт ответа.",
+  },
   askGone: {
     en: "The question is closed already: the agent did not wait for the answer.",
     ru: "Вопрос уже закрыт: агент не дождался ответа.",

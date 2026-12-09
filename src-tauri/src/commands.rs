@@ -1999,23 +1999,37 @@ pub async fn delete_messages(state: St<'_>, ids: Vec<i64>, own: Option<Vec<i64>>
     let acted = acted_ids(&ids, own);
     let mut done = Vec::new();
     for (key, rows) in group_rows(&state, &ids)? {
-        let (account_id, folder, validity) = &key;
-        match state.store.folder_by_role(account_id, FolderRole::Trash)? {
-            Some(trash) if trash != *folder => done.push(move_group(&state, &key, &rows, &trash, Some(&acted)).await?),
-            _ => {
-                let uids = rows.iter().map(|r| r.uid).collect();
-                state
-                    .worker(account_id)?
-                    .run(Work::Delete {
-                        folder: folder.clone(),
-                        validity: *validity,
-                        uids,
-                    })
-                    .await?;
-            }
+        match state.store.folder_by_role(&key.0, FolderRole::Trash)? {
+            Some(trash) if trash != key.1 => done.push(move_group(&state, &key, &rows, &trash, Some(&acted)).await?),
+            _ => erase_group(&state, &key, &rows).await?,
         }
     }
     Ok(done)
+}
+
+/// Deletes the letters for good, in whatever folder they are; nothing brings them back.
+pub(crate) async fn erase(state: &AppState, ids: &[i64]) -> CmdResult<()> {
+    for (key, rows) in group_rows(state, ids)? {
+        erase_group(state, &key, &rows).await?;
+    }
+    Ok(())
+}
+
+async fn erase_group(
+    state: &AppState,
+    (account_id, folder, validity): &(String, String, u32),
+    rows: &[MessageRow],
+) -> CmdResult<()> {
+    let uids = rows.iter().map(|r| r.uid).collect();
+    state
+        .worker(account_id)?
+        .run(Work::Delete {
+            folder: folder.clone(),
+            validity: *validity,
+            uids,
+        })
+        .await?;
+    Ok(())
 }
 
 /// Snoozes mail until `until`: it waits in the server's Snoozed folder (visible in

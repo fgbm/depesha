@@ -16,6 +16,8 @@ pub enum Right {
     Drafts,
     /// Replacing and deleting drafts that the agent did not write.
     OthersDrafts,
+    /// Erasing letters with no way back, each call with the user's yes.
+    DeleteForever,
 }
 
 impl Right {
@@ -202,6 +204,26 @@ mod tests {
             [Right::Read, Right::Order, Right::Drafts, Right::OthersDrafts]
         );
         assert_eq!(Right::normalized(vec![Right::Drafts]), [Right::Read, Right::Drafts]);
+    }
+
+    #[test]
+    fn the_right_to_delete_forever_is_kept_and_brings_nothing_else() {
+        assert_eq!(
+            Right::normalized(vec![Right::DeleteForever]),
+            [Right::Read, Right::DeleteForever]
+        );
+        assert_eq!(
+            Right::normalized(vec![Right::DeleteForever, Right::OthersDrafts]),
+            [Right::Read, Right::Drafts, Right::OthersDrafts, Right::DeleteForever]
+        );
+        assert_eq!(
+            stored(r#""rights":["delete_forever"],"#).rights,
+            [Right::Read, Right::DeleteForever]
+        );
+        assert_eq!(
+            serde_json::to_string(&Right::DeleteForever).unwrap(),
+            r#""delete_forever""#
+        );
     }
 
     #[test]

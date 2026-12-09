@@ -86,7 +86,7 @@ fn mark_undone(journal: &mut VecDeque<McpEntry>, id: u64) {
 }
 
 /// The phrase for the agent; the text of the error itself stays out of its reach.
-fn reason(error: &CmdError) -> String {
+pub(super) fn reason(error: &CmdError) -> String {
     tracing::debug!(kind = error.kind.as_str(), "mcp: a change was refused");
     match error.kind {
         ErrorKind::NotFound | ErrorKind::FolderChanged => CHANGED_MEANWHILE,

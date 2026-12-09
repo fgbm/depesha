@@ -25,6 +25,9 @@ const UNANSWERED: &str = "The user did not answer in 5 minutes. Nothing was dele
 const DECLINED: &str = "The user declined. Nothing was deleted.";
 const NO_FOLDER: &str =
     "No such folder in this mailbox to move letters to. Call list_mailboxes, or use archive, inbox, trash or spam.";
+const NOT_MOVABLE: &str = "A draft cannot be moved or snoozed. Nothing was changed.";
+const NOT_ERASABLE: &str = "A draft is deleted with delete_drafts. Nothing was deleted.";
+const NOT_ONE_FOLDER: &str = "Letters of one folder of one mailbox at a time. Nothing was deleted.";
 
 #[derive(Deserialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
@@ -66,11 +69,19 @@ pub struct DeleteArgs {
     pub ids: Vec<String>,
 }
 
+#[derive(Deserialize, JsonSchema)]
+#[schemars(crate = "rmcp::schemars")]
+pub struct ForeverArgs {
+    /// 1 to 50 ids of letters of one folder of one mailbox, as the answers of search_letters or read_thread gave them.
+    pub ids: Vec<String>,
+}
+
 /// Which folders the letters of a call may be in.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Kept {
     Anywhere,
-    OutOfDrafts,
+    /// With the refusal for a draft.
+    OutOfDrafts(&'static str),
     InDrafts,
 }
 
@@ -191,8 +202,10 @@ impl Env {
             return Ok(rows);
         }
         let folders = self.folders_of(reader, accounts_of(&rows)).await?;
-        if kept == Kept::OutOfDrafts && rows.iter().any(|r| in_drafts(&folders, r)) {
-            return Err("A draft cannot be moved or snoozed. Nothing was changed.".to_owned());
+        if let Kept::OutOfDrafts(why) = kept
+            && rows.iter().any(|r| in_drafts(&folders, r))
+        {
+            return Err(why.to_owned());
         }
         let outside = rows.iter().zip(&numbers).find(|(r, _)| !in_drafts(&folders, r));
         if let (Kept::InDrafts, Some((_, n))) = (kept, outside) {
@@ -307,7 +320,7 @@ impl Env {
 
     pub async fn move_letters(&self, args: MoveArgs) -> Out {
         let reader = self.reader()?;
-        let rows = self.rows_of(&reader, &args.ids, Kept::OutOfDrafts).await?;
+        let rows = self.rows_of(&reader, &args.ids, Kept::OutOfDrafts(NOT_MOVABLE)).await?;
         let target = self.target(&reader, &rows, &args.to).await?;
         self.apply(rows, Change::Move(target), "Moved", None).await
     }
@@ -315,7 +328,7 @@ impl Env {
     pub async fn snooze_letters(&self, args: SnoozeArgs) -> Out {
         let until = parse_until(&args.until, Utc::now().timestamp())?;
         let reader = self.reader()?;
-        let rows = self.rows_of(&reader, &args.ids, Kept::OutOfDrafts).await?;
+        let rows = self.rows_of(&reader, &args.ids, Kept::OutOfDrafts(NOT_MOVABLE)).await?;
         let shown = visible::line(&letters::date(until));
         self.apply(rows, Change::Snooze { until }, "Snoozed", Some(&shown))
             .await
@@ -328,19 +341,53 @@ impl Env {
         if let Some(id) = single(&rows) {
             self.note.mailbox(id);
         }
-        let (outcome, why) = match self.host.delete_drafts(&self.grant, rows, self.cancelled.clone()).await {
+        match self.host.delete_drafts(&self.grant, rows, self.cancelled.clone()).await {
             Ok(changed) => {
                 self.note.letters(changed.letters);
                 self.note.action(changed.action);
-                return text(deleted(total, &changed, self.grant.may(Right::Order)));
+                text(deleted(total, &changed, self.grant.may(Right::Order)))
             }
-            Err(NotDone::Refused(why)) => return Err(why),
-            Err(NotDone::Declined) => (Outcome::Declined, DECLINED),
-            Err(NotDone::Unanswered) => (Outcome::Unanswered, UNANSWERED),
+            Err(why) => Err(self.not_done(total, why)),
+        }
+    }
+
+    pub async fn delete_forever(&self, args: ForeverArgs) -> Out {
+        let reader = self.reader()?;
+        let rows = self
+            .rows_of(&reader, &args.ids, Kept::OutOfDrafts(NOT_ERASABLE))
+            .await?;
+        let (account, folder) = rows
+            .first()
+            .map(|r| (r.account_id.clone(), r.folder.clone()))
+            .unwrap_or_default();
+        if rows.iter().any(|r| r.account_id != account || r.folder != folder) {
+            return Err(NOT_ONE_FOLDER.to_owned());
+        }
+        let total = rows.len();
+        self.note.mailbox(&account);
+        match self
+            .host
+            .delete_forever(&self.grant, rows, self.cancelled.clone())
+            .await
+        {
+            Ok(erased) => {
+                self.note.letters(erased);
+                text(format!("Deleted {} for good.", count(erased)))
+            }
+            Err(why) => Err(self.not_done(total, why)),
+        }
+    }
+
+    /// The answer for the agent; a question the user did not allow goes to the journal by its end.
+    fn not_done(&self, total: usize, why: NotDone) -> String {
+        let (outcome, why) = match why {
+            NotDone::Refused(why) => return why,
+            NotDone::Declined => (Outcome::Declined, DECLINED),
+            NotDone::Unanswered => (Outcome::Unanswered, UNANSWERED),
         };
         self.note.outcome(outcome);
         self.note.letters(total);
-        Err(why.to_owned())
+        why.to_owned()
     }
 
     pub async fn undo(&self, args: UndoArgs) -> Out {

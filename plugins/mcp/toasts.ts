@@ -15,17 +15,25 @@ export interface Moved {
   drafts: boolean;
 }
 
+// What `mcp-erased` carries.
+export interface Erased {
+  client: string;
+  letters: number;
+}
+
 const WHERE = { archive: S.toArchive, inbox: S.toInbox, trash: S.toTrash, spam: S.toSpam } as const;
 
 /** Numbers already asked for: a second press must not ask again. */
 const asked = new Set<number>();
 
+/** The name the user sees a folder by; `name` is the server's. */
+export function folderName(ctx: PluginContext, account_id: string, name: string): string {
+  const known = ctx.mail.folders().find((f) => f.account_id === account_id && f.name === name);
+  return known?.display_name || name;
+}
+
 function destination(ctx: PluginContext, m: Moved): string {
-  if (m.to === "folder") {
-    const at = m.folder;
-    const known = at && ctx.mail.folders().find((f) => f.account_id === at.account_id && f.name === at.name);
-    return known?.display_name || at?.name || "";
-  }
+  if (m.to === "folder") return m.folder ? folderName(ctx, m.folder.account_id, m.folder.name) : "";
   return m.to === "snoozed" ? "" : ctx.t(WHERE[m.to]);
 }
 
@@ -53,12 +61,17 @@ export async function undo(ctx: PluginContext, id: number): Promise<void> {
   await refresh(ctx).catch(() => {});
 }
 
-/** Tells the user what an agent moved, with a way back. Main window only. */
+/** Tells the user what an agent moved, with a way back, and what it erased. Main window only. */
 export function follow(ctx: PluginContext) {
   if (!ctx.mail.main()) return;
   ctx.onBackend("mcp-moved", (payload) => {
     const m = payload as Moved;
     const { action } = m;
     ctx.toast(movedText(ctx, m), action === null ? undefined : { action: { label: ctx.t(S.undo), run: () => void undo(ctx, action) } });
+  });
+  // No «Отменить»: the letters are gone from the server.
+  ctx.onBackend("mcp-erased", (payload) => {
+    const e = payload as Erased;
+    ctx.toast(ctx.t(S.erased, { client: e.client, count: ctx.plural(e.letters, S.letters) }));
   });
 }
