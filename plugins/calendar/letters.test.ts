@@ -85,6 +85,14 @@ describe("the pills of a range", () => {
     expect(pillsIn([back(1, ms(9, 23, 59, 30)), back(2, ms(10, 0, 0, 10))], FROM, TO, BOTH).map((p) => p.letters.length)).toEqual([1, 1]);
   });
 
+  it("join a letter only within the drawn pill of the first one, not along a chain", () => {
+    const pills = pillsIn([back(1, ms(9, 9, 0)), back(2, ms(9, 9, 20)), back(3, ms(9, 9, 40))], FROM, TO, BOTH);
+    expect(pills.map((p) => [p.at, p.letters.map((l) => l.id)])).toEqual([
+      [ms(9, 9, 0), [1, 2]],
+      [ms(9, 9, 40), [3]],
+    ]);
+  });
+
   it("join two letters late in the evening whose pills rise to stay in the day", () => {
     expect(pillsIn([back(1, ms(9, 23, 20)), back(2, ms(9, 23, 59))], FROM, TO, BOTH).map((p) => p.letters.length)).toEqual([2]);
   });

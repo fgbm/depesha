@@ -42,15 +42,15 @@ export const lettersKey = (letters: Letter[]) => letters.map((l) => `${l.kind}:$
 
 const sameDay = (a: number, b: number) => new Date(a).toDateString() === new Date(b).toDateString();
 
-// The pills of the range `[from, to)` in ms, in time order. A letter whose pill would overlap the pill
-// of the letter before it in the same day joins its pill, so a chain of them is one pill.
+// The pills of the range `[from, to)` in ms, in time order. A letter inside the drawn pill of the one
+// before it in the same day joins that pill; a pill stands at its first letter's time, so a chain is
+// not followed: a letter past the drawn pill starts its own.
 export function pillsIn(letters: Letter[], from: number, to: number, kinds: Kinds): Pill[] {
   const pills: Pill[] = [];
-  let last: { pill: Pill; at: number } | null = null;
   for (const l of letters.filter((x) => kinds[x.kind] && from <= x.at && x.at < to).sort(byTime)) {
-    if (last && sameDay(last.at, l.at) && pillStart(l.at) < pillStart(last.at) + PILL_MS) last.pill.letters.push(l);
+    const last = pills.at(-1);
+    if (last && sameDay(last.at, l.at) && pillStart(l.at) < pillStart(last.at) + PILL_MS) last.letters.push(l);
     else pills.push({ id: `mail:${l.at}`, at: l.at, letters: [l] });
-    last = { pill: pills[pills.length - 1], at: l.at };
   }
   return pills;
 }
