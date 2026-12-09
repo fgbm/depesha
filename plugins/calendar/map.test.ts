@@ -1,6 +1,6 @@
 import { afterAll, describe, expect, it } from "vitest";
 import type { Event, Wall } from "./events";
-import { shown } from "./map";
+import { shown, type Shown } from "./map";
 
 // The grid is drawn in the reader's own zone: the test takes Moscow and puts the zone back.
 const TZ = process.env.TZ;
@@ -34,6 +34,9 @@ const event = (from: string, to: string, over: Partial<Event> = {}): Event => ({
 
 const colors: Record<string, string> = { a: "#3f7cc4", b: "#c77d1a" };
 const show = (events: Event[]) => shown(events, (id) => colors[id] ?? "", "ru");
+const styled = (name: string) => (s: Shown) => s.styles.map((x) => new RegExp(`^--${name}: (\\d+)$`).exec(x)?.[1]).find(Boolean) ?? null;
+const level = styled("level");
+const order = styled("order");
 
 describe("which meetings the grid shows, and how", () => {
   it("leaves declined meetings out", () => {
@@ -129,5 +132,39 @@ describe("meetings at the same time", () => {
       event("2026-12-10T08:15Z", "2026-12-10T09:30Z", { id: "third", mine: "unanswered" }),
     ]);
     expect(list.map((e) => e.classNames.join(" "))).toEqual(["under", "over", "ask over"]);
+  });
+
+  it("steps each meeting shifted at the same time to a level of its own; a later one takes the first level free and lies above", () => {
+    const list = show([
+      event("2026-12-10T07:00Z", "2026-12-10T09:00Z", { id: "long" }),
+      event("2026-12-10T07:00Z", "2026-12-10T08:00Z", { id: "hour" }),
+      event("2026-12-10T07:00Z", "2026-12-10T07:45Z", { id: "less" }),
+      event("2026-12-10T08:00Z", "2026-12-10T08:45Z", { id: "after-hour" }),
+    ]);
+    expect(Object.fromEntries(list.map((e) => [e.id.slice(2), level(e)]))).toEqual({ long: null, hour: "1", less: "2", "after-hour": "1" });
+    expect(list.map(order)).toEqual([null, "1", "2", "3"]);
+  });
+
+  it("puts the levels past the third on the third, so the last keeps room for its name", () => {
+    const list = show(["09:00", "08:30", "08:15", "08:00", "07:45"].map((end, i) => event("2026-12-10T07:00Z", `2026-12-10T${end}Z`, { id: `m${i}` })));
+    expect(list.map(level)).toEqual([null, "1", "2", "3", "3"]);
+  });
+});
+
+describe("a meeting too short for two lines", () => {
+  it("is marked short and says only its start after the title, without the place", () => {
+    const [half, longer] = show([
+      event("2026-12-10T07:00Z", "2026-12-10T07:30Z", { location: "Переговорная 3" }),
+      event("2026-12-10T09:00Z", "2026-12-10T09:45Z", { location: "Переговорная 3" }),
+    ]);
+    expect(half.classNames).toEqual(["short"]);
+    expect(half.extendedProps.sub).toBe("10:00");
+    expect(longer.classNames).toEqual([]);
+    expect(longer.extendedProps.sub).toBe("12:00–12:45 · Переговорная 3");
+  });
+
+  it("keeps its other marks", () => {
+    const [ask] = show([event("2026-12-10T07:00Z", "2026-12-10T07:30Z", { mine: "unanswered" })]);
+    expect(ask.classNames).toEqual(["ask", "short"]);
   });
 });

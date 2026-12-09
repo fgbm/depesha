@@ -253,7 +253,7 @@
           {/if}
         </div>
       {/if}
-    {:else}
+    {:else if attachment || (link && !cancelled)}
       <div class="cal-a">
         {#if attachment && onAdd && !cancelled && !reply && !notice.problem}
           <button class="btn primary" onclick={() => onAdd(attachment)}><CalendarPlus size={14} /> {t("cal.addToCalendar")}</button>

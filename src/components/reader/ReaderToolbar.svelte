@@ -45,9 +45,9 @@
     display: flex;
     align-items: center;
     gap: 4px;
-    /* The right edge stays clear for the window controls (WindowControls.svelte); the
-       buttons stand at their height, the subject comes up right under them. */
-    padding: 4px 144px 0 12px;
+    /* The right edge stays clear for the window controls; the buttons stand at their height,
+       the subject comes up right under them. */
+    padding: 4px var(--wincontrols-room) 0 12px;
     flex-wrap: wrap;
   }
 

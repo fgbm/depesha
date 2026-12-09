@@ -1,7 +1,8 @@
 import type { Lang } from "@depesha/plugin-api";
 import type { Event, Wall } from "./events";
 
-// An event as EventCalendar takes it (`EventInput`). `sub` is the muted second line: the time and the place.
+// An event as EventCalendar takes it (`EventInput`). `sub` is the muted second line: the time and the
+// place, or only the start after the title of a meeting too short for two lines.
 export interface Shown {
   id: string;
   title: string;
@@ -29,6 +30,16 @@ const midnight = (ms: number, days = 0) => {
 
 const nearestMidnight = (ms: number) => (ms - midnight(ms) <= midnight(ms, 1) - ms ? midnight(ms) : midnight(ms, 1));
 
+// The grid's scale, given to the library as `slotHeight` px per `slotDuration` s.
+export const SLOT = { px: 24, seconds: 1800 };
+
+// The title and the line under it, 12 px and 11 px at a line height of 1.3, with the padding.
+const TWO_LINES_PX = 34;
+
+// Grid.svelte starts level n at 34 % + (n - 1) × 14 % of the column. A fourth step would leave the
+// level under 30 % of the column for its title, so the levels past the third share its step.
+const LAST_LEVEL = 3;
+
 const isoDay = (ms: number) => {
   const d = new Date(ms);
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
@@ -47,26 +58,42 @@ export function allDaySpan(e: Event): { start: number; end: number } {
 
 export const shownId = (e: Event) => `${e.account_id}:${e.id}`;
 
+// The part of a meeting in the day it starts on, where it is grouped and measured.
+const dayEnd = (t: Timed) => Math.min(t.end, midnight(t.start, 1));
+
+interface Layer {
+  level: number;
+  order: number;
+}
+
 // The overlaps within a day, grouped as the grid groups them (`groupChunks` of
-// @event-calendar/core 5.23). The first of a group stays under with the whole column, and each later
-// one is shifted over it, as the mockup draws them: the grid's own columns are not used.
-function overlaps(timed: Timed[]): Map<Timed, "under" | "over"> {
-  const groups = new Map<number, { end: number; first: Timed }>();
-  const place = new Map<Timed, "under" | "over">();
+// @event-calendar/core 5.23), as levels: the first of a group stays under with the whole column
+// (level 0), and each later one is shifted over it to the first level whose last meeting has ended,
+// as the library picks a column. The mockup draws them so: the grid's own columns are not used.
+// A later meeting lies above an earlier one whatever its level: one back on a lower level starts
+// below the titles it covers, and its own title stays in sight.
+function overlaps(timed: Timed[]): Map<Timed, Layer> {
+  const groups = new Map<number, { end: number; first: Timed; levels: number[]; count: number }>();
+  const layer = new Map<Timed, Layer>();
   for (const t of timed) {
-    // A meeting that runs past midnight is grouped by its start day.
     const day = midnight(t.start);
-    const end = Math.min(t.end, midnight(t.start, 1));
+    const end = dayEnd(t);
     const group = groups.get(day);
     if (group && t.start < group.end) {
       group.end = Math.max(group.end, end);
-      place.set(group.first, "under").set(t, "over");
+      // `levels[i]` is the end of the last meeting on level i + 1.
+      let free = group.levels.findIndex((busy) => busy <= t.start);
+      if (free < 0) free = group.levels.length;
+      group.levels[free] = end;
+      layer.set(group.first, { level: 0, order: 0 }).set(t, { level: free + 1, order: ++group.count });
     } else {
-      groups.set(day, { end, first: t });
+      groups.set(day, { end, first: t, levels: [], count: 0 });
     }
   }
-  return place;
+  return layer;
 }
+
+const isShort = (t: Timed) => ((dayEnd(t) - t.start) / 1000 / SLOT.seconds) * SLOT.px < TWO_LINES_PX;
 
 // «11:00–12:30»; in English the half of the day is said once, «10:00 – 10:45 AM». A range across
 // midnight would gain dates, so it is said in two parts.
@@ -86,18 +113,26 @@ export function shown(events: Event[], colorOf: (accountId: string) => string, l
   const layer = overlaps(list.filter((t) => !t.event.all_day));
   return list.map((t) => {
     const { event: e } = t;
-    const place = e.location?.trim() ?? "";
-    const time = e.all_day ? "" : hours(clock, lang, t.start, t.end);
+    const short = !e.all_day && isShort(t);
+    const place = short ? "" : (e.location?.trim() ?? "");
+    const time = e.all_day ? "" : short ? clock.format(t.start) : hours(clock, lang, t.start, t.end);
     const classNames = e.cancelled ? ["pale"] : e.mine === "unanswered" ? ["ask"] : [];
+    if (short) classNames.push("short");
+    const styles = [`--c: ${safeColor(colorOf(e.account_id))}`];
     const on = layer.get(t);
+    if (on?.level === 0) classNames.push("under");
+    else if (on) {
+      classNames.push("over");
+      styles.push(`--level: ${Math.min(on.level, LAST_LEVEL)}`, `--order: ${on.order}`);
+    }
     return {
       id: shownId(e),
       title: e.title,
       start: e.all_day ? isoDay(t.start) : new Date(t.start).toISOString(),
       end: e.all_day ? isoDay(t.end) : new Date(t.end).toISOString(),
       allDay: e.all_day,
-      classNames: on ? [...classNames, on] : classNames,
-      styles: [`--c: ${safeColor(colorOf(e.account_id))}`],
+      classNames,
+      styles,
       extendedProps: { sub: [time, place].filter(Boolean).join(" · ") },
     };
   });

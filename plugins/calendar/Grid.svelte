@@ -6,7 +6,7 @@
   import { beside, noticeOf } from "./card";
   import { eventsBetween, type Span } from "./events";
   import { latest } from "./loader";
-  import { shown, shownId, type Shown } from "./map";
+  import { SLOT, shown, shownId, type Shown } from "./map";
   import { across, entering, pageDate, spots, upcoming, vertical, type Dir } from "./nav";
   import { S } from "./strings";
 
@@ -65,9 +65,11 @@
     boxesAsked = boxes;
   });
 
-  // The line goes once the mailbox answers, and its button with it: the focus waits on the title.
+  // The line goes once the mailbox answers, and its button with it: the focus waits on the title
+  // and goes on to a meeting with the answer.
   function retry() {
     heading.focus();
+    want = "first";
     loader.again();
   }
 
@@ -101,6 +103,14 @@
     anchor = el;
     pos = null;
     card = { id, notice: noticeOf(e), row: { account_id: e.account_id, message_id: "" } };
+  }
+
+  // The focus gone from the card closes it. A window left for another (Alt+Tab) gives no element
+  // the focus, and the card is there when the user comes back.
+  function leftCard(e: FocusEvent) {
+    const to = e.relatedTarget as Node | null;
+    if (cardEl?.contains(to) || (!to && !document.hasFocus())) return;
+    card = null;
   }
 
   // The focus inside the card goes back to its meeting, without scrolling the grid under the user.
@@ -161,20 +171,28 @@
 
   const ARROWS = new Set(["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"]);
 
-  // The page's keys stay in the page: the main window's would act on a list that is not shown.
+  const typing = (el: HTMLElement) => el.matches("input, textarea, select") || el.isContentEditable;
+
+  // The page's keys stay in the page: the main window's would act on a list that is not shown. The
+  // card is last on the page, so Tab out of it would leave the page: it goes back to the meeting.
   function onKey(e: KeyboardEvent) {
     const target = e.target as HTMLElement;
     const meeting = target.closest<HTMLElement>(".ec-event");
     // The library opens the card itself on Enter and Space.
     if ((e.key === "Enter" || e.key === " ") && meeting) return e.stopPropagation();
-    if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey || !range) return;
-    const inCard = !!cardEl?.contains(target);
-    if (e.key === "Escape") {
+    if (e.altKey || e.ctrlKey || e.metaKey || !range) return;
+    if (e.key === "Tab" && cardEl?.contains(target)) {
+      closeCard();
+    } else if (e.shiftKey) {
+      return;
+    } else if (e.key === "Escape") {
       if (!card) return;
       closeCard();
+    } else if (typing(target)) {
+      return;
     } else if (e.key === "PageUp" || e.key === "PageDown" || e.key === "Home") {
       turn(pageDate(range, e.key), "first");
-    } else if (ARROWS.has(e.key) && (inCard || area.contains(target))) {
+    } else if (ARROWS.has(e.key)) {
       arrow(e.key, card?.id ?? meeting?.dataset.id ?? null);
     } else {
       return;
@@ -190,6 +208,8 @@
       firstDay: 1,
       headerToolbar: { start: "", center: "", end: "" },
       height: "100%",
+      slotHeight: SLOT.px,
+      slotDuration: SLOT.seconds,
       nowIndicator: true,
       scrollTime: scrollTime(ctx.workTime()),
       theme: theme(ctx.workTime()),
@@ -227,8 +247,8 @@
 <svelte:window onresize={() => card && closeCard()} />
 
 <div class="week" bind:this={root} role="presentation" onkeydown={onKey}>
-  <div class="bar">
-    <h2 bind:this={heading} tabindex="-1" aria-live="polite">{range ? rangeTitle(range, ctx.lang()) : ""}</h2>
+  <div class="bar" data-tauri-drag-region>
+    <h2 bind:this={heading} tabindex="-1" aria-live="polite" data-tauri-drag-region>{range ? rangeTitle(range, ctx.lang()) : ""}</h2>
     <!-- Not `disabled`: a disabled button drops the focus to the body. -->
     <button class="btn" type="button" title="{ctx.t(S.today)} (Home)" aria-disabled={!range || showsToday(range)} onclick={() => range && !showsToday(range) && (options.date = new Date())}>{ctx.t(S.today)}</button>
     <button class="btn" type="button" aria-label={ctx.t(S.back)} title="{ctx.t(S.back)} (PageUp)" disabled={!range} onclick={() => range && (options.date = stepFrom(range, -1))}>‹</button>
@@ -263,7 +283,7 @@
       style:top={pos ? `${pos.top}px` : "0"}
       style:max-height={pos ? `${pos.maxHeight}px` : undefined}
       style:visibility={pos ? "visible" : "hidden"}
-      onfocusout={(e) => !cardEl?.contains(e.relatedTarget as Node) && (card = null)}
+      onfocusout={leftCard}
     >
       <MeetingCard notice={card.notice} row={card.row} />
     </div>
@@ -283,7 +303,7 @@
     display: flex;
     align-items: center;
     gap: 6px;
-    padding: 10px 14px;
+    padding: 10px var(--wincontrols-room) 10px 14px;
   }
 
   h2 {
@@ -354,11 +374,6 @@
 
   .card :global(.cal) {
     margin: 0;
-  }
-
-  /* Nothing to answer and no file: the card's row of actions stays empty and keeps no room. */
-  .card :global(.cal-a:not(:has(*))) {
-    display: none;
   }
 
   /* The library's own colours give way to the app's look, light and dark. */
@@ -458,23 +473,43 @@
     text-decoration: line-through;
   }
 
-  /* An overlap as the mockup draws it: the first meeting keeps the whole column and a later one is
-     shifted over it. The grid writes its own columns inline. */
+  /* A meeting too short for two lines (map.ts): its title and its start on one line. */
+  .grid :global(.ec-event.short .ec-event-body) {
+    display: block;
+    min-inline-size: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .grid :global(.ec-event.short b),
+  .grid :global(.ec-event.short small) {
+    display: inline;
+  }
+
+  /* An overlap as the mockup draws it: the first meeting keeps the whole column, and each later one
+     is shifted over it by the step of its level and lies above in its order (map.ts). The grid
+     writes its own columns inline. The edge of the paper parts a meeting from the one under it in
+     the dark. */
   .grid :global(.ec-event.under) {
     inset-inline-start: 0 !important;
     inline-size: calc(100% - var(--ec-event-col-gap)) !important;
   }
 
   .grid :global(.ec-event.over) {
-    z-index: 2 !important;
-    inset-inline-start: 34% !important;
-    inline-size: calc(66% - var(--ec-event-col-gap)) !important;
-    box-shadow: -2px 2px 6px rgb(0 0 0 / 14%);
+    --shift: calc(34% + (var(--level) - 1) * 14%);
+    z-index: calc(1 + var(--order)) !important;
+    inset-inline-start: var(--shift) !important;
+    inline-size: calc(100% - var(--shift) - var(--ec-event-col-gap)) !important;
+    box-shadow:
+      0 0 0 1px var(--paper),
+      -2px 2px 6px rgb(0 0 0 / 14%);
   }
 
-  /* The meeting of the open card, and the one the keys are on: a ring of its colour. */
+  /* The meeting of the open card, and the one the keys are on: a ring of its colour, above every level. */
   .grid :global(.ec-event.sel),
   .grid :global(.ec-event:focus-visible) {
+    z-index: 100 !important;
     outline: none;
     box-shadow: 0 0 0 2px var(--c);
   }

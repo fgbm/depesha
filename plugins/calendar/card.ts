@@ -3,8 +3,8 @@ import type { Event, Mine, Wall as ExchangeWall } from "./events";
 import { allDaySpan } from "./map";
 
 // Without the zone's name: the card would show the organizer's time in UTC, and Exchange does not
-// say the organizer's zone.
-const utc = (w: ExchangeWall): Wall => ({ year: w.year, month: w.month, day: w.day, hour: w.hour, minute: w.minute, all_day: false, zone: null, offset: 0 });
+// say the organizer's zone. The offset stays, as the grid reads it, so both say the same time.
+const timed = (w: ExchangeWall): Wall => ({ year: w.year, month: w.month, day: w.day, hour: w.hour, minute: w.minute, all_day: false, zone: null, offset: w.offset ?? 0 });
 
 const localDay = (ms: number): Wall => {
   const d = new Date(ms);
@@ -22,8 +22,8 @@ export function noticeOf(e: Event): Notice {
     sequence: 0,
     title: e.title,
     cancelled: e.cancelled,
-    start: days ? localDay(days.start) : utc(e.start),
-    end: days ? localDay(days.end) : utc(e.end),
+    start: days ? localDay(days.start) : timed(e.start),
+    end: days ? localDay(days.end) : timed(e.end),
     all_day: e.all_day,
     location: e.location,
     link: null,

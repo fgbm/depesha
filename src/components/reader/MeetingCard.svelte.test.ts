@@ -444,4 +444,10 @@ describe("a card a plugin draws with the props of its contract alone", () => {
   it("offers only the copy of the link in a mailbox that cannot answer", () => {
     expect(buttons(drawBare(notice(link)))).toEqual(["Скопировать ссылку встречи"]);
   });
+
+  it("keeps no empty row of actions when there is neither a file nor a link", () => {
+    const t = drawBare(notice());
+    expect(t.querySelector(".cal-t")).not.toBeNull();
+    expect(t.querySelector(".cal-a")).toBeNull();
+  });
 });

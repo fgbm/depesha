@@ -9,6 +9,9 @@
   --win-gap: 32px;
   --menu-width: 220px;
   --column-max: 680px;
+  /* WindowControls.svelte draws three 44 px buttons at the top right on every platform (no
+     system title bar anywhere): a top bar keeps this much free on the right. */
+  --wincontrols-room: 144px;
   --font: system-ui, "Segoe UI", Roboto, "Noto Sans", "Helvetica Neue", Arial, sans-serif;
   --mono: ui-monospace, "SFMono-Regular", "DejaVu Sans Mono", Consolas, monospace;
 }

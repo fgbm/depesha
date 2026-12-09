@@ -16,7 +16,19 @@ import Grid from "./Grid.svelte";
 import Page from "./Page.svelte";
 import type { Event, Span, Wall } from "./events";
 
-vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
+// The observers of sizes, kept so a test can tell the page its width changed.
+const watched: [ResizeObserverCallback, Element][] = [];
+vi.stubGlobal(
+  "ResizeObserver",
+  class {
+    constructor(private readonly heard: ResizeObserverCallback) {}
+    observe(el: Element) {
+      watched.push([this.heard, el]);
+    }
+    unobserve() {}
+    disconnect() {}
+  },
+);
 vi.stubGlobal("IntersectionObserver", class { observe() {} unobserve() {} disconnect() {} });
 
 const wall = (iso: string): Wall => {
@@ -68,6 +80,7 @@ afterEach(() => {
   shown = undefined;
   target?.remove();
   heard.length = 0;
+  watched.length = 0;
   vi.useRealTimers();
   vi.restoreAllMocks();
 });
@@ -103,6 +116,8 @@ const focusedTitle = () => (document.activeElement as HTMLElement | null)?.close
 const press = (el: Element, key: string) => el.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
 const title = () => target.querySelector("h2")?.textContent;
 const asked = (backend: ReturnType<typeof fakeContext>["backend"]) => backend.mock.calls.filter(([c]) => c === "calendar_events").length;
+// The library places a meeting in the grid column of its day, beside the day's cell, not inside it.
+const dayOf = (el: HTMLElement) => [...target.querySelectorAll(".ec-body .ec-day")][Number(el.style.getPropertyValue("grid-column")) - 1]?.className;
 const button = (name: string) => [...target.querySelectorAll<HTMLButtonElement>(".bar button")].find((b) => (b.getAttribute("aria-label") ?? b.textContent) === name)!;
 
 const WEEK = [
@@ -138,7 +153,7 @@ describe("the week grid", () => {
   });
 
   it("says which mailbox did not answer in a region read out, and asks again with the focus on the title", async () => {
-    const { backend } = await open({ events: [], failed: [{ account_id: "a", error: { kind: "network", message: "нет связи" } }] });
+    const { backend } = await open({ events: WEEK, failed: [{ account_id: "a", error: { kind: "network", message: "нет связи" } }] });
     const lines = target.querySelector(".lines");
     expect(lines?.getAttribute("role")).toBe("status");
     expect(lines?.textContent).toContain("Ящик Работа не ответил: нет связи");
@@ -146,8 +161,9 @@ describe("the week grid", () => {
     retry.focus();
     retry.click();
     expect(document.activeElement).toBe(target.querySelector("h2"));
-    await vi.advanceTimersByTimeAsync(0);
+    await settle();
     expect(asked(backend)).toBe(2);
+    expect(focusedTitle()).toBe("Созвон");
   });
 
   it("keeps the region of its lines when there is nothing to say", async () => {
@@ -157,7 +173,7 @@ describe("the week grid", () => {
 
   it("puts a meeting at 22:30 UTC on Wednesday into Thursday's column when read in Moscow", async () => {
     await open({ events: [event("Ночью", "2026-12-09T22:30Z", "2026-12-09T23:00Z")], failed: [] });
-    expect(meeting("Ночью")?.getAttribute("style")).toMatch(/grid-column: 4;/);
+    expect(dayOf(meeting("Ночью")!)).toContain("ec-thu");
   });
 
   it("draws the first meeting of an overlap under the next one, which is shifted over it", async () => {
@@ -235,6 +251,60 @@ describe("the card of a meeting", () => {
   });
 });
 
+describe("the card of a meeting: its time, its keys and the focus", () => {
+  it("says the time the grid shows, for a wall Exchange gives with an offset", async () => {
+    const moscow = { ...wall("2026-12-09T10:00Z"), zone: null, offset: 3 * 3600 };
+    await open({ events: [{ ...event("Утро", "2026-12-09T07:00Z", "2026-12-09T08:00Z"), start: moscow, end: { ...moscow, hour: 11 } }], failed: [] });
+    expect(meeting("Утро")?.querySelector("small")?.textContent).toBe("10:00–11:00");
+    meeting("Утро")?.click();
+    flushSync();
+    expect(target.querySelector("[role=dialog] .cr.strong")?.textContent).toContain("10:00–11:00");
+  });
+
+  it("opens on Space", async () => {
+    await open({ events: WEEK, failed: [] });
+    meeting("Ретро")?.focus();
+    press(meeting("Ретро")!, " ");
+    flushSync();
+    expect(target.querySelector("[role=dialog]")?.getAttribute("aria-label")).toBe("Ретро");
+    expect(heard).toEqual([]);
+  });
+
+  it("closes on Tab and Shift+Tab and gives the focus back to the meeting", async () => {
+    await open({ events: WEEK, failed: [] });
+    for (const shiftKey of [false, true]) {
+      meeting("Созвон")?.click();
+      flushSync();
+      await vi.advanceTimersByTimeAsync(20);
+      const card = target.querySelector<HTMLElement>("[role=dialog]")!;
+      expect(document.activeElement).toBe(card);
+      const tab = new KeyboardEvent("keydown", { key: "Tab", shiftKey, bubbles: true, cancelable: true });
+      card.dispatchEvent(tab);
+      flushSync();
+      expect(tab.defaultPrevented).toBe(true);
+      expect(target.querySelector("[role=dialog]")).toBeNull();
+      expect(focusedTitle()).toBe("Созвон");
+    }
+    expect(heard).toEqual([]);
+  });
+
+  it("stays open while the window is left for another, and closes when the focus goes elsewhere in it", async () => {
+    await open({ events: WEEK, failed: [] });
+    meeting("Созвон")?.click();
+    flushSync();
+    await vi.advanceTimersByTimeAsync(20);
+    const card = target.querySelector<HTMLElement>("[role=dialog]")!;
+    const away = vi.spyOn(document, "hasFocus").mockReturnValue(false);
+    card.dispatchEvent(new FocusEvent("focusout", { relatedTarget: null, bubbles: true }));
+    flushSync();
+    expect(target.querySelector("[role=dialog]")).not.toBeNull();
+    away.mockReturnValue(true);
+    card.dispatchEvent(new FocusEvent("focusout", { relatedTarget: null, bubbles: true }));
+    flushSync();
+    expect(target.querySelector("[role=dialog]")).toBeNull();
+  });
+});
+
 describe("the keys of the grid", () => {
   it("move the focus between the meetings of a day and across days, and keep their keys from the window", async () => {
     await open({ events: WEEK, failed: [] });
@@ -298,6 +368,30 @@ describe("the keys of the grid", () => {
   });
 });
 
+describe("the keys from the bar of the page", () => {
+  it("go to the first meeting from the title of the bar, and to the next week on PageDown from its button", async () => {
+    await open({ events: WEEK, failed: [] });
+    target.querySelector<HTMLElement>("h2")?.focus();
+    press(document.activeElement!, "ArrowDown");
+    expect(focusedTitle()).toBe("Созвон");
+    button("Вперёд").focus();
+    press(document.activeElement!, "PageDown");
+    await settle();
+    expect(title()).toBe("14 — 20 декабря");
+    expect(focusedTitle()).toBe("Разбор");
+    expect(heard).toEqual([]);
+  });
+
+  it("leave the arrows to a text field of the page", async () => {
+    await open({ events: WEEK, failed: [] });
+    const field = document.createElement("input");
+    target.querySelector(".bar")?.append(field);
+    field.focus();
+    press(field, "ArrowDown");
+    expect(document.activeElement).toBe(field);
+  });
+});
+
 describe("the bar of the page", () => {
   it("names the keys of the bar's buttons in their titles", async () => {
     await open({ events: [], failed: [] });
@@ -330,6 +424,16 @@ describe("the bar of the page", () => {
     today.click();
     await settle();
     expect(asked(backend)).toBe(3);
+  });
+
+  it("keeps its grid when the page is hidden after it was measured", async () => {
+    await open({ events: WEEK, failed: [] }, { width: 1000 });
+    const page = target.querySelector(".calendar")!;
+    vi.spyOn(Element.prototype, "clientWidth", "get").mockReturnValue(0);
+    for (const [heard, el] of watched) if (el === page) heard([{ target: el } as ResizeObserverEntry], {} as ResizeObserver);
+    flushSync();
+    expect(meeting("Созвон")).toBeDefined();
+    expect(title()).toBe("7 — 13 декабря");
   });
 
   it("shows one day in a page narrower than 700 px", async () => {
