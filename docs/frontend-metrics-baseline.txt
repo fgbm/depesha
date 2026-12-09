@@ -968,6 +968,8 @@ function	src/lib/composes.svelte.test.ts::manager	3
 function	src/lib/composes.svelte.test.ts::host	1
 function	src/lib/composes.svelte.test.ts::mgr	8
 function	src/lib/composes.svelte.test.ts::letter	10
+function	src/lib/composes.svelte.test.ts::withFile	5
+function	src/lib/composes.svelte.test.ts::saved	5
 function	src/lib/composes.svelte.ts::refusal	3
 function	src/lib/composes.svelte.ts::baseName	3
 function	src/lib/composes.svelte.ts::newKey	3
