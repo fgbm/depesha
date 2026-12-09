@@ -5,7 +5,11 @@ use std::{
     collections::{HashMap, HashSet},
     net::SocketAddr,
     path::PathBuf,
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
 };
 
 use depesha_core::{
@@ -14,7 +18,8 @@ use depesha_core::{
     store::{LetterId, MessageRow, NewMessage, Reader, Store},
 };
 use depesha_mcp::{
-    BoxFuture, Call, Change, Changed, Client, Grant, Host, Mailbox, NewLetter, NotDone, Right, Sender, Server, hash,
+    BoxFuture, Call, CancellationToken, Change, Changed, Client, Drafted, Grant, Host, Mailbox, NewLetter, NotDone,
+    Right, Sender, Server, hash,
 };
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
@@ -40,6 +45,10 @@ pub struct Fake {
     pub deletes: Mutex<Vec<(String, Vec<i64>)>>,
     /// The answer of `delete_drafts`; `None`: every draft moved, as action 1.
     pub deleted: Mutex<Option<Result<Changed, NotDone>>>,
+    /// On: `delete_drafts` waits up to 5 s for its call to be cancelled, as for the user's answer.
+    pub hold: Mutex<bool>,
+    /// A held `delete_drafts` saw its call cancelled.
+    pub withdrawn: Arc<AtomicBool>,
     /// The answer of `change`; `None`: every letter changed, as action 1.
     pub answer: Mutex<Option<Result<Changed, String>>>,
     pub delay: Mutex<std::time::Duration>,
@@ -50,7 +59,7 @@ pub struct Fake {
     /// What `draft` was asked: the client, the letter.
     pub drafts: Mutex<Vec<(String, NewLetter)>>,
     /// The answer of `draft`; `None`: saved, and the server does not show it.
-    pub drafted: Mutex<Option<Result<Option<MessageRow>, String>>>,
+    pub drafted: Mutex<Option<Result<Drafted, String>>>,
     /// On: the host gives `depesha://test/<mailbox>/<row number>` for any letter; off: none.
     pub links: Mutex<bool>,
     _dir: tempfile::TempDir,
@@ -123,6 +132,8 @@ impl Fake {
             undos: Mutex::new(Vec::new()),
             deletes: Mutex::new(Vec::new()),
             deleted: Mutex::new(None),
+            hold: Mutex::new(false),
+            withdrawn: Arc::new(AtomicBool::new(false)),
             answer: Mutex::new(None),
             delay: Mutex::new(std::time::Duration::ZERO),
             same_name: Mutex::new(None),
@@ -252,7 +263,12 @@ impl Host for Fake {
             answer
         })
     }
-    fn delete_drafts(&self, client: &Grant, rows: Vec<MessageRow>) -> BoxFuture<Result<Changed, NotDone>> {
+    fn delete_drafts(
+        &self,
+        client: &Grant,
+        rows: Vec<MessageRow>,
+        cancelled: CancellationToken,
+    ) -> BoxFuture<Result<Changed, NotDone>> {
         self.deletes
             .lock()
             .unwrap()
@@ -262,15 +278,31 @@ impl Host for Fake {
             action: Some(1),
             left: None,
         }));
-        Box::pin(async move { answer })
+        let (hold, withdrawn) = (*self.hold.lock().unwrap(), self.withdrawn.clone());
+        Box::pin(async move {
+            if hold
+                && tokio::time::timeout(Duration::from_secs(5), cancelled.cancelled())
+                    .await
+                    .is_ok()
+            {
+                withdrawn.store(true, Ordering::SeqCst);
+                return Err(NotDone::Unanswered);
+            }
+            answer
+        })
     }
     fn undo(&self, client: &Grant, action: u64) -> BoxFuture<Result<(), String>> {
         self.undos.lock().unwrap().push((client.client_id.clone(), action));
         Box::pin(async { Ok(()) })
     }
-    fn draft(&self, client: &Grant, letter: NewLetter) -> BoxFuture<Result<Option<MessageRow>, String>> {
+    fn draft(&self, client: &Grant, letter: NewLetter) -> BoxFuture<Result<Drafted, String>> {
         self.drafts.lock().unwrap().push((client.client_id.clone(), letter));
-        let answer = self.drafted.lock().unwrap().clone().unwrap_or(Ok(None));
+        let answer = self
+            .drafted
+            .lock()
+            .unwrap()
+            .clone()
+            .unwrap_or(Ok(Drafted { row: None, old: None }));
         Box::pin(async move { answer })
     }
     fn link(&self, row: &MessageRow) -> Option<String> {
@@ -292,8 +324,8 @@ pub struct Reply {
     pub body: String,
 }
 
-pub async fn send(addr: SocketAddr, method: &str, headers: &[(&str, &str)], body: &str) -> Reply {
-    let mut stream = TcpStream::connect(addr).await.unwrap();
+/// A request with its headers and body, as it goes over the wire.
+pub fn request(addr: SocketAddr, method: &str, headers: &[(&str, &str)], body: &str) -> String {
     let mut text = format!(
         "{method} /mcp HTTP/1.1\r\nConnection: close\r\nContent-Length: {}\r\n",
         body.len()
@@ -306,6 +338,12 @@ pub async fn send(addr: SocketAddr, method: &str, headers: &[(&str, &str)], body
     }
     text.push_str("\r\n");
     text.push_str(body);
+    text
+}
+
+pub async fn send(addr: SocketAddr, method: &str, headers: &[(&str, &str)], body: &str) -> Reply {
+    let mut stream = TcpStream::connect(addr).await.unwrap();
+    let text = request(addr, method, headers, body);
     stream.write_all(text.as_bytes()).await.unwrap();
     let mut raw = Vec::new();
     stream.read_to_end(&mut raw).await.unwrap();

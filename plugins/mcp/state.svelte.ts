@@ -38,7 +38,7 @@ interface Asked {
   until: number;
 }
 
-// An irreversible action an agent waits on; `subjects` holds the first five, "" for no subject.
+// An action the agent asks the user about first; `subjects` holds the first five, "" for no subject.
 export type Question = Asked & { kind: "delete_drafts"; count: number; subjects: string[] };
 
 export interface McpView {

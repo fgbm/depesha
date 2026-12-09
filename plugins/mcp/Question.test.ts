@@ -7,8 +7,9 @@ import { mcp, type McpView, type Question as Asked } from "./state.svelte";
 import { say } from "./fixtures";
 
 let view: ReturnType<typeof mount> | null = null;
-const backend = vi.fn(async (_command: string, _args?: unknown): Promise<unknown> => undefined);
+const backend = vi.fn(async (_command: string, _args?: unknown): Promise<unknown> => true);
 const fail = vi.fn();
+const toast = vi.fn();
 
 const ask = (patch: Partial<Asked> = {}): Asked => ({ id: 1, client: "Codex", kind: "delete_drafts", count: 1, subjects: ["Договор"], at: 0, until: 300, ...patch });
 const state = (questions: Asked[]) => ({ status: "running", error: null, port: 25143, url: "", clients: [], journal: [], questions }) as McpView;
@@ -18,7 +19,7 @@ let outside: HTMLButtonElement;
 
 async function show(...questions: Asked[]) {
   mcp.view = state(questions);
-  const ctx = { ...say, lang: () => "ru", backend, fail } as unknown as PluginContext;
+  const ctx = { ...say, lang: () => "ru", backend, fail, toast } as unknown as PluginContext;
   view = mount(Question, { target: document.body, props: { ctx } });
   flushSync();
   await tick();
@@ -35,11 +36,13 @@ const key = (name: string, init: KeyboardEventInit = {}) => {
   flushSync();
 };
 const answers = () => backend.mock.calls.filter((c) => c[0] === "mcp_answer").map((c) => c[1]);
+const held = () => [button("Отклонить"), button("Разрешить")].map((b) => b.getAttribute("aria-disabled"));
 
 beforeEach(() => {
   backend.mockReset();
-  backend.mockResolvedValue(undefined);
+  backend.mockResolvedValue(true);
   fail.mockClear();
+  toast.mockClear();
   outside = document.createElement("button");
   outside.textContent = "снаружи";
   document.body.append(outside);
@@ -119,6 +122,20 @@ describe("the keys of the question", () => {
     expect(heard).not.toHaveBeenCalled();
     document.body.removeEventListener("keydown", heard);
   });
+
+  it("keeps the keys from a capture listener of a dialog under it, and lets them go when it closes", async () => {
+    await show(ask({ id: 3 }));
+    const heard = vi.fn();
+    window.addEventListener("keydown", heard, true);
+    for (const name of ["e", "Enter"]) document.body.dispatchEvent(new KeyboardEvent("keydown", { key: name, bubbles: true, cancelable: true }));
+    flushSync();
+    await settle();
+    expect(answers()).toEqual([{ id: 3, allow: false }]);
+    expect(heard).not.toHaveBeenCalled();
+    document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+    expect(heard).toHaveBeenCalledTimes(1);
+    window.removeEventListener("keydown", heard, true);
+  });
 });
 
 describe("answering the question", () => {
@@ -132,7 +149,7 @@ describe("answering the question", () => {
 
   it("declines on a press outside the dialog", async () => {
     await show(ask({ id: 8 }));
-    document.querySelector(".modal-backdrop")!.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+    document.querySelector(".ask-backdrop")!.dispatchEvent(new Event("pointerdown", { bubbles: true }));
     await settle();
     expect(answers()).toEqual([{ id: 8, allow: false }]);
   });
@@ -143,14 +160,32 @@ describe("answering the question", () => {
     await show(ask());
     button("Разрешить").click();
     flushSync();
-    expect([button("Отклонить").disabled, button("Разрешить").disabled]).toEqual([true, true]);
+    expect(held()).toEqual(["true", "true"]);
     key("Escape");
     expect(answers()).toHaveLength(1);
     const boom = new Error("gone");
     refuse(boom);
     await settle();
     expect(fail).toHaveBeenCalledWith(boom);
-    expect(button("Разрешить").disabled).toBe(false);
+    expect(held()).toEqual(["false", "false"]);
+  });
+
+  it("closes with a word when the question was gone before the answer", async () => {
+    backend.mockResolvedValueOnce(false);
+    await show(ask({ id: 9 }));
+    button("Разрешить").click();
+    await settle();
+    expect(answers()).toEqual([{ id: 9, allow: true }]);
+    expect(dialog()).toBeNull();
+    expect(toast).toHaveBeenCalledWith("Вопрос уже закрыт: агент не дождался ответа.");
+    expect(fail).not.toHaveBeenCalled();
+  });
+
+  it("says nothing when the answer is taken", async () => {
+    await show(ask({ id: 10 }));
+    button("Отклонить").click();
+    await settle();
+    expect(toast).not.toHaveBeenCalled();
   });
 
   it("moves to the next question and closes when the state has none", async () => {
@@ -164,5 +199,57 @@ describe("answering the question", () => {
     await settle();
     expect(dialog()).toBeNull();
     expect(document.activeElement).toBe(outside);
+  });
+});
+
+describe("a question that takes the place of a gone one", () => {
+  const wait = (ms: number) => {
+    vi.advanceTimersByTime(ms);
+    flushSync();
+  };
+
+  beforeEach(() => vi.useFakeTimers());
+  afterEach(() => vi.useRealTimers());
+
+  it("takes no press for a moment, and keeps the focus on «Отклонить»", async () => {
+    await show(ask({ id: 12 }));
+    expect(held()).toEqual(["false", "false"]);
+    key("Tab");
+    expect(focused()).toBe("Разрешить");
+    mcp.view = state([ask({ id: 13, subjects: ["План"] })]);
+    flushSync();
+    await settle();
+    expect(focused()).toBe("Отклонить");
+    expect(held()).toEqual(["true", "true"]);
+    button("Разрешить").click();
+    key("Enter");
+    document.querySelector(".ask-backdrop")!.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+    await settle();
+    wait(399);
+    expect(held()).toEqual(["true", "true"]);
+    expect(answers()).toEqual([]);
+    wait(1);
+    expect(held()).toEqual(["false", "false"]);
+    expect(focused()).toBe("Отклонить");
+    button("Разрешить").click();
+    await settle();
+    expect(answers()).toEqual([{ id: 13, allow: true }]);
+  });
+
+  it("holds the next question after an answer too", async () => {
+    await show(ask({ id: 14 }), ask({ id: 15 }));
+    button("Отклонить").click();
+    await settle();
+    expect(answers()).toEqual([{ id: 14, allow: false }]);
+    button("Разрешить").click();
+    await settle();
+    expect(answers()).toHaveLength(1);
+    wait(400);
+    button("Разрешить").click();
+    await settle();
+    expect(answers()).toEqual([
+      { id: 14, allow: false },
+      { id: 15, allow: true },
+    ]);
   });
 });

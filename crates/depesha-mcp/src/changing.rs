@@ -328,7 +328,7 @@ impl Env {
         if let Some(id) = single(&rows) {
             self.note.mailbox(id);
         }
-        let (outcome, why) = match self.host.delete_drafts(&self.grant, rows).await {
+        let (outcome, why) = match self.host.delete_drafts(&self.grant, rows, self.cancelled.clone()).await {
             Ok(changed) => {
                 self.note.letters(changed.letters);
                 self.note.action(changed.action);

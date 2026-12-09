@@ -2513,8 +2513,8 @@ pub fn mcp_drafted(state: St<'_>, ask: u64, saved: bool, copy: Option<crate::mcp
 }
 
 #[tauri::command]
-pub fn mcp_answer(state: St<'_>, id: u64, allow: bool) {
-    crate::mcp::answer(&state, id, allow);
+pub fn mcp_answer(state: St<'_>, id: u64, allow: bool) -> bool {
+    crate::mcp::answer(&state, id, allow)
 }
 
 /// Does what follows a change of the settings: the language, the autostart, the event and the
@@ -3729,7 +3729,7 @@ fn in_drafts_folder(store: &depesha_core::store::Store, account_id: &str, folder
 /// earlier run may name any letter by now, because `messages.id` is handed out again. With
 /// `expected` (the Message-ID of the version the caller saved) only that exact version
 /// counts: a number reissued to another Depesha draft of the folder is left alone (#92).
-pub(crate) fn is_own_draft(
+fn is_own_draft(
     store: &depesha_core::store::Store,
     account_id: &str,
     r: &MessageRow,

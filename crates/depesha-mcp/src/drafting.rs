@@ -8,7 +8,8 @@ use rmcp::schemars::JsonSchema;
 use serde::Deserialize;
 
 use crate::{
-    host::NewLetter,
+    access::Right,
+    host::{NewLetter, OldDraft},
     reading::{Env, NO_MAILBOX, Out, text},
 };
 
@@ -38,7 +39,7 @@ pub struct DraftArgs {
     pub subject: Option<String>,
     /// What to write: plain text, up to 50000 characters, without signature, quote or the forwarded letter. Of a forward it may be empty.
     pub text: String,
-    /// The id of a draft this one takes the place of: one you wrote, or with the right to others' drafts one written in Depesha.
+    /// The id of a draft this one takes the place of: one you wrote, or with the right to others' drafts any draft.
     pub replaces: Option<String>,
 }
 
@@ -153,6 +154,23 @@ impl Env {
         Ok(row)
     }
 
+    /// The draft a new one takes the place of, in the new one's mailbox.
+    async fn replaced(&self, reader: &Arc<Reader>, id: &str, account_id: &str) -> Result<MessageRow, String> {
+        let row = self.find(reader, id).await.map_err(|_| GONE.to_owned())?;
+        if row.account_id != account_id {
+            return Err("The draft to replace is in another mailbox. Write a new one without replaces.".to_owned());
+        }
+        // The app moves a replaced draft of another to the Trash, so this must be a draft.
+        let folders = self.folders_of(reader, vec![row.account_id.clone()]).await?;
+        if !in_drafts(&folders, &row) {
+            return Err(
+                "That letter is not a draft: only a draft can be replaced. Write a new one without replaces."
+                    .to_owned(),
+            );
+        }
+        Ok(row)
+    }
+
     pub async fn write_draft(&self, args: DraftArgs) -> Out {
         let answering = args.reply_to.is_some();
         let forwarding = args.forward.is_some();
@@ -208,15 +226,7 @@ impl Env {
             None => self.mailbox_of_new(args.mailbox.as_deref())?,
         };
         let replaces = match &args.replaces {
-            Some(id) => {
-                let row = self.find(&reader, id).await.map_err(|_| GONE.to_owned())?;
-                if row.account_id != account_id {
-                    return Err(
-                        "The draft to replace is in another mailbox. Write a new one without replaces.".to_owned(),
-                    );
-                }
-                Some(row)
-            }
+            Some(id) => Some(self.replaced(&reader, id, &account_id).await?),
             None => None,
         };
         self.note.mailbox(&account_id);
@@ -233,8 +243,12 @@ impl Env {
         };
         let saved = self.host.draft(&self.grant, letter).await?;
         self.note.letters(1);
+        if let Some(OldDraft::Trashed(action)) = saved.old {
+            self.note.action(action);
+        }
+        let old = old_draft(saved.old, self.grant.may(Right::Order));
         let email = self.email_of(&account_id);
-        text(match saved {
+        text(match saved.row {
             Some(row) => {
                 let id = LetterId::of(&row);
                 // The link goes last, alone on its line: a dot after it gets copied into its `sig`.
@@ -242,11 +256,25 @@ impl Env {
                     format!("\nThis link opens the draft in Depesha; give it to the user:\n{link}")
                 });
                 format!(
-                    "The draft is in Drafts of {email}, id {id}. The user reads it and sends it. To change it, call write_draft with replaces {id}.{link}"
+                    "The draft is in Drafts of {email}, id {id}. The user reads it and sends it. To change it, call write_draft with replaces {id}.{old}{link}"
                 )
             }
-            None => format!("The draft is in Drafts of {email}. The user reads it and sends it."),
+            None => format!("The draft is in Drafts of {email}. The user reads it and sends it.{old}"),
         })
+    }
+}
+
+/// `undo` is named only to an agent that may call it.
+fn old_draft(old: Option<OldDraft>, undo: bool) -> String {
+    match old {
+        None => String::new(),
+        Some(OldDraft::Trashed(action)) => {
+            let back = action.filter(|_| undo).map_or_else(String::new, |action| {
+                format!(" To take it back, call undo with action {action}.")
+            });
+            format!(" The old version went to the Trash.{back}")
+        }
+        Some(OldDraft::Kept) => " The old version could not be moved to the Trash and stayed in Drafts.".to_owned(),
     }
 }
 
@@ -321,6 +349,27 @@ mod tests {
         assert_eq!(clean_text(" \n\u{7} ").as_deref(), Ok(""));
         assert!(clean_text(&"x".repeat(TEXT_MOST)).is_ok());
         assert!(clean_text(&"x".repeat(TEXT_MOST + 1)).is_err());
+    }
+
+    #[test]
+    fn the_answer_tells_where_the_old_version_went() {
+        assert_eq!(old_draft(None, true), "");
+        assert_eq!(
+            old_draft(Some(OldDraft::Trashed(Some(4))), true),
+            " The old version went to the Trash. To take it back, call undo with action 4."
+        );
+        assert_eq!(
+            old_draft(Some(OldDraft::Trashed(Some(4))), false),
+            " The old version went to the Trash."
+        );
+        assert_eq!(
+            old_draft(Some(OldDraft::Trashed(None)), true),
+            " The old version went to the Trash."
+        );
+        assert_eq!(
+            old_draft(Some(OldDraft::Kept), true),
+            " The old version could not be moved to the Trash and stayed in Drafts."
+        );
     }
 
     #[test]

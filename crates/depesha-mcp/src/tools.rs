@@ -83,8 +83,8 @@ fn now() -> i64 {
 const DELETE_DESCRIPTION: &str = "Delete drafts: they go to the Trash, as when the user deletes a draft. Up to 50 \
 drafts at once; every id must be a draft, and one wrong id refuses the whole call. Drafts you wrote since Depesha \
 started go at once. Deleting any other draft needs the right to others' drafts and the user's yes in Depesha: the \
-call then waits up to 5 minutes for the answer, and nothing is deleted without it. A draft the user has open cannot \
-be deleted.";
+call then waits up to 5 minutes for the answer, and nothing is deleted without it. Let your tool timeout allow \
+those 5 minutes: a cancelled call withdraws the question. A draft the user has open cannot be deleted.";
 
 const SEARCH_DESCRIPTION: &str = "Search the user's letters, newest first. Query operators: from: to: subject: \
 in:<folder or inbox|sent|drafts|archive> label: is:unread is:flagged is:important has:attachment \
@@ -105,6 +105,7 @@ impl Tools {
             host: self.host.clone(),
             grant: grant_of(context)?,
             note,
+            cancelled: context.ct.clone(),
         })
     }
 
@@ -223,7 +224,7 @@ impl Tools {
 
     #[tool(
         title = "Write a draft",
-        description = "Leave a draft in the Drafts folder of the user's mailbox: an answer to a letter (reply_to, and reply_all for everyone), a forward of a letter (forward, to, cc) or a new letter (mailbox, to, cc, subject). text is plain text without signature, quote or the forwarded letter: Depesha adds them. You cannot send letters: the user reads the draft and sends it. The answer may have a link that opens the draft in Depesha: give it to the user. To change a draft you wrote, call again with replaces and the draft's id. Replacing a draft you did not write needs the right to others' drafts.",
+        description = "Leave a draft in the Drafts folder of the user's mailbox: an answer to a letter (reply_to, and reply_all for everyone), a forward of a letter (forward, to, cc) or a new letter (mailbox, to, cc, subject). text is plain text without signature, quote or the forwarded letter: Depesha adds them. You cannot send letters: the user reads the draft and sends it. The answer may have a link that opens the draft in Depesha: give it to the user. To change a draft you wrote, call again with replaces and the draft's id. Replacing a draft you did not write needs the right to others' drafts, and its old version goes to the Trash.",
         annotations(destructive_hint = false, open_world_hint = false)
     )]
     async fn write_draft(

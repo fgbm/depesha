@@ -17,6 +17,7 @@ use rmcp::{
 };
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
+use tokio_util::sync::CancellationToken;
 
 use crate::{
     access::Grant,
@@ -152,6 +153,8 @@ pub struct Env {
     pub host: Arc<dyn Host>,
     pub grant: Grant,
     pub note: Note,
+    /// Fires when the client hangs up.
+    pub cancelled: CancellationToken,
 }
 
 impl Env {

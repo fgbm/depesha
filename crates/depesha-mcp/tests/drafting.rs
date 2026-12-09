@@ -3,7 +3,7 @@
 mod common;
 
 use common::{Body, Fake, NO_LETTER, NO_MAILBOX, call_stateless, json_of, letter, start, tool};
-use depesha_mcp::{Outcome, Right};
+use depesha_mcp::{Drafted, OldDraft, Outcome, Right};
 use serde_json::json;
 
 const BOB: &str = "Bob <bob@example.org>";
@@ -152,7 +152,10 @@ async fn the_answer_names_the_saved_draft() {
         Body::Cached,
     );
     let row = fake.row("a", "Drafts", "d1");
-    *fake.drafted.lock().unwrap() = Some(Ok(Some(row.clone())));
+    *fake.drafted.lock().unwrap() = Some(Ok(Drafted {
+        row: Some(row.clone()),
+        old: None,
+    }));
     let draft = fake.id("a", "Drafts", "d1");
     let server = start(&fake).await;
     let said = write(&server, json!({ "text": "Hello" })).await;
@@ -171,6 +174,36 @@ async fn the_answer_names_the_saved_draft() {
             "The draft is in Drafts of a@example.org, id {draft}. The user reads it and sends it. To change it, call write_draft with replaces {draft}."
         )
     );
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn the_answer_tells_where_the_replaced_draft_of_another_went_and_the_journal_keeps_its_undo() {
+    let fake = Fake::writer(&["a"]);
+    *fake.drafted.lock().unwrap() = Some(Ok(Drafted {
+        row: None,
+        old: Some(OldDraft::Trashed(Some(5))),
+    }));
+    let server = start(&fake).await;
+    let said = write(&server, json!({ "mailbox": "a", "text": "Hello" })).await;
+    assert_eq!(
+        said.text,
+        "The draft is in Drafts of a@example.org. The user reads it and sends it. The old version went to the Trash. To take it back, call undo with action 5."
+    );
+    let call = fake.calls.lock().unwrap().pop().unwrap();
+    assert_eq!((call.outcome, call.letters, call.action), (Outcome::Done, 1, Some(5)));
+    *fake.drafted.lock().unwrap() = Some(Ok(Drafted {
+        row: None,
+        old: Some(OldDraft::Kept),
+    }));
+    let said = write(&server, json!({ "mailbox": "a", "text": "Hello" })).await;
+    assert!(!said.error, "{}", said.text);
+    assert!(
+        said.text
+            .ends_with(" The old version could not be moved to the Trash and stayed in Drafts.")
+    );
+    let call = fake.calls.lock().unwrap().pop().unwrap();
+    assert_eq!((call.outcome, call.action), (Outcome::Done, None));
     server.stop().await;
 }
 
@@ -449,6 +482,8 @@ async fn a_replaced_draft_is_found_and_belongs_to_the_mailbox() {
     )
     .await;
     assert!(text.contains("another mailbox"), "{text}");
+    let text = refused(&server, &fake, json!({ "mailbox": "a", "replaces": id, "text": "Hi" })).await;
+    assert!(text.contains("not a draft"), "{text}");
     let said = write(
         &server,
         json!({ "reply_to": id, "replaces": fake.id("a", "Drafts", "d1"), "text": "Hi" }),

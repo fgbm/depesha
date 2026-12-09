@@ -2,8 +2,11 @@
 
 mod common;
 
-use common::{Body, Fake, NO_LETTER, call_stateless, json_of, letter, start, tool};
+use std::{sync::atomic::Ordering, time::Duration};
+
+use common::{Body, Fake, NO_LETTER, auth, call_stateless, json_of, letter, request, start, stateless, tool};
 use depesha_mcp::{Changed, NotDone, Outcome, Right};
+use tokio::{io::AsyncWriteExt, net::TcpStream};
 
 const BOB: &str = "Bob <bob@example.org>";
 
@@ -155,5 +158,43 @@ async fn a_declined_or_unanswered_question_is_journaled_as_such() {
         "Moved 1 of 2 drafts to the Trash. The rest stayed: The mail server refused."
     );
     assert_eq!(fake.calls.lock().unwrap().pop().unwrap().outcome, Outcome::Done);
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn a_client_that_hangs_up_withdraws_the_wait_for_the_answer() {
+    let fake = Fake::with(&["a"], &[Right::Read, Right::Drafts, Right::OthersDrafts]);
+    let ids = drafts(&fake, 1);
+    *fake.hold.lock().unwrap() = true;
+    let server = start(&fake).await;
+    let params = format!(r#""name":"delete_drafts","arguments":{{"ids":["{}"]}},"#, ids[0]);
+    let (body, extra) = stateless("tools/call", &params);
+    let (k, v) = auth();
+    let mut headers = vec![
+        (k, v.as_str()),
+        ("Content-Type", "application/json"),
+        ("Accept", "application/json, text/event-stream"),
+        ("Mcp-Name", "delete_drafts"),
+    ];
+    headers.extend(extra.iter().map(|(k, v)| (*k, v.as_str())));
+    let mut stream = TcpStream::connect(server.addr()).await.unwrap();
+    let text = request(server.addr(), "POST", &headers, &body);
+    stream.write_all(text.as_bytes()).await.unwrap();
+    let asked = || !fake.deletes.lock().unwrap().is_empty();
+    for _ in 0..200 {
+        if asked() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(asked());
+    drop(stream);
+    for _ in 0..200 {
+        if fake.withdrawn.load(Ordering::SeqCst) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(fake.withdrawn.load(Ordering::SeqCst));
     server.stop().await;
 }

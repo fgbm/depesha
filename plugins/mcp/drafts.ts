@@ -16,17 +16,27 @@ export interface DraftAsk {
   subject: string;
   text: string;
   replace: { id: number; message_id: string } | null;
+  // An agent revised a draft it did not write: `replace` is null, and the backend moves the old copy to Trash after the save.
+  old_to_trash: boolean;
+}
+
+const cut = (subject: string) => (subject.length > SUBJECT_SHOWN ? `${subject.slice(0, SUBJECT_SHOWN)}…` : subject);
+
+// The agent chose who gets it, and a letter can talk it into writing to a stranger: the toast names them.
+function forWhom(ctx: PluginContext, a: DraftAsk, what: string): string {
+  const [first, ...rest] = a.reply_to === null ? [...a.to, ...a.cc] : [];
+  if (!first) return what;
+  return ctx.t(S.forWhom, { what, to: rest.length ? ctx.t(S.andMore, { to: first.email, n: rest.length }) : first.email });
 }
 
 function wording(ctx: PluginContext, a: DraftAsk, subject: string): string {
+  if (a.old_to_trash) {
+    const what = ctx.t(S.revisedYours, { client: a.client });
+    return ctx.t(S.oldInTrash, { what: forWhom(ctx, a, subject ? ctx.t(S.yoursSubject, { what, subject: cut(subject) }) : what) });
+  }
   const said = a.replace ? S.revisedDraft : a.forward !== null ? S.preparedForward : a.reply_to === null ? S.preparedLetter : S.preparedAnswer;
-  let what = ctx.t(said, { client: a.client });
-  // The agent chose who gets it, and a letter can talk it into writing to a stranger: the toast names them.
-  const [first, ...rest] = a.reply_to === null ? [...a.to, ...a.cc] : [];
-  if (first) what = ctx.t(S.forWhom, { what, to: rest.length ? ctx.t(S.andMore, { to: first.email, n: rest.length }) : first.email });
-  if (!subject) return what;
-  const shown = subject.length > SUBJECT_SHOWN ? `${subject.slice(0, SUBJECT_SHOWN)}…` : subject;
-  return ctx.t(S.draftSubject, { what, subject: shown });
+  const what = forWhom(ctx, a, ctx.t(said, { client: a.client }));
+  return subject ? ctx.t(S.draftSubject, { what, subject: cut(subject) }) : what;
 }
 
 async function write(ctx: PluginContext, a: DraftAsk): Promise<void> {

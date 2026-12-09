@@ -36,6 +36,7 @@ const answer: DraftAsk = {
   subject: "",
   text: "Thanks",
   replace: null,
+  old_to_trash: false,
 };
 const letter: DraftAsk = {
   ...answer,
@@ -135,6 +136,35 @@ describe("whom the toast of a draft names", () => {
     saveDraft.mockResolvedValue({ copy: COPY, subject: "" });
     await ask({ ...letter, to: [] });
     expect(toast.mock.calls[0]![0]).toBe("Claude Code подготовил письмо");
+  });
+});
+
+describe("a draft of the user's an agent revises", () => {
+  it("saves a new copy, says the old one is in «Корзина», and opens the new one", async () => {
+    await ask({ ...answer, old_to_trash: true });
+    expect(saveDraft.mock.calls[0]![0]).not.toHaveProperty("replace");
+    expect(toast.mock.calls[0]![0]).toBe(
+      "Claude Code поправил ваш черновик «Re: Договор»; прежний — в «Корзине»",
+    );
+    const { action } = toast.mock.calls[0]![1];
+    expect(action.label).toBe("Открыть");
+    action.run();
+    expect(editDraft).toHaveBeenCalledWith(COPY);
+  });
+
+  it("names the recipients the agent chose and leaves out a missing subject", async () => {
+    saveDraft.mockResolvedValue({ copy: COPY, subject: "" });
+    await ask({ ...letter, old_to_trash: true }, "en");
+    expect(toast.mock.calls[0]![0]).toBe(
+      "Claude Code revised your draft for ann@x.org; the old one is in “Trash”",
+    );
+    toast.mockClear();
+    backend.mockClear();
+    saveDraft.mockResolvedValue({ copy: COPY, subject: "я".repeat(80) });
+    await ask({ ...letter, old_to_trash: true });
+    expect(toast.mock.calls[0]![0]).toBe(
+      `Claude Code поправил ваш черновик «${"я".repeat(60)}…» для ann@x.org; прежний — в «Корзине»`,
+    );
   });
 });
 

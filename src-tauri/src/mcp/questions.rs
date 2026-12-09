@@ -6,16 +6,18 @@ use std::time::Duration;
 
 use depesha_core::store::MessageRow;
 use depesha_core::{unheard, visible};
-use depesha_mcp::Grant;
+use depesha_mcp::{CancellationToken, Grant};
 use serde::Serialize;
 use serde_json::json;
 use tauri::{AppHandle, Manager, UserAttentionType};
 use tokio::sync::oneshot;
 
+use super::changes::{REVOKED, still_member};
 use crate::state::{AppState, lock};
 
 pub const QUESTION_WAIT: Duration = Duration::from_secs(5 * 60);
 const SUBJECTS_SHOWN: usize = 5;
+const WAITING: &str = "A question to the user is already waiting. Wait for its answer.";
 
 /// What an agent asks to do; each kind carries what the window shows of it.
 #[derive(Serialize, Clone, Debug, PartialEq, Eq)]
@@ -71,7 +73,11 @@ pub struct Questions {
 }
 
 impl Questions {
-    fn add(&mut self, client: &Grant, what: Question, at: i64, until: i64) -> (u64, oneshot::Receiver<Answer>) {
+    /// `None` while a question of the same client waits: a client asks one at a time.
+    fn add(&mut self, client: &Grant, what: Question, at: i64, until: i64) -> Option<(u64, oneshot::Receiver<Answer>)> {
+        if self.list.iter().any(|p| p.client_id == client.client_id) {
+            return None;
+        }
         self.last += 1;
         let (waiting, receiver) = oneshot::channel();
         self.list.push(Pending {
@@ -85,7 +91,7 @@ impl Questions {
             },
             waiting,
         });
-        (self.last, receiver)
+        Some((self.last, receiver))
     }
 
     /// Takes the question out and hands over the answer; false for an unknown number.
@@ -116,19 +122,33 @@ impl Questions {
     }
 }
 
-/// Waits for the user's answer for at most `QUESTION_WAIT`; the window is told of the question
-/// at once and of its end on time.
-pub(super) async fn ask(state: &AppState, client: &Grant, what: Question) -> Answer {
+/// Waits for the user's answer for at most `QUESTION_WAIT`, or until `cancelled`; the window is
+/// told of the question at once and of its end on time. The error is a refusal for the agent:
+/// nothing was asked.
+pub(super) async fn ask(
+    state: &AppState,
+    client: &Grant,
+    what: Question,
+    cancelled: &CancellationToken,
+) -> Result<Answer, &'static str> {
     let at = chrono::Utc::now().timestamp();
     let until = at.saturating_add(i64::try_from(QUESTION_WAIT.as_secs()).unwrap_or(i64::MAX));
-    let (id, receiver) = lock(&state.mcp.questions).add(client, what, at, until);
+    let (id, receiver) = {
+        let mut questions = lock(&state.mcp.questions);
+        // Checked under this lock: a revoke changes the config, then ends the client's questions
+        // under this lock, so it also ends a question added here.
+        if !still_member(state, client) {
+            return Err(REVOKED);
+        }
+        questions.add(client, what, at, until).ok_or(WAITING)?
+    };
     state.emit_main("mcp-changed", json!({}));
     call_the_user(&state.app);
-    let answer = wait(&state.mcp.questions, id, receiver, QUESTION_WAIT).await;
+    let answer = wait(&state.mcp.questions, id, receiver, QUESTION_WAIT, cancelled).await;
     if answer == Answer::Unanswered {
         state.emit_main("mcp-changed", json!({}));
     }
-    answer
+    Ok(answer)
 }
 
 /// The question is gone when this returns.
@@ -137,12 +157,17 @@ async fn wait(
     id: u64,
     mut receiver: oneshot::Receiver<Answer>,
     limit: Duration,
+    cancelled: &CancellationToken,
 ) -> Answer {
-    if let Ok(Ok(answer)) = tokio::time::timeout(limit, &mut receiver).await {
+    let answered = tokio::select! {
+        answer = tokio::time::timeout(limit, &mut receiver) => answer.ok().and_then(Result::ok),
+        () = cancelled.cancelled() => None,
+    };
+    if let Some(answer) = answered {
         return answer;
     }
     lock(questions).answer(id, Answer::Unanswered);
-    // An answer of the user that came between the timeout and the lock wins.
+    // An answer of the user that came before the lock wins.
     receiver.try_recv().unwrap_or(Answer::Unanswered)
 }
 
@@ -158,12 +183,14 @@ fn call_the_user(app: &AppHandle) {
     }
 }
 
-/// The user's answer from the window; an unknown number is ignored.
-pub(super) fn answered(state: &AppState, id: u64, allow: bool) {
+/// The user's answer from the window; false when the question is already gone.
+pub(super) fn answered(state: &AppState, id: u64, allow: bool) -> bool {
     let answer = if allow { Answer::Allowed } else { Answer::Declined };
-    if lock(&state.mcp.questions).answer(id, answer) {
+    let taken = lock(&state.mcp.questions).answer(id, answer);
+    if taken {
         state.emit_main("mcp-changed", json!({}));
     }
+    taken
 }
 
 /// Without the server nobody waits for an answer.
@@ -199,38 +226,50 @@ mod tests {
         }
     }
 
+    fn ask(questions: &Mutex<Questions>, id: &str) -> (u64, oneshot::Receiver<Answer>) {
+        lock(questions)
+            .add(&agent(id, "Agent"), deleting(&["a"]), 10, 310)
+            .unwrap()
+    }
+
+    async fn waited(questions: &Mutex<Questions>, id: u64, receiver: oneshot::Receiver<Answer>) -> Answer {
+        wait(
+            questions,
+            id,
+            receiver,
+            Duration::from_secs(60),
+            &CancellationToken::new(),
+        )
+        .await
+    }
+
     #[tokio::test]
     async fn an_answer_arrives_once() {
         let questions = Mutex::new(Questions::default());
-        let (id, receiver) = lock(&questions).add(&agent("c1", "Agent"), deleting(&["a"]), 10, 310);
+        let (id, receiver) = ask(&questions, "c1");
         assert!(lock(&questions).answer(id, Answer::Allowed));
         assert!(!lock(&questions).answer(id, Answer::Declined));
-        assert_eq!(
-            wait(&questions, id, receiver, Duration::from_secs(60)).await,
-            Answer::Allowed
-        );
+        assert_eq!(waited(&questions, id, receiver).await, Answer::Allowed);
         assert!(lock(&questions).listed().is_empty());
     }
 
     #[tokio::test]
     async fn an_unknown_number_is_ignored() {
         let questions = Mutex::new(Questions::default());
-        let (id, receiver) = lock(&questions).add(&agent("c1", "Agent"), deleting(&["a"]), 10, 310);
+        let (id, receiver) = ask(&questions, "c1");
         assert!(!lock(&questions).answer(id + 1, Answer::Allowed));
         assert_eq!(lock(&questions).listed().len(), 1);
         assert!(lock(&questions).answer(id, Answer::Declined));
-        assert_eq!(
-            wait(&questions, id, receiver, Duration::from_secs(60)).await,
-            Answer::Declined
-        );
+        assert_eq!(waited(&questions, id, receiver).await, Answer::Declined);
     }
 
     #[tokio::test]
     async fn a_question_nobody_answers_ends_unanswered_and_is_gone() {
         let questions = Mutex::new(Questions::default());
-        let (id, receiver) = lock(&questions).add(&agent("c1", "Agent"), deleting(&["a"]), 10, 310);
+        let (id, receiver) = ask(&questions, "c1");
+        let never = CancellationToken::new();
         assert_eq!(
-            wait(&questions, id, receiver, Duration::from_millis(10)).await,
+            wait(&questions, id, receiver, Duration::from_millis(10), &never).await,
             Answer::Unanswered
         );
         assert!(lock(&questions).listed().is_empty());
@@ -238,32 +277,73 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_end_of_the_server_ends_every_question_unanswered() {
+    async fn a_withdrawn_call_ends_its_question_unanswered_and_is_gone() {
         let questions = Mutex::new(Questions::default());
-        let (first, one) = lock(&questions).add(&agent("c1", "A"), deleting(&["a"]), 10, 310);
-        let (second, two) = lock(&questions).add(&agent("c2", "B"), deleting(&["b"]), 11, 311);
-        assert!(lock(&questions).end(None, Answer::Unanswered));
-        assert!(!lock(&questions).end(None, Answer::Unanswered));
-        let wait_long = Duration::from_secs(60);
-        assert_eq!(wait(&questions, first, one, wait_long).await, Answer::Unanswered);
-        assert_eq!(wait(&questions, second, two, wait_long).await, Answer::Unanswered);
+        let (id, receiver) = ask(&questions, "c1");
+        let cancelled = CancellationToken::new();
+        let hang_up = cancelled.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+            hang_up.cancel();
+        });
+        assert_eq!(
+            wait(&questions, id, receiver, Duration::from_secs(60), &cancelled).await,
+            Answer::Unanswered
+        );
+        assert!(lock(&questions).listed().is_empty());
+        assert!(!lock(&questions).answer(id, Answer::Allowed));
+        let (again, receiver) = ask(&questions, "c1");
+        assert!(lock(&questions).answer(again, Answer::Allowed));
+        assert_eq!(
+            wait(&questions, again, receiver, Duration::from_secs(60), &cancelled).await,
+            Answer::Allowed
+        );
     }
 
     #[tokio::test]
-    async fn a_revoked_client_loses_its_questions_as_declined_and_others_stay() {
+    async fn a_client_asks_one_question_at_a_time() {
         let questions = Mutex::new(Questions::default());
-        let (first, one) = lock(&questions).add(&agent("c1", "A"), deleting(&["a"]), 10, 310);
-        let (second, two) = lock(&questions).add(&agent("c2", "B"), deleting(&["b"]), 11, 311);
-        let (third, three) = lock(&questions).add(&agent("c1", "A"), deleting(&["c"]), 12, 312);
+        let (first, receiver) = ask(&questions, "c1");
+        assert!(
+            lock(&questions)
+                .add(&agent("c1", "Agent"), deleting(&["b"]), 11, 311)
+                .is_none()
+        );
+        let (other, _) = ask(&questions, "c2");
+        let listed: Vec<u64> = lock(&questions).listed().iter().map(|q| q.id).collect();
+        assert_eq!(listed, [first, other]);
+        assert!(lock(&questions).answer(first, Answer::Declined));
+        assert_eq!(waited(&questions, first, receiver).await, Answer::Declined);
+        assert!(
+            lock(&questions)
+                .add(&agent("c1", "Agent"), deleting(&["b"]), 12, 312)
+                .is_some()
+        );
+    }
+
+    #[tokio::test]
+    async fn the_end_of_the_server_ends_every_question_unanswered() {
+        let questions = Mutex::new(Questions::default());
+        let (first, one) = ask(&questions, "c1");
+        let (second, two) = ask(&questions, "c2");
+        assert!(lock(&questions).end(None, Answer::Unanswered));
+        assert!(!lock(&questions).end(None, Answer::Unanswered));
+        assert_eq!(waited(&questions, first, one).await, Answer::Unanswered);
+        assert_eq!(waited(&questions, second, two).await, Answer::Unanswered);
+    }
+
+    #[tokio::test]
+    async fn a_revoked_client_loses_its_question_as_declined_and_others_stay() {
+        let questions = Mutex::new(Questions::default());
+        let (first, one) = ask(&questions, "c1");
+        let (second, two) = ask(&questions, "c2");
         assert!(lock(&questions).end(Some("c1"), Answer::Declined));
         assert!(!lock(&questions).end(Some("c1"), Answer::Declined));
         let left: Vec<u64> = lock(&questions).listed().iter().map(|q| q.id).collect();
         assert_eq!(left, [second]);
-        let wait_long = Duration::from_secs(60);
-        assert_eq!(wait(&questions, first, one, wait_long).await, Answer::Declined);
-        assert_eq!(wait(&questions, third, three, wait_long).await, Answer::Declined);
+        assert_eq!(waited(&questions, first, one).await, Answer::Declined);
         assert!(lock(&questions).answer(second, Answer::Allowed));
-        assert_eq!(wait(&questions, second, two, wait_long).await, Answer::Allowed);
+        assert_eq!(waited(&questions, second, two).await, Answer::Allowed);
     }
 
     #[test]

@@ -10,7 +10,8 @@ use depesha_core::domain::FolderRole;
 use depesha_core::store::{MessageRow, Reader};
 use depesha_core::{Error, ErrorKind, message};
 use depesha_mcp::{
-    BoxFuture, Call, Change, Changed, Client, Grant, Host, Mailbox, NewLetter, NotDone, Outcome, Right, Sender, Server,
+    BoxFuture, Call, CancellationToken, Change, Changed, Client, Drafted, Grant, Host, Mailbox, NewLetter, NotDone,
+    Outcome, Right, Sender, Server,
 };
 use serde::Serialize;
 use tauri::{AppHandle, Manager};
@@ -343,8 +344,13 @@ impl Host for AppHost {
         Box::pin(changes::change(self.app.clone(), client.clone(), rows, change))
     }
 
-    fn delete_drafts(&self, client: &Grant, rows: Vec<MessageRow>) -> BoxFuture<Result<Changed, NotDone>> {
-        Box::pin(drafts::delete(self.app.clone(), client.clone(), rows))
+    fn delete_drafts(
+        &self,
+        client: &Grant,
+        rows: Vec<MessageRow>,
+        cancelled: CancellationToken,
+    ) -> BoxFuture<Result<Changed, NotDone>> {
+        Box::pin(drafts::delete(self.app.clone(), client.clone(), rows, cancelled))
     }
 
     fn undo(&self, client: &Grant, action: u64) -> BoxFuture<Result<(), String>> {
@@ -352,7 +358,7 @@ impl Host for AppHost {
         Box::pin(async move { changes::take_back(&app, action, &client).await })
     }
 
-    fn draft(&self, client: &Grant, letter: NewLetter) -> BoxFuture<Result<Option<MessageRow>, String>> {
+    fn draft(&self, client: &Grant, letter: NewLetter) -> BoxFuture<Result<Drafted, String>> {
         Box::pin(drafts::draft(self.app.clone(), client.clone(), letter))
     }
 
@@ -510,9 +516,9 @@ pub fn drafted(state: &AppState, ask: u64, saved: bool, copy: Option<DraftCopy>)
     drafts::answered(&state.mcp.asks, &state.mcp.written, ask, saved, copy);
 }
 
-/// The user's answer to a question of `McpState::questions`.
-pub fn answer(state: &AppState, id: u64, allow: bool) {
-    questions::answered(state, id, allow);
+/// The user's answer to a question of `McpState::questions`; false when the question is already gone.
+pub fn answer(state: &AppState, id: u64, allow: bool) -> bool {
+    questions::answered(state, id, allow)
 }
 
 pub async fn set_port(state: &AppState, port: u16) -> CmdResult<()> {

@@ -104,6 +104,9 @@ export const S = {
   andMore: { en: "{to} and {n} more", ru: "{to} и ещё {n}" },
   revisedDraft: { en: "{client} revised the draft", ru: "{client} поправил черновик" },
   draftSubject: { en: "{what}: “{subject}”", ru: "{what}: «{subject}»" },
+  revisedYours: { en: "{client} revised your draft", ru: "{client} поправил ваш черновик" },
+  yoursSubject: { en: "{what} “{subject}”", ru: "{what} «{subject}»" },
+  oldInTrash: { en: "{what}; the old one is in “Trash”", ru: "{what}; прежний — в «Корзине»" },
   open: { en: "Open", ru: "Открыть" },
   letters: {
     en: { one: "{n} letter", other: "{n} letters" },
@@ -186,6 +189,10 @@ export const S = {
   askDrafts: { en: "{client} wants to delete your drafts: {count}", ru: "{client} хочет удалить ваши черновики: {count}" },
   askMore: { en: "and {n} more", ru: "и ещё {n}" },
   askWaits: { en: "{client} is waiting for the answer.", ru: "{client} ждёт ответа." },
+  askGone: {
+    en: "The question is closed already: the agent did not wait for the answer.",
+    ru: "Вопрос уже закрыт: агент не дождался ответа.",
+  },
   noSubject: { en: "(no subject)", ru: "(без темы)" },
   decline: { en: "Decline", ru: "Отклонить" },
   allow: { en: "Allow", ru: "Разрешить" },

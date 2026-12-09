@@ -1,14 +1,19 @@
 <script lang="ts">
-  import { tick } from "svelte";
+  import { onDestroy, tick } from "svelte";
   import type { PluginContext } from "@depesha/plugin-api";
   import { mcp, type Question } from "./state.svelte";
   import { S } from "./strings";
 
   let { ctx }: { ctx: PluginContext } = $props();
 
+  // A press aimed at a question that went (timed out, answered) does not answer the one in its place.
+  const HOLD_MS = 400;
+
   // Answered here: the dialog goes at once, before `mcp-changed` brings the state without them.
   let answered = $state<number[]>([]);
   let busy = $state(false);
+  let held = $state(false);
+  let hold: ReturnType<typeof setTimeout> | undefined;
   let decline: HTMLButtonElement | undefined = $state();
   let allow: HTMLButtonElement | undefined = $state();
   let shown: number | null = null;
@@ -26,8 +31,12 @@
   $effect(() => {
     const id = q?.id ?? null;
     if (id === shown) return;
+    const swapped = shown !== null && id !== null;
     if (shown === null) before = document.activeElement as HTMLElement | null;
     shown = id;
+    clearTimeout(hold);
+    held = swapped;
+    if (swapped) hold = setTimeout(() => (held = false), HOLD_MS);
     if (id !== null) {
       void tick().then(() => decline?.focus());
       return;
@@ -36,13 +45,17 @@
     before = null;
   });
 
+  onDestroy(() => clearTimeout(hold));
+
   async function answer(yes: boolean) {
     const ask = q;
-    if (!ask || busy) return;
+    if (!ask || busy || held) return;
     busy = true;
     try {
-      await ctx.backend("mcp_answer", { id: ask.id, allow: yes });
+      // False: the question timed out or was withdrawn before the answer came.
+      const took = await ctx.backend<boolean>("mcp_answer", { id: ask.id, allow: yes });
       answered = [...answered, ask.id];
+      if (!took) ctx.toast(ctx.t(S.askGone));
     } catch (e) {
       ctx.fail(e);
     } finally {
@@ -50,10 +63,11 @@
     }
   }
 
-  // Capture on the window: no key reaches the app underneath while the agent waits.
+  // Capture on the window: no key reaches the app underneath while the agent waits. The window's
+  // later capture listeners (a core dialog under the question) must not hear it either.
   function onKey(e: KeyboardEvent) {
     if (!q) return;
-    e.stopPropagation();
+    e.stopImmediatePropagation();
     if (e.key === "Escape" || e.key === "Enter") {
       e.preventDefault();
       void answer(e.key === "Enter" && document.activeElement === allow);
@@ -78,17 +92,20 @@
       {/if}
       <p id="mcp-ask-note" class="note">{ctx.t(S.askWaits, { client: q.client })}</p>
       <div class="buttons">
-        <button class="btn" type="button" bind:this={decline} disabled={busy} onclick={() => answer(false)}>{ctx.t(S.decline)}</button>
-        <button class="btn primary" type="button" bind:this={allow} disabled={busy} onclick={() => answer(true)}>{ctx.t(S.allow)}</button>
+        <!-- aria-disabled, not disabled: a disabled button loses the focus, and it must stay on «Отклонить». -->
+        <button class="btn" type="button" bind:this={decline} aria-disabled={busy || held} onclick={() => answer(false)}>{ctx.t(S.decline)}</button>
+        <button class="btn primary" type="button" bind:this={allow} aria-disabled={busy || held} onclick={() => answer(true)}>{ctx.t(S.allow)}</button>
       </div>
     </div>
   </div>
 {/if}
 
 <style>
-  /* Over the core's dialogs and its question (55): the agent waits on this one. */
+  /* The tier of the palette, the folder card's dialog and the window controls; the controls come
+     later in the page and stay usable. A palette or card over the question is safe: the question
+     still takes the keys, Esc and Enter decline, and a decline changes nothing. */
   .ask-backdrop {
-    z-index: 58;
+    z-index: 60;
   }
 
   .ask {
@@ -130,8 +147,15 @@
     margin-top: 6px;
   }
 
-  .btn:focus-visible {
-    outline: 2px solid color-mix(in srgb, var(--accent-text) 45%, transparent);
+  /* The ring of the app's buttons, after a mouse press too: it shows which answer Enter gives. */
+  .btn:focus {
+    outline: 2px solid color-mix(in srgb, var(--accent-text) 55%, transparent);
     outline-offset: 2px;
+  }
+
+  /* The look of `.btn:disabled`; no hover and no press. */
+  .btn[aria-disabled="true"] {
+    opacity: 0.5;
+    pointer-events: none;
   }
 </style>

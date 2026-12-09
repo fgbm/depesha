@@ -101,7 +101,7 @@ fn reason(error: &CmdError) -> String {
 }
 
 /// Whether the row in the cache is still the letter the agent was shown.
-fn unchanged(old: &MessageRow, fresh: Option<&MessageRow>) -> bool {
+pub(super) fn unchanged(old: &MessageRow, fresh: Option<&MessageRow>) -> bool {
     fresh.is_some_and(|f| {
         f.id == old.id
             && f.account_id == old.account_id
@@ -147,7 +147,7 @@ pub(super) async fn change(
     change: Change,
 ) -> Result<Changed, String> {
     tauri::async_runtime::spawn(async move {
-        run(&app, &client, rows, change, false)
+        run(&app, &client, rows, change, Toast::Letters)
             .await
             .map(|(changed, _)| changed)
     })
@@ -160,13 +160,22 @@ struct Done {
     moved: Vec<Moved>,
 }
 
-/// Also answers what was moved. `drafts` tells the window's toast that the letters are drafts.
+/// What the window's toast says of a change.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Toast {
+    Letters,
+    Drafts,
+    /// Another toast tells of the change.
+    Silent,
+}
+
+/// Also answers what was moved.
 pub(super) async fn run(
     app: &AppHandle,
     client: &Grant,
     rows: Vec<MessageRow>,
     change: Change,
-    drafts: bool,
+    toast: Toast,
 ) -> Result<(Changed, Vec<Moved>), String> {
     let state = app_state(app)?;
     if !rows.iter().all(|r| running(&state, &r.account_id)) {
@@ -220,8 +229,16 @@ pub(super) async fn run(
     moved.retain(|m| !m.message_ids.is_empty());
     let kept = moved.clone();
     let action = (!moved.is_empty()).then(|| lock(&state.mcp.undos).push(&client.client_id, moved));
-    if letters > 0 {
-        tell(&state, client, &change, account, letters, action, drafts);
+    if letters > 0 && toast != Toast::Silent {
+        tell(
+            &state,
+            client,
+            &change,
+            account,
+            letters,
+            action,
+            toast == Toast::Drafts,
+        );
     }
     Ok((Changed { letters, action, left }, kept))
 }

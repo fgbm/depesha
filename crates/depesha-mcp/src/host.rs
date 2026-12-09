@@ -4,6 +4,7 @@ use depesha_core::{
     domain::Addr,
     store::{MessageRow, Reader},
 };
+use tokio_util::sync::CancellationToken;
 
 use crate::access::{Client, Grant};
 
@@ -22,12 +23,16 @@ pub trait Host: Send + Sync + 'static {
     fn sender(&self, row: &MessageRow, raw: &[u8]) -> Sender;
     /// Changes the letters, which the server has already checked belong to the client; the error is a phrase for the agent.
     fn change(&self, client: &Grant, rows: Vec<MessageRow>, change: Change) -> BoxFuture<Result<Changed, String>>;
-    /// Moves drafts the server has checked to the Trash; one the client did not write needs `Right::OthersDrafts` and the user's yes.
-    fn delete_drafts(&self, client: &Grant, rows: Vec<MessageRow>) -> BoxFuture<Result<Changed, NotDone>>;
+    /// Moves drafts the server has checked to the Trash; one the client did not write needs `Right::OthersDrafts` and the user's yes, and `cancelled` withdraws the question.
+    fn delete_drafts(
+        &self,
+        client: &Grant,
+        rows: Vec<MessageRow>,
+        cancelled: CancellationToken,
+    ) -> BoxFuture<Result<Changed, NotDone>>;
     /// Takes back an action of this client.
     fn undo(&self, client: &Grant, action: u64) -> BoxFuture<Result<(), String>>;
-    /// Saves a draft; answers with the saved letter, or none when the server does not show it.
-    fn draft(&self, client: &Grant, letter: NewLetter) -> BoxFuture<Result<Option<MessageRow>, String>>;
+    fn draft(&self, client: &Grant, letter: NewLetter) -> BoxFuture<Result<Drafted, String>>;
     /// A link the user can open to see this letter in Depesha; `None` when the letter has no Message-ID.
     fn link(&self, row: &MessageRow) -> Option<String>;
 }
@@ -44,8 +49,24 @@ pub struct NewLetter {
     pub subject: String,
     /// Plain text: the window adds the signature and the quote.
     pub text: String,
-    /// A draft of the same client that this one takes the place of.
+    /// A draft this one takes the place of: the client's own, or another's that then goes to the Trash.
     pub replaces: Option<MessageRow>,
+}
+
+#[derive(Clone, Debug)]
+pub struct Drafted {
+    /// `None` when the server does not show the saved letter.
+    pub row: Option<MessageRow>,
+    /// What became of another's draft that this one replaced.
+    pub old: Option<OldDraft>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OldDraft {
+    /// `undo` takes the move back by this action, when it can.
+    Trashed(Option<u64>),
+    /// The draft is still in Drafts: it changed, was open, or the move failed.
+    Kept,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
