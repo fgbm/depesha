@@ -18,6 +18,7 @@ export { addrName, listDate, matches, roleLabel, size } from "../lib/format";
 export { keyText } from "../lib/keymap";
 export type { FileViewer, ViewedFile } from "../lib/viewer";
 import type { FileViewer } from "../lib/viewer";
+import type { Meeting } from "../lib/types";
 import type { Anchor } from "../lib/anchor";
 import type { WorkTime } from "../lib/workTime";
 
@@ -182,6 +183,17 @@ export interface RowTag {
   good?: boolean;
   /** Blue: where the letter is going, e.g. "to Waiting for reply". */
   info?: boolean;
+}
+
+/** The meeting of an invitation's card, as `ui.meetingNote` is told it. */
+export interface MeetingAt {
+  meeting: Meeting;
+  /** Unix seconds: the wall clock read in its own zone; a whole-day meeting runs between the reader's midnights. */
+  start: number;
+  /** Unix seconds; without an end in the meeting, the start again, or the next midnight for a whole day. */
+  end: number;
+  /** The mailbox the card is shown for. */
+  account_id: string;
 }
 
 /** A list view of its own, e.g. "Snoozed": a sidebar entry and a query. */
@@ -432,6 +444,8 @@ export interface PluginContext {
     rowAction(a: RowAction): void;
     banner(provider: (msg: OpenedMessage) => Banner | null): void;
     rowTag(provider: (row: MessageRow) => RowTag | null): void;
+    /** A line in a meeting card after its time, e.g. what else is on then; none on a cancelled meeting, and a throw costs only that line. */
+    meetingNote(provider: (m: MeetingAt) => Rendered | null): void;
     view(v: View): void;
     page(p: Page): void;
     /** Which messages lists show; lists without mail from outside (Sent, Drafts) do not offer it. */

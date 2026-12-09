@@ -10,6 +10,7 @@ Changes of `@depesha/plugin-api`, the contract plugins live by. The exact surfac
 - `ctx.mail.accountColor(id)`: the colour that marks the mailbox in the sidebar, the same as `ComposeContext.accountColor()` gives in the compose window. A plugin that does not call it is unaffected.
 - `Page.shown` and `exchange` in the items of `ctx.mail.accounts()`. A page with `shown` has its sidebar entry and its palette command only while it holds, and a page shown when it stops holding sends the main window to the home list; a throw counts as shown. `exchange` is true for a mailbox on Exchange, the one kind with a calendar. A plugin that gives no `shown` is unaffected; one that builds the list of `accounts()` in a test must give the new field.
 - The CSS variable `--wincontrols-room`: the room the window's own buttons take at the top right. A top bar of a page leaves it free on the right and may carry `data-tauri-drag-region`, as the reader's toolbar does. No signature changes.
+- `ctx.ui.meetingNote` and the type `MeetingAt`: a line in the card of a meeting invitation after its time, e.g. what else is on then. The provider gets the meeting with its start and end in unix seconds and the card's mailbox, and returns a component or `null`. A cancelled meeting gets no line, and a provider that throws loses only its own. A plugin that does not call it is unaffected.
 
 ## 0.8.27
 

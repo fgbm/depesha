@@ -1,7 +1,10 @@
 import { describe, expect, it } from "vitest";
-import type { Page, PluginContext, PluginManifest } from "@depesha/plugin-api";
+import type { Meeting, MeetingAt, Page, PluginContext, PluginManifest, Rendered } from "@depesha/plugin-api";
 import plugin from "./index";
 import CalendarPage from "./CalendarPage.svelte";
+import OverlapShell from "./OverlapShell.svelte";
+
+type Note = (at: MeetingAt) => Rendered | null;
 
 describe("the calendar plugin", () => {
   it("is on from the start: it keeps an Exchange user from a missed meeting", () => {
@@ -12,7 +15,7 @@ describe("the calendar plugin", () => {
 
   it("adds one page, «calendar», with the page component and the context", () => {
     const pages: Page[] = [];
-    const ctx = { t: (text: { ru: string }) => text.ru, ui: { page: (p: Page) => pages.push(p) } } as unknown as PluginContext;
+    const ctx = { t: (text: { ru: string }) => text.ru, ui: { page: (p: Page) => pages.push(p), meetingNote: () => {} } } as unknown as PluginContext;
     plugin.activate(ctx);
     expect(pages).toHaveLength(1);
     expect(pages[0]).toMatchObject({ id: "calendar", component: CalendarPage, props: { ctx } });
@@ -22,10 +25,24 @@ describe("the calendar plugin", () => {
   it("is there only while a mailbox is on Exchange: without one it would stay empty", () => {
     const pages: Page[] = [];
     let boxes = [{ id: "a", exchange: false }];
-    const ctx = { t: (text: { ru: string }) => text.ru, ui: { page: (p: Page) => pages.push(p) }, mail: { accounts: () => boxes } } as unknown as PluginContext;
+    const ctx = { t: (text: { ru: string }) => text.ru, ui: { page: (p: Page) => pages.push(p), meetingNote: () => {} }, mail: { accounts: () => boxes } } as unknown as PluginContext;
     plugin.activate(ctx);
     expect(pages[0].shown?.()).toBe(false);
     boxes = [...boxes, { id: "b", exchange: true }];
     expect(pages[0].shown?.()).toBe(true);
+  });
+
+  it("adds a line to the card of a timed meeting while a mailbox is on Exchange", () => {
+    const notes: Note[] = [];
+    let boxes = [{ id: "a", exchange: false }];
+    const ctx = { t: (text: { ru: string }) => text.ru, ui: { page: () => {}, meetingNote: (n: Note) => notes.push(n) }, mail: { accounts: () => boxes } } as unknown as PluginContext;
+    plugin.activate(ctx);
+    expect(notes).toHaveLength(1);
+    const at = (over: Partial<Meeting> = {}) => ({ meeting: { all_day: false, ...over } as Meeting, start: 1_796_590_800, end: 1_796_594_400, account_id: "a" });
+    expect(notes[0](at())).toBeNull();
+    boxes = [{ id: "b", exchange: true }];
+    expect(notes[0](at())).toEqual({ component: OverlapShell, props: { ctx, at: at() } });
+    // A whole day clashes with no hour of it: the whole-day meetings of the calendar are left out too.
+    expect(notes[0](at({ all_day: true }))).toBeNull();
   });
 });

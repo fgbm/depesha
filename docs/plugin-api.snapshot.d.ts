@@ -270,6 +270,13 @@ export type Meeting = {
     description: string | null;
 };
 
+export interface MeetingAt {
+    meeting: Meeting;
+    start: number;
+    end: number;
+    account_id: string;
+}
+
 export declare const MeetingCard: Component<MeetingCardProps>;
 
 export interface MeetingCardProps {
@@ -506,6 +513,7 @@ export interface PluginContext {
         rowAction(a: RowAction): void;
         banner(provider: (msg: OpenedMessage) => Banner | null): void;
         rowTag(provider: (row: MessageRow) => RowTag | null): void;
+        meetingNote(provider: (m: MeetingAt) => Rendered | null): void;
         view(v: View): void;
         page(p: Page): void;
         listFilter(f: ListFilter): void;

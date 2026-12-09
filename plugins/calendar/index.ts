@@ -1,6 +1,7 @@
 import CalendarDays from "@lucide/svelte/icons/calendar-days";
 import type { Plugin } from "@depesha/plugin-api";
 import CalendarPage from "./CalendarPage.svelte";
+import OverlapShell from "./OverlapShell.svelte";
 import { SHELL } from "./shell";
 
 // On from the start: nothing else in the app shows an Exchange user the meetings they are due at,
@@ -8,13 +9,16 @@ import { SHELL } from "./shell";
 export default {
   manifest: { id: "calendar", name: SHELL.name, description: SHELL.about },
   activate(ctx) {
+    const exchange = () => ctx.mail.accounts().some((a) => a.exchange);
     ctx.ui.page({
       id: "calendar",
       title: () => ctx.t(SHELL.name),
       icon: CalendarDays,
       component: CalendarPage,
       props: { ctx },
-      shown: () => ctx.mail.accounts().some((a) => a.exchange),
+      shown: exchange,
     });
+    // The note of a card's meeting (decision 5.1 А). A whole day clashes with no hour of it.
+    ctx.ui.meetingNote((at) => (exchange() && !at.meeting.all_day && at.end > at.start ? { component: OverlapShell, props: { ctx, at } } : null));
   },
 } satisfies Plugin;

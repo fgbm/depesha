@@ -4,7 +4,7 @@
 
 import type { Component } from "svelte";
 import type { FileViewer } from "../lib/viewer";
-import type { Banner, Command, KeyBinding, ComposeContext, ComposeDraft, ListFilter, MessageAction, MessageRow, OpenedMessage, Page, PluginContext, Rendered, Replacement, RowAction, RowTag, View } from "../plugin-api";
+import type { Banner, Command, KeyBinding, ComposeContext, ComposeDraft, ListFilter, MeetingAt, MessageAction, MessageRow, OpenedMessage, Page, PluginContext, Rendered, Replacement, RowAction, RowTag, View } from "../plugin-api";
 
 export interface Owned<T> {
   owner: string;
@@ -37,6 +37,7 @@ interface Lists {
   rowActions: Owned<RowAction>[];
   banners: Owned<(msg: OpenedMessage) => Banner | null>[];
   rowTags: Owned<(row: MessageRow) => RowTag | null>[];
+  meetingNotes: Owned<(m: MeetingAt) => Rendered | null>[];
   views: Owned<View>[];
   pages: Owned<Page>[];
   listFilters: Owned<ListFilter>[];
@@ -59,6 +60,7 @@ const empty = (): Lists => ({
   rowActions: [],
   banners: [],
   rowTags: [],
+  meetingNotes: [],
   views: [],
   pages: [],
   listFilters: [],
@@ -110,7 +112,7 @@ class Registry {
   }
 
   /** Banners, row tags and similar providers: a plugin that throws only loses its own. */
-  collect<T, A>(kind: "banners" | "rowTags", arg: A): T[] {
+  collect<T, A>(kind: "banners" | "rowTags" | "meetingNotes", arg: A): T[] {
     const out: T[] = [];
     for (const e of this.lists[kind] as Owned<(a: A) => T | null>[]) {
       try {

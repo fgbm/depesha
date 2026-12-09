@@ -242,6 +242,7 @@ function context(plugin: Plugin, disposers: (() => void)[], live: () => boolean)
       rowAction: (a) => add("rowActions", id, a),
       banner: (p) => add("banners", id, p),
       rowTag: (p) => add("rowTags", id, p),
+      meetingNote: (p) => add("meetingNotes", id, p),
       view: (v) => add("views", id, guardView(id, v, fail)),
       page: (p) => add("pages", id, guardPage(id, p)),
       listFilter: (f) => add("listFilters", id, guardListFilter(id, f, fail)),

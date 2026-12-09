@@ -1,6 +1,6 @@
 // A plugin's functions as the core calls them. A throw costs only that plugin's answer and is
 // logged with its name, so one plugin cannot break the palette, the keys or the list
-// (registry.collect does the same for banners and row tags).
+// (registry.collect does the same for banners, row tags and meeting notes).
 
 import type { Command, KeyBinding, ListFilter, Page, View } from "../plugin-api";
 

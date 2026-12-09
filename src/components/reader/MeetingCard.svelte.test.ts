@@ -20,7 +20,10 @@ vi.mock("../../lib/api", async (orig) => ({ ...(await orig<object>()), api: (awa
 vi.mock("../../lib/theme", async (orig) => ({ ...(await orig<object>()), applyTheme: () => {} }));
 
 import { flushSync, mount, tick, unmount } from "svelte";
+import Bell from "@lucide/svelte/icons/bell";
 import MeetingCard from "./MeetingCard.svelte";
+import { registry } from "../../plugin-host/registry.svelte";
+import type { MeetingAt, Rendered } from "../../plugin-api";
 import { i18n } from "../../lib/i18n.svelte";
 import { settings, resetFakes } from "../../lib/testing";
 import { app } from "../../lib/store.svelte";
@@ -449,5 +452,52 @@ describe("a card a plugin draws with the props of its contract alone", () => {
     const t = drawBare(notice());
     expect(t.querySelector(".cal-t")).not.toBeNull();
     expect(t.querySelector(".cal-a")).toBeNull();
+  });
+});
+
+describe("a line a plugin adds to the card", () => {
+  const probe = (cls: string): Rendered => ({ component: Bell, props: { class: cls } });
+
+  afterEach(() => registry.removeOwner("test"));
+
+  it("stands after the time, in the order of registration, and is told the meeting's instants", () => {
+    const told: MeetingAt[] = [];
+    registry.add("meetingNotes", "test", (at) => {
+      told.push(at);
+      return probe("first");
+    });
+    registry.add("meetingNotes", "test", () => probe("second"));
+    const t = draw(notice());
+    const first = t.querySelector(".cr.strong")!.nextElementSibling!;
+    expect(first.classList.contains("first")).toBe(true);
+    expect(first.nextElementSibling!.classList.contains("second")).toBe(true);
+    // 15:00–16:00 in Moscow, UTC+3.
+    expect(told.at(-1)).toEqual({ meeting: notice().events[0], start: Date.UTC(2026, 10, 6, 12) / 1000, end: Date.UTC(2026, 10, 6, 13) / 1000, account_id: letter.account_id });
+  });
+
+  it("is left out when its plugin throws, and the card stays", () => {
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    registry.add("meetingNotes", "test", () => {
+      throw new Error("boom");
+    });
+    registry.add("meetingNotes", "test", () => probe("second"));
+    const t = draw(notice());
+    expect(t.querySelector(".cal-t")?.textContent).toBe("Планёрка по выпуску: сроки, заявки");
+    expect(t.querySelector(".cr.strong")!.nextElementSibling!.classList.contains("second")).toBe(true);
+    expect(logged).toHaveBeenCalledWith("plugin test:", expect.any(Error));
+    logged.mockRestore();
+  });
+
+  it("is not asked for a cancelled meeting", () => {
+    const asked = vi.fn(() => probe("first"));
+    registry.add("meetingNotes", "test", asked);
+    const t = draw(notice({ method: "cancel", cancelled: true, events: [meeting({ cancelled: true })] }));
+    expect(t.querySelector(".first")).toBeNull();
+    expect(asked).not.toHaveBeenCalled();
+  });
+
+  it("leaves the card as it was when no plugin adds one", () => {
+    const t = draw(notice());
+    expect(t.querySelector(".cr.strong")!.nextElementSibling!.textContent).toContain("Переговорная 2");
   });
 });
