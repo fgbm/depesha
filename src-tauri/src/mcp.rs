@@ -11,7 +11,7 @@ use depesha_core::store::{MessageRow, Reader};
 use depesha_core::{Error, ErrorKind, message};
 use depesha_mcp::{
     BoxFuture, Call, CancellationToken, Change, Changed, Client, Drafted, Grant, Host, Mailbox, NewLetter, NotDone,
-    Outcome, Right, Sender, Sent, Server,
+    Outcome, Right, Sender, Sent, SentTo, Server,
 };
 use serde::Serialize;
 use tauri::{AppHandle, Manager};
@@ -107,6 +107,8 @@ pub enum McpOutcome {
     Undone,
     Declined,
     Unanswered,
+    Allowed,
+    NoRight,
 }
 
 impl From<Outcome> for McpOutcome {
@@ -117,6 +119,8 @@ impl From<Outcome> for McpOutcome {
             Outcome::Failed => Self::Failed,
             Outcome::Declined => Self::Declined,
             Outcome::Unanswered => Self::Unanswered,
+            Outcome::Allowed => Self::Allowed,
+            Outcome::NoRight => Self::NoRight,
         }
     }
 }
@@ -132,6 +136,8 @@ pub struct McpEntry {
     pub outcome: McpOutcome,
     /// The number `undo` takes this call back by, while that is still possible.
     pub undo: Option<u64>,
+    /// Whom the letter of a done `send_draft` went to.
+    pub to: Option<SentTo>,
 }
 
 /// The token is shown to the user once; it has no `Debug` so it cannot reach a log.
@@ -309,6 +315,7 @@ impl Host for AppHost {
                 letters: call.letters,
                 outcome: call.outcome.into(),
                 undo: call.action,
+                to: call.to,
             },
         );
         state.emit_main("mcp-changed", serde_json::json!({}));
@@ -537,9 +544,10 @@ pub fn drafted(state: &AppState, ask: u64, saved: bool, copy: Option<DraftCopy>)
     drafts::answered(&state.mcp.asks, &state.mcp.written, ask, saved, copy);
 }
 
-/// The window's answer to an `mcp-send` event: when the queued letter leaves, in Unix seconds, or `None` when it was not queued.
-pub fn sent(state: &AppState, ask: u64, at: Option<i64>) {
-    sending::answered(&state.mcp.sends, &state.mcp.written, ask, at);
+/// The window's answer to an `mcp-send` event: when the queued letter leaves, in Unix seconds, or `None` when it was
+/// not queued, and the addresses it was queued to.
+pub fn sent(state: &AppState, ask: u64, at: Option<i64>, to: Option<Vec<String>>) {
+    sending::answered(&state.mcp.sends, &state.mcp.written, ask, at, to.unwrap_or_default());
 }
 
 /// The user's answer to a question of `McpState::questions`; false when the question is already gone.
@@ -591,6 +599,7 @@ mod tests {
             letters: 0,
             outcome: McpOutcome::Done,
             undo: None,
+            to: None,
         }
     }
 
@@ -702,8 +711,35 @@ mod tests {
         assert_eq!(McpOutcome::from(Outcome::Declined), McpOutcome::Declined);
         assert_eq!(McpOutcome::from(Outcome::Unanswered), McpOutcome::Unanswered);
         assert_eq!(McpOutcome::from(Outcome::Failed), McpOutcome::Failed);
-        let text = serde_json::to_string(&[McpOutcome::Declined, McpOutcome::Unanswered]).unwrap();
-        assert_eq!(text, r#"["declined","unanswered"]"#);
+        assert_eq!(McpOutcome::from(Outcome::Allowed), McpOutcome::Allowed);
+        assert_eq!(McpOutcome::from(Outcome::NoRight), McpOutcome::NoRight);
+        let outcomes = [
+            McpOutcome::Declined,
+            McpOutcome::Unanswered,
+            McpOutcome::Allowed,
+            McpOutcome::NoRight,
+        ];
+        let text = serde_json::to_string(&outcomes).unwrap();
+        assert_eq!(text, r#"["declined","unanswered","allowed","no_right"]"#);
+    }
+
+    #[test]
+    fn a_sent_letter_is_journaled_with_its_first_recipient_and_the_count_of_the_others() {
+        let mut sent = entry(5);
+        sent.tool = "send_draft".into();
+        sent.outcome = McpOutcome::Allowed;
+        sent.to = Some(SentTo {
+            first: "bob@example.org".into(),
+            more: 2,
+        });
+        assert_eq!(
+            serde_json::to_value(&sent).unwrap(),
+            serde_json::json!({
+                "id": 0, "at": 5, "client": "c", "tool": "send_draft", "mailbox": null, "letters": 0,
+                "outcome": "allowed", "undo": null, "to": { "first": "bob@example.org", "more": 2 }
+            })
+        );
+        assert_eq!(serde_json::to_value(entry(5)).unwrap()["to"], serde_json::Value::Null);
     }
 
     #[test]

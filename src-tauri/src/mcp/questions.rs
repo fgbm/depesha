@@ -8,7 +8,7 @@ use depesha_core::store::MessageRow;
 use depesha_core::{unheard, visible};
 use depesha_mcp::{CancellationToken, Grant, NotDone};
 use serde::Serialize;
-use serde_json::json;
+use serde_json::{Value, json};
 use tauri::{AppHandle, Manager, UserAttentionType};
 use tokio::sync::oneshot;
 
@@ -98,6 +98,15 @@ impl Question {
             account_id: row.account_id.clone(),
             copy: DraftCopy::of(row)?,
         })
+    }
+
+    /// As the window reads it in `kind`.
+    fn kind(&self) -> &'static str {
+        match self {
+            Self::DeleteDrafts { .. } => "delete_drafts",
+            Self::DeleteForever { .. } => "delete_forever",
+            Self::SendDraft { .. } => "send_draft",
+        }
     }
 }
 
@@ -221,14 +230,31 @@ pub(super) async fn allowed(
     cancelled: &CancellationToken,
     open_refusal: Option<&'static str>,
 ) -> Result<Vec<Fresh>, NotDone> {
-    let asked = ask(state, client, what, cancelled).await;
-    match asked.map_err(|why| NotDone::Refused(why.to_owned()))? {
-        Answer::Allowed => {}
-        Answer::Declined => return Err(NotDone::Declined),
-        Answer::Unanswered => return Err(NotDone::Unanswered),
-    }
+    let kind = what.kind();
+    let answer = ask(state, client, what, cancelled)
+        .await
+        .map_err(|why| NotDone::Refused(why.to_owned()))?;
     // The user may have taken the time to change the mail.
-    Ok(checked_again(state, client, rows, open_refusal)?)
+    let checked = after_answer(answer, || checked_again(state, client, rows, open_refusal));
+    // A revoke or an open letter is the user's own doing and needs no word.
+    if matches!(&checked, Err(NotDone::Refused(why)) if why == CHANGED_MEANWHILE) {
+        state.emit_main("mcp-unmade", unmade(client, kind));
+    }
+    checked
+}
+
+/// `checked` runs only after the yes.
+fn after_answer(answer: Answer, checked: impl FnOnce() -> Result<Vec<Fresh>, String>) -> Result<Vec<Fresh>, NotDone> {
+    match answer {
+        Answer::Allowed => checked().map_err(NotDone::Refused),
+        Answer::Declined => Err(NotDone::Declined),
+        Answer::Unanswered => Err(NotDone::Unanswered),
+    }
+}
+
+/// The word to the window of a yes that came to nothing.
+fn unmade(client: &Grant, kind: &str) -> Value {
+    json!({ "client": client.client_name, "kind": kind })
 }
 
 /// The client and the letters are as they were when the user was asked or the agent called:
@@ -590,6 +616,43 @@ mod tests {
                 "at": 10, "until": 310
             })
         );
+    }
+
+    #[test]
+    fn the_kind_of_a_question_is_the_one_the_window_reads() {
+        let mut row = sample_row(9, 1, Some("d@x.test"));
+        row.folder = "Drafts".into();
+        let rows = std::slice::from_ref(&row);
+        for what in [
+            Question::delete_drafts(rows),
+            Question::delete_forever(rows),
+            Question::send_draft(&row).unwrap(),
+        ] {
+            assert_eq!(serde_json::to_value(&what).unwrap()["kind"], what.kind());
+        }
+        assert_eq!(
+            unmade(&agent("c1", "Codex"), "send_draft"),
+            json!({ "client": "Codex", "kind": "send_draft" })
+        );
+    }
+
+    #[test]
+    fn only_a_yes_checks_the_letters_again() {
+        let checks = std::cell::Cell::new(0);
+        let fine = || {
+            checks.set(checks.get() + 1);
+            Ok(fresh(&asked()))
+        };
+        assert_eq!(after_answer(Answer::Declined, fine), Err(NotDone::Declined));
+        assert_eq!(after_answer(Answer::Unanswered, fine), Err(NotDone::Unanswered));
+        assert_eq!(checks.get(), 0);
+        assert_eq!(after_answer(Answer::Allowed, fine), Ok(fresh(&asked())));
+        let changed = || Err(CHANGED_MEANWHILE.to_owned());
+        assert_eq!(
+            after_answer(Answer::Allowed, changed),
+            Err(NotDone::Refused(CHANGED_MEANWHILE.to_owned()))
+        );
+        assert_eq!(checks.get(), 1);
     }
 
     #[test]

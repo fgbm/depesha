@@ -21,7 +21,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{
     access::Grant,
-    host::{Host, Mailbox, Outcome, Sender},
+    host::{Host, Mailbox, Outcome, Sender, SentTo},
     letters::{self, PART, THREAD_PART},
 };
 
@@ -38,6 +38,7 @@ const SEARCH_MOST: u32 = 50;
 const RECIPIENTS_SHOWN: usize = 5;
 const THREAD_LETTERS: usize = 10;
 const IMAGE_MOST: usize = 3 << 20;
+const ADDRESS_MOST: usize = 200;
 
 /// What a call tells the journal.
 #[derive(Clone, Default)]
@@ -50,6 +51,7 @@ pub struct Noted {
     pub action: Option<u64>,
     /// Takes the place of the outcome that the answer of the call implies.
     pub outcome: Option<Outcome>,
+    pub to: Option<SentTo>,
 }
 
 impl Note {
@@ -71,6 +73,18 @@ impl Note {
 
     pub(crate) fn outcome(&self, outcome: Outcome) {
         self.with(|noted| noted.outcome = Some(outcome));
+    }
+
+    /// The journal keeps only the first address and the count of the others.
+    pub(crate) fn recipients(&self, to: &[String]) {
+        let Some((first, others)) = to.split_first() else {
+            return;
+        };
+        let sent = SentTo {
+            first: visible::line(first).chars().take(ADDRESS_MOST).collect(),
+            more: u32::try_from(others.len()).unwrap_or(u32::MAX),
+        };
+        self.with(|noted| noted.to = Some(sent));
     }
 
     pub fn taken(&self) -> Noted {

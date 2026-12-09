@@ -2539,8 +2539,8 @@ pub fn mcp_drafted(state: St<'_>, ask: u64, saved: bool, copy: Option<crate::mcp
 }
 
 #[tauri::command]
-pub fn mcp_sent(state: St<'_>, ask: u64, at: Option<i64>) {
-    crate::mcp::sent(&state, ask, at);
+pub fn mcp_sent(state: St<'_>, ask: u64, at: Option<i64>, to: Option<Vec<String>>) {
+    crate::mcp::sent(&state, ask, at, to);
 }
 
 #[tauri::command]

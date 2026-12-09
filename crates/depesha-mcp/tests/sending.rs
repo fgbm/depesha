@@ -4,7 +4,7 @@ mod common;
 
 use chrono::{Local, TimeZone};
 use common::{Body, Fake, LEAVES, NO_LETTER, call_stateless, json_of, letter, start, tool};
-use depesha_mcp::{NotDone, Outcome, Right, Sent};
+use depesha_mcp::{NotDone, Outcome, Right, Sent, SentTo};
 
 const BOB: &str = "Bob <bob@example.org>";
 const SENDING: &[Right] = &[Right::Read, Right::Drafts, Right::Send];
@@ -43,7 +43,7 @@ async fn the_tool_is_hidden_and_refused_without_its_right() {
     .await;
     assert_eq!(json_of(&reply)["error"]["message"], "unknown tool");
     assert!(fake.sends.lock().unwrap().is_empty());
-    assert_eq!(fake.calls.lock().unwrap()[0].outcome, Outcome::Refused);
+    assert_eq!(fake.calls.lock().unwrap()[0].outcome, Outcome::NoRight);
     server.stop().await;
 
     let fake = Fake::with(&["a"], SENDING);
@@ -75,9 +75,40 @@ async fn a_draft_goes_to_the_host_and_the_answer_says_when_it_leaves() {
     let call = fake.calls.lock().unwrap().pop().unwrap();
     assert_eq!(
         (call.tool.as_str(), call.outcome, call.letters, call.action),
-        ("send_draft", Outcome::Done, 1, None)
+        ("send_draft", Outcome::Allowed, 1, None)
     );
     assert_eq!(call.mailbox.as_deref(), Some("a"));
+    assert_eq!(
+        call.to,
+        Some(SentTo {
+            first: "bob@example.org".into(),
+            more: 0
+        })
+    );
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn the_journal_keeps_the_first_recipient_cleaned_and_cut_and_counts_the_others() {
+    let fake = Fake::with(&["a"], SENDING);
+    let id = draft(&fake);
+    let server = start(&fake).await;
+    let long = format!("ann\u{202E}@{}.test", "x".repeat(300));
+    *fake.sent.lock().unwrap() = Some(Ok(Sent {
+        at: LEAVES,
+        to: vec![long, "bob@example.org".into(), "eve@example.org".into()],
+    }));
+    assert!(!send(&server, &id).await.error);
+    let to = fake.calls.lock().unwrap().pop().unwrap().to.unwrap();
+    assert_eq!(to.more, 2);
+    assert_eq!(to.first.chars().count(), 200);
+    assert!(to.first.starts_with("ann@xxx"), "{}", to.first);
+    *fake.sent.lock().unwrap() = Some(Ok(Sent {
+        at: LEAVES,
+        to: Vec::new(),
+    }));
+    assert!(!send(&server, &id).await.error);
+    assert_eq!(fake.calls.lock().unwrap().pop().unwrap().to, None);
     server.stop().await;
 }
 
@@ -149,10 +180,10 @@ async fn a_declined_unanswered_or_refused_call_is_journaled_as_such() {
             "The user did not answer in 5 minutes. Nothing was sent.",
         ),
         (
-            NotDone::Refused("The letter was not queued. It is still in Drafts.".into()),
+            NotDone::Refused("The letter was not queued.".into()),
             Outcome::Failed,
             0,
-            "The letter was not queued. It is still in Drafts.",
+            "The letter was not queued.",
         ),
     ] {
         *fake.sent.lock().unwrap() = Some(Err(answer));
@@ -164,8 +195,12 @@ async fn a_declined_unanswered_or_refused_call_is_journaled_as_such() {
             (call.tool.as_str(), call.outcome, call.letters, call.action),
             ("send_draft", outcome, letters, None)
         );
+        assert_eq!(call.to, None);
     }
-    *fake.sent.lock().unwrap() = Some(Ok(Sent { at: LEAVES }));
+    *fake.sent.lock().unwrap() = Some(Ok(Sent {
+        at: LEAVES,
+        to: vec!["bob@example.org".into()],
+    }));
     assert!(!send(&server, &id).await.error);
     server.stop().await;
 }

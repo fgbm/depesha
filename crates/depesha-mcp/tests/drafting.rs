@@ -49,7 +49,7 @@ async fn a_reader_does_not_see_the_tool_and_a_writer_does() {
     .await;
     assert_eq!(json_of(&reply)["error"]["message"], "unknown tool");
     assert!(fake.drafts.lock().unwrap().is_empty());
-    assert_eq!(fake.calls.lock().unwrap()[0].outcome, Outcome::Refused);
+    assert_eq!(fake.calls.lock().unwrap()[0].outcome, Outcome::NoRight);
     server.stop().await;
 
     let fake = Fake::writer(&["a"]);
@@ -88,7 +88,7 @@ async fn a_right_to_drafts_does_not_open_the_tools_that_put_mail_in_order() {
     .await;
     assert_eq!(json_of(&reply)["error"]["message"], "unknown tool");
     assert!(fake.changes.lock().unwrap().is_empty());
-    assert_eq!(fake.calls.lock().unwrap()[0].outcome, Outcome::Refused);
+    assert_eq!(fake.calls.lock().unwrap()[0].outcome, Outcome::NoRight);
     server.stop().await;
 }
 
@@ -108,7 +108,7 @@ async fn a_right_to_put_mail_in_order_does_not_open_write_draft() {
     .await;
     assert_eq!(json_of(&reply)["error"]["message"], "unknown tool");
     assert!(fake.drafts.lock().unwrap().is_empty());
-    assert_eq!(fake.calls.lock().unwrap()[0].outcome, Outcome::Refused);
+    assert_eq!(fake.calls.lock().unwrap()[0].outcome, Outcome::NoRight);
     server.stop().await;
 }
 

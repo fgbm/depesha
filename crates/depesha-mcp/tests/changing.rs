@@ -77,7 +77,7 @@ async fn a_reader_does_not_see_the_writing_tools() {
     .await;
     assert_eq!(json_of(&reply)["error"]["message"], "unknown tool");
     assert!(fake.changes.lock().unwrap().is_empty());
-    assert_eq!(fake.calls.lock().unwrap()[0].outcome, Outcome::Refused);
+    assert_eq!(fake.calls.lock().unwrap()[0].outcome, Outcome::NoRight);
     server.stop().await;
 
     let fake = Fake::writer(&["a"]);
@@ -325,6 +325,7 @@ async fn an_undo_carries_the_caller_and_the_answers_say_what_happened() {
         letters: 2,
         action: Some(7),
         left: Some("The mailbox changed meanwhile. Search again.".into()),
+        asked: false,
     }));
     let said = moved(&fake, &server, "archive", &letters).await;
     assert_eq!(
@@ -335,6 +336,7 @@ async fn an_undo_carries_the_caller_and_the_answers_say_what_happened() {
         letters: 0,
         action: None,
         left: None,
+        asked: false,
     }));
     assert_eq!(
         moved(&fake, &server, "archive", &letters).await.text,
@@ -360,6 +362,7 @@ async fn a_client_that_leaves_does_not_stop_a_change() {
         letters: 1,
         action: Some(9),
         left: None,
+        asked: false,
     }));
     let server = start(&fake).await;
     let params = format!(

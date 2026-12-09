@@ -94,11 +94,11 @@ user's yes. Let your tool timeout allow those 5 minutes: a cancelled call withdr
 of one folder of one mailbox at a time; one wrong id refuses the whole call. Drafts are deleted with delete_drafts. \
 Letters in the Trash and Spam are not visible to you.";
 
-// The app waits 5 minutes for the user's answer: QUESTION_WAIT.
+// The app waits 5 minutes for the user's answer (QUESTION_WAIT), then 2 for the window (SEND_WAIT).
 const SEND_DESCRIPTION: &str = "Sends one draft from Drafts. Depesha first shows the whole letter to the user and \
-asks; the call waits for the answer, up to five minutes. After the yes the letter waits in the Outbox for at least a \
-minute, and the user can still cancel or change it. Pass the id write_draft gave you. A draft you did not write needs \
-the right to others' drafts.";
+asks; the call waits up to five minutes for the answer, then up to two minutes for Depesha to queue the letter. After \
+the yes the letter waits in the Outbox for at least a minute, and the user can still cancel or change it. Pass the id \
+write_draft gave you. A draft you did not write needs the right to others' drafts.";
 
 const SEARCH_DESCRIPTION: &str = "Search the user's letters, newest first. Query operators: from: to: subject: \
 in:<folder or inbox|sent|drafts|archive> label: is:unread is:flagged is:important has:attachment \
@@ -265,7 +265,7 @@ impl Tools {
     #[tool(
         title = "Send a draft",
         description = SEND_DESCRIPTION,
-        annotations(destructive_hint = false, open_world_hint = true)
+        annotations(destructive_hint = true, open_world_hint = true)
     )]
     async fn send_draft(
         &self,
@@ -337,7 +337,7 @@ impl ServerHandler for Tools {
                 ran
             }
         } else {
-            (Outcome::Refused, Err(ErrorData::invalid_params("unknown tool", None)))
+            (Outcome::NoRight, Err(ErrorData::invalid_params("unknown tool", None)))
         };
         let noted = note.taken();
         self.host.called(Call {
@@ -350,6 +350,7 @@ impl ServerHandler for Tools {
             action: noted.action,
             at: now(),
             took: started.elapsed(),
+            to: noted.to,
         });
         result
     }
@@ -430,8 +431,8 @@ mod tests {
     }
 
     #[test]
-    fn the_tools_that_delete_are_destructive() {
-        for name in ["write_draft", "delete_drafts", "delete_forever"] {
+    fn the_tools_that_delete_or_send_are_destructive() {
+        for name in ["write_draft", "delete_drafts", "delete_forever", "send_draft"] {
             let tool = Tools::tool_router()
                 .list_all()
                 .into_iter()

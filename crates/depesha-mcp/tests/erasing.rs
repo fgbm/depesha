@@ -48,7 +48,7 @@ async fn the_tool_is_hidden_and_refused_without_its_right() {
     .await;
     assert_eq!(json_of(&reply)["error"]["message"], "unknown tool");
     assert!(fake.erases.lock().unwrap().is_empty());
-    assert_eq!(fake.calls.lock().unwrap()[0].outcome, Outcome::Refused);
+    assert_eq!(fake.calls.lock().unwrap()[0].outcome, Outcome::NoRight);
     server.stop().await;
 
     let fake = Fake::with(&["a"], ERASING);
@@ -142,7 +142,7 @@ async fn letters_of_one_folder_go_to_the_host_and_the_journal_has_no_undo() {
     let call = fake.calls.lock().unwrap().pop().unwrap();
     assert_eq!(
         (call.tool.as_str(), call.outcome, call.letters, call.action),
-        ("delete_forever", Outcome::Done, 2, None)
+        ("delete_forever", Outcome::Allowed, 2, None)
     );
     assert_eq!(call.mailbox.as_deref(), Some("a"));
     let said = erase(&server, &ids[..1]).await;
@@ -151,7 +151,7 @@ async fn letters_of_one_folder_go_to_the_host_and_the_journal_has_no_undo() {
     let said = erase(&server, &ids).await;
     assert_eq!(said.text, "Deleted 1 of 2 letters for good. The rest stayed.");
     let call = fake.calls.lock().unwrap().pop().unwrap();
-    assert_eq!((call.outcome, call.letters), (Outcome::Done, 1));
+    assert_eq!((call.outcome, call.letters), (Outcome::Allowed, 1));
     server.stop().await;
 }
 

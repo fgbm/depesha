@@ -240,7 +240,13 @@ pub(super) async fn run(
             toast == Toast::Drafts,
         );
     }
-    Ok((Changed { letters, action, left }, kept))
+    let changed = Changed {
+        letters,
+        action,
+        left,
+        asked: false,
+    };
+    Ok((changed, kept))
 }
 
 fn tell(
@@ -540,6 +546,7 @@ mod tests {
             letters: 1,
             outcome: McpOutcome::Done,
             undo,
+            to: None,
         };
         let mut journal = VecDeque::from([entry(Some(7)), entry(Some(8)), entry(None)]);
         mark_undone(&mut journal, 7);

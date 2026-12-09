@@ -4,6 +4,7 @@ use depesha_core::{
     domain::Addr,
     store::{MessageRow, Reader},
 };
+use serde::Serialize;
 use tokio_util::sync::CancellationToken;
 
 use crate::access::{Client, Grant};
@@ -76,10 +77,12 @@ pub struct Drafted {
     pub old: Option<OldDraft>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Sent {
     /// Unix seconds: when the letter leaves.
     pub at: i64,
+    /// The addresses the letter was queued to: to, cc and bcc.
+    pub to: Vec<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -123,6 +126,8 @@ pub struct Changed {
     pub action: Option<u64>,
     /// Why the other letters were left as they were: a phrase for the agent.
     pub left: Option<String>,
+    /// The user allowed the change in answer to a question.
+    pub asked: bool,
 }
 
 /// Why a change that may wait for the user's answer was not made.
@@ -176,6 +181,15 @@ pub struct Call {
     /// Unix seconds.
     pub at: i64,
     pub took: Duration,
+    /// Whom a letter the call sent went to.
+    pub to: Option<SentTo>,
+}
+
+/// The recipients of a sent letter as the journal keeps them: the first address and how many others.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct SentTo {
+    pub first: String,
+    pub more: u32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -187,4 +201,8 @@ pub enum Outcome {
     Declined,
     /// The user did not answer a question of the call in time.
     Unanswered,
+    /// The user said yes to a question of the call, and the call did its work.
+    Allowed,
+    /// The client lacks the right to the tool.
+    NoRight,
 }

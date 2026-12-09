@@ -355,6 +355,9 @@ impl Env {
             Ok(changed) => {
                 self.note.letters(changed.letters);
                 self.note.action(changed.action);
+                if changed.asked {
+                    self.note.outcome(Outcome::Allowed);
+                }
                 text(deleted(total, &changed, self.grant.may(Right::Order)))
             }
             Err(why) => Err(self.not_done(total, why, NOTHING_DELETED)),
@@ -370,8 +373,10 @@ impl Env {
         }
         self.note.mailbox(&row.account_id);
         match self.host.send_draft(&self.grant, row, self.cancelled.clone()).await {
-            Ok(Sent { at }) => {
+            Ok(Sent { at, to }) => {
                 self.note.letters(1);
+                self.note.recipients(&to);
+                self.note.outcome(Outcome::Allowed);
                 let leaves = visible::line(&letters::date(at));
                 text(format!(
                     "Queued. It leaves {leaves} unless the user cancels it first; until then it waits in the Outbox."
@@ -402,6 +407,7 @@ impl Env {
         {
             Ok(erased) => {
                 self.note.letters(erased);
+                self.note.outcome(Outcome::Allowed);
                 text(if erased < total {
                     format!("Deleted {erased} of {} for good. The rest stayed.", count(total))
                 } else {
@@ -439,6 +445,7 @@ mod tests {
             letters,
             action,
             left: left.map(str::to_owned),
+            asked: false,
         }
     }
 

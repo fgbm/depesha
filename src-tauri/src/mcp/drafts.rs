@@ -289,7 +289,9 @@ async fn delete_now(
         let what = Question::delete_drafts(&rows);
         questions::allowed(&state, client, what, &rows, cancelled, Some(OPEN_TO_DELETE)).await?;
     }
-    Ok(trash(app, &state, client, rows, Toast::Drafts).await?)
+    let mut changed = trash(app, &state, client, rows, Toast::Drafts).await?;
+    changed.asked = others > 0;
+    Ok(changed)
 }
 
 /// A moved draft is no longer anyone's.

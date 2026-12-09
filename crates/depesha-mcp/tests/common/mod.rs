@@ -269,6 +269,7 @@ impl Host for Fake {
                 letters: rows.len(),
                 action: Some(1),
                 left: None,
+                asked: false,
             })
         });
         let delay = *self.delay.lock().unwrap();
@@ -291,6 +292,7 @@ impl Host for Fake {
             letters: rows.len(),
             action: Some(1),
             left: None,
+            asked: false,
         }));
         let (hold, withdrawn) = (*self.hold.lock().unwrap(), self.withdrawn.clone());
         Box::pin(async move {
@@ -325,7 +327,10 @@ impl Host for Fake {
         _cancelled: CancellationToken,
     ) -> BoxFuture<Result<Sent, NotDone>> {
         self.sends.lock().unwrap().push((client.client_id.clone(), row.id));
-        let answer = self.sent.lock().unwrap().clone().unwrap_or(Ok(Sent { at: LEAVES }));
+        let answer = self.sent.lock().unwrap().clone().unwrap_or(Ok(Sent {
+            at: LEAVES,
+            to: vec!["bob@example.org".into()],
+        }));
         Box::pin(async move { answer })
     }
     fn undo(&self, client: &Grant, action: u64) -> BoxFuture<Result<(), String>> {

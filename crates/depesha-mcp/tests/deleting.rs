@@ -50,7 +50,7 @@ async fn the_tool_needs_the_right_to_drafts() {
     .await;
     assert_eq!(json_of(&reply)["error"]["message"], "unknown tool");
     assert!(fake.deletes.lock().unwrap().is_empty());
-    assert_eq!(fake.calls.lock().unwrap()[0].outcome, Outcome::Refused);
+    assert_eq!(fake.calls.lock().unwrap()[0].outcome, Outcome::NoRight);
     server.stop().await;
 
     let fake = Fake::with(&["a"], &[Right::Read, Right::Drafts]);
@@ -151,13 +151,14 @@ async fn a_declined_or_unanswered_question_is_journaled_as_such() {
         letters: 1,
         action: Some(4),
         left: Some("The mail server refused.".into()),
+        asked: true,
     }));
     let said = delete(&server, &ids).await;
     assert_eq!(
         said.text,
         "Moved 1 of 2 drafts to the Trash. The rest stayed: The mail server refused."
     );
-    assert_eq!(fake.calls.lock().unwrap().pop().unwrap().outcome, Outcome::Done);
+    assert_eq!(fake.calls.lock().unwrap().pop().unwrap().outcome, Outcome::Allowed);
     server.stop().await;
 }
 

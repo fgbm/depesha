@@ -2,6 +2,7 @@
 //! a letter of the user.
 
 use std::collections::BTreeMap;
+use std::future::Future;
 use std::sync::Mutex;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
@@ -15,7 +16,7 @@ use tokio::sync::oneshot;
 use super::PAUSED;
 use super::changes::{CHANGED_MEANWHILE, INTERRUPTED, app_state, running};
 use super::drafts::{self, DraftCopy, Refusals, Written};
-use super::questions::{self, Question};
+use super::questions::{self, Fresh, Question};
 use crate::state::{AppState, lock};
 
 /// Queueing may first download the draft's attachments.
@@ -26,7 +27,8 @@ const NEEDS_RIGHT: &str = "Sending a draft you did not write needs the right to 
 const OPEN_TO_SEND: &str =
     "The user has this draft open. Ask the user to send it, or close it first. Nothing was sent.";
 const NO_MESSAGE_ID: &str = "This draft has no Message-ID, so Depesha cannot send it for you. Ask the user to send it.";
-const NOT_QUEUED: &str = "The letter was not queued. It is still in Drafts.";
+const NOT_QUEUED: &str = "The letter was not queued.";
+const BEING_SENT: &str = "This draft is already being sent. Wait for the answer of the first call.";
 const SILENT: &str =
     "Depesha's window did not answer. The letter may be in the Outbox: do not send it again before the user looks.";
 const SENDING: Refusals = Refusals {
@@ -38,8 +40,8 @@ const SENDING: Refusals = Refusals {
 pub(super) struct Pending {
     account_id: String,
     message_id: String,
-    /// Unix seconds when the letter leaves; `None` when the window did not queue it.
-    waiting: oneshot::Sender<Option<i64>>,
+    /// `None` when the window did not queue the letter.
+    waiting: oneshot::Sender<Option<Sent>>,
 }
 
 /// By number; the last `ASKS_MAX` are kept.
@@ -60,14 +62,14 @@ pub(super) async fn send(
 
 /// The window's answer to an `mcp-send` event: a queued draft has left Drafts and is nobody's.
 /// An unknown number is ignored.
-pub(super) fn answered(sends: &Sends, written: &Mutex<Written>, ask: u64, at: Option<i64>) {
+pub(super) fn answered(sends: &Sends, written: &Mutex<Written>, ask: u64, at: Option<i64>, to: Vec<String>) {
     let Some(pending) = lock(sends).remove(&ask) else {
         return;
     };
     if at.is_some() {
         lock(written).forget(&pending.account_id, &pending.message_id);
     }
-    depesha_core::unheard(pending.waiting.send(at));
+    depesha_core::unheard(pending.waiting.send(at.map(|at| Sent { at, to })));
 }
 
 fn refused(why: &str) -> NotDone {
@@ -85,19 +87,42 @@ async fn send_now(
         return Err(refused(PAUSED));
     }
     let what = sendable(&lock(&state.mcp.written), &state.clearing.open_ids(), client, &row).map_err(refused)?;
+    if being_sent(&state.mcp.sends, &row) {
+        return Err(refused(BEING_SENT));
+    }
     let rows = std::slice::from_ref(&row);
-    let checked = questions::allowed(&state, client, what, rows, cancelled, Some(OPEN_TO_SEND)).await?;
-    let copy = checked
+    let checked = questions::allowed(&state, client, what, rows, cancelled, Some(OPEN_TO_SEND)).await;
+    after_yes(checked, |copy| ask_window(&state, client, &row.account_id, copy)).await
+}
+
+/// Asks the window to queue the draft only after the yes, and names it as it was checked then.
+async fn after_yes<Queued>(
+    checked: Result<Vec<Fresh>, NotDone>,
+    queue: impl FnOnce(DraftCopy) -> Queued,
+) -> Result<Sent, NotDone>
+where
+    Queued: Future<Output = Result<Sent, NotDone>>,
+{
+    let copy = checked?
         .first()
         .and_then(|(fresh, _)| DraftCopy::of(fresh))
         .ok_or_else(|| refused(CHANGED_MEANWHILE))?;
-    let at = ask_window(&state, client, &row.account_id, copy).await?;
-    Ok(Sent { at })
+    queue(copy).await
+}
+
+/// The window still has the draft to queue for an earlier call: a second yes would queue it twice.
+fn being_sent(sends: &Sends, row: &MessageRow) -> bool {
+    let Some(mid) = row.message_id.as_deref() else {
+        return false;
+    };
+    lock(sends)
+        .values()
+        .any(|p| p.account_id == row.account_id && p.message_id == mid)
 }
 
 /// The question about a draft the client may send.
 fn sendable(written: &Written, open: &[i64], client: &Grant, row: &MessageRow) -> Result<Question, &'static str> {
-    // The server checks it too; a letter that leaves does not rely on it.
+    // Checked here as well: the server's tool filter is not the only guard.
     if !client.may(Right::Send) {
         return Err(NO_RIGHT);
     }
@@ -105,7 +130,7 @@ fn sendable(written: &Written, open: &[i64], client: &Grant, row: &MessageRow) -
     Question::send_draft(row).ok_or(NO_MESSAGE_ID)
 }
 
-async fn ask_window(state: &AppState, client: &Grant, account_id: &str, copy: DraftCopy) -> Result<i64, NotDone> {
+async fn ask_window(state: &AppState, client: &Grant, account_id: &str, copy: DraftCopy) -> Result<Sent, NotDone> {
     let (waiting, receiver) = oneshot::channel();
     let ask = state.mcp.ask_last.fetch_add(1, Ordering::Relaxed) + 1;
     let payload = window_ask(ask, client, account_id, &copy);
@@ -120,7 +145,7 @@ async fn ask_window(state: &AppState, client: &Grant, account_id: &str, copy: Dr
     );
     state.emit_main("mcp-send", payload);
     match tokio::time::timeout(SEND_WAIT, receiver).await {
-        Ok(Ok(Some(at))) => Ok(at),
+        Ok(Ok(Some(sent))) => Ok(sent),
         Ok(Ok(None)) => Err(refused(NOT_QUEUED)),
         Ok(Err(_)) | Err(_) => Err(refused(SILENT)),
     }
@@ -172,7 +197,7 @@ mod tests {
         Mutex::new(written)
     }
 
-    fn pending(mid: &str, waiting: oneshot::Sender<Option<i64>>) -> Pending {
+    fn pending(mid: &str, waiting: oneshot::Sender<Option<Sent>>) -> Pending {
         Pending {
             account_id: "a".into(),
             message_id: mid.into(),
@@ -232,18 +257,76 @@ mod tests {
         );
     }
 
+    fn to(addresses: &[&str]) -> Vec<String> {
+        addresses.iter().map(|a| (*a).to_owned()).collect()
+    }
+
     #[test]
     fn an_unknown_answer_is_ignored_and_a_known_one_arrives_once() {
         let (sends, written) = (Sends::default(), Mutex::<Written>::default());
-        answered(&sends, &written, 7, Some(100));
+        answered(&sends, &written, 7, Some(100), to(&["b@x.test"]));
         let (waiting, mut receiver) = oneshot::channel();
         keep(&sends, 7, pending("m", waiting));
-        answered(&sends, &written, 8, Some(100));
+        answered(&sends, &written, 8, Some(100), to(&["b@x.test"]));
         assert!(receiver.try_recv().is_err());
-        answered(&sends, &written, 7, Some(100));
-        assert_eq!(receiver.try_recv().ok(), Some(Some(100)));
+        answered(&sends, &written, 7, Some(100), to(&["b@x.test", "c@x.test"]));
+        assert_eq!(
+            receiver.try_recv().ok(),
+            Some(Some(Sent {
+                at: 100,
+                to: to(&["b@x.test", "c@x.test"])
+            }))
+        );
         assert!(lock(&sends).is_empty());
-        answered(&sends, &written, 7, None);
+        answered(&sends, &written, 7, None, Vec::new());
+    }
+
+    #[test]
+    fn a_draft_the_window_still_queues_is_not_sent_again() {
+        let sends = Sends::default();
+        assert!(!being_sent(&sends, &draft(1, Some("m1"))));
+        let (waiting, _receiver) = oneshot::channel();
+        keep(&sends, 7, pending("m1", waiting));
+        assert!(being_sent(&sends, &draft(1, Some("m1"))));
+        assert!(!being_sent(&sends, &draft(2, Some("m2"))));
+        assert!(!being_sent(&sends, &draft(3, None)));
+        let mut elsewhere = draft(1, Some("m1"));
+        elsewhere.account_id = "b".into();
+        assert!(!being_sent(&sends, &elsewhere));
+        answered(&sends, &Mutex::default(), 7, None, Vec::new());
+        assert!(!being_sent(&sends, &draft(1, Some("m1"))));
+    }
+
+    #[tokio::test]
+    async fn the_window_is_asked_only_after_the_yes_for_the_draft_as_checked() {
+        let asked = std::cell::Cell::new(None);
+        let queue = |copy: DraftCopy| {
+            asked.set(Some(copy));
+            async {
+                Ok(Sent {
+                    at: 100,
+                    to: Vec::new(),
+                })
+            }
+        };
+        for not in [
+            NotDone::Declined,
+            NotDone::Unanswered,
+            NotDone::Refused(CHANGED_MEANWHILE.into()),
+        ] {
+            assert_eq!(after_yes(Err(not.clone()), queue).await, Err(not));
+        }
+        assert_eq!(after_yes(Ok(Vec::new()), queue).await, Err(refused(CHANGED_MEANWHILE)));
+        assert_eq!(asked.take(), None);
+        let sent = after_yes(Ok(vec![(draft(5, Some("d@x.test")), 7)]), queue).await;
+        assert_eq!(sent.map(|s| s.at), Ok(100));
+        assert_eq!(
+            asked.take(),
+            Some(DraftCopy {
+                id: 5,
+                message_id: "d@x.test".into()
+            })
+        );
     }
 
     #[test]
@@ -254,8 +337,8 @@ mod tests {
             let (waiting, _receiver) = oneshot::channel();
             keep(&sends, ask, pending(mid, waiting));
         }
-        answered(&sends, &written, 1, Some(100));
-        answered(&sends, &written, 2, None);
+        answered(&sends, &written, 1, Some(100), Vec::new());
+        answered(&sends, &written, 2, None, Vec::new());
         let written = lock(&written);
         assert!(!written.has("c1", &draft(1, Some("m1"))));
         assert!(!written.has("c2", &draft(1, Some("m1"))));
