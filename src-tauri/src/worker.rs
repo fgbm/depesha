@@ -14,7 +14,7 @@ use std::time::{Duration, Instant, SystemTime};
 use depesha_core::account::Account;
 use depesha_core::calendar::Answer;
 use depesha_core::domain::{FlagChange, FolderRole};
-use depesha_core::idle_pace::{Dropped, IdlePace};
+use depesha_core::idle_pace::{Dropped, IdlePace, POLL_WITHOUT_IDLE};
 use depesha_core::imap::IdleOutcome;
 use depesha_core::mail::{self, Conn};
 use depesha_core::open_timing::OpenTiming;
@@ -34,8 +34,6 @@ const FULL_SYNC_EVERY: Duration = Duration::from_secs(5 * 60);
 /// Letters whose preview text one round reads (#177): a small batch keeps the mailbox's
 /// queue free for the sync and for sending, between rounds.
 const SNIPPET_BATCH: u32 = 50;
-/// How often INBOX is checked on a server without IDLE; the "Server" section says so.
-pub const POLL_WITHOUT_IDLE: Duration = Duration::from_secs(120);
 /// Pause after "server busy" (Exchange throttling) when the server names none; it
 /// doubles while the server stays busy.
 const BUSY_PAUSE: Duration = Duration::from_secs(5);
@@ -1555,6 +1553,10 @@ impl Ops {
             unheard(reply.send(Err(Error::Busy { wait, retrying: true })));
             return;
         }
+        // The pass does not go through `serve`, so the network pause is let go here.
+        if lifts_net_pause(true, self.last_net_try, SystemTime::now()) {
+            self.no_network_until = None;
+        }
         self.start_pass(Some(reply)).await;
     }
 
@@ -1831,11 +1833,32 @@ impl Ops {
 }
 
 async fn connect(state: &AppState, account: &Account) -> Result<Conn> {
-    let conn = state.connect(account).await?;
+    let conn = connect_again_if_cut(&account.id, || state.connect(account)).await?;
     if let Conn::Imap(c) = &conn {
         crate::server::keep_login(state, &account.id, c);
     }
     Ok(conn)
+}
+
+/// Yandex greets a new connection and says BYE at once; the next one lands on another
+/// backend and works. Only a close by the server earns the second try.
+async fn connect_again_if_cut<F, Fut>(account_id: &str, mut dial: F) -> Result<Conn>
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = Result<Conn>>,
+{
+    match dial().await {
+        Err(e) if depesha_core::idle_pace::DropCause::of(&e).by_peer() => {
+            tracing::debug!(
+                account = %mailbox_tag(account_id),
+                kind = e.kind().as_str(),
+                tag = e.tag(),
+                "connect cut short by the server, trying once more"
+            );
+            dial().await
+        }
+        other => other,
+    }
 }
 
 /// The quota once per full sync, after its folders: often enough for a warning, not on
@@ -4524,6 +4547,75 @@ mod tests {
                 "smtp":{{"host":"127.0.0.1","port":{port},"security":"plain"}}}}"#
         ))
         .unwrap()
+    }
+
+    /// Greets the connections as `cut` says, then hangs up with `* BYE`; the rest get the
+    /// greeting, `login` as the answer to LOGIN, and OK to everything else. Gives the port
+    /// and the count of connections.
+    async fn fake_cutting_imap(cut: fn(usize) -> bool, login: &'static str) -> (u16, Arc<AtomicUsize>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let connections = Arc::new(AtomicUsize::new(0));
+        let counted = connections.clone();
+        tokio::spawn(async move {
+            while let Ok((sock, _)) = listener.accept().await {
+                let n = counted.fetch_add(1, Ordering::SeqCst);
+                tokio::spawn(answer_cutting(sock, cut(n), login));
+            }
+        });
+        (port, connections)
+    }
+
+    async fn answer_cutting(sock: TcpStream, cut: bool, login: &'static str) {
+        let (r, mut w) = sock.into_split();
+        let greeting: &[u8] = if cut {
+            b"* OK [CAPABILITY IMAP4rev1] ready\r\n* BYE problems with connection\r\n"
+        } else {
+            b"* OK [CAPABILITY IMAP4rev1] ready\r\n"
+        };
+        if w.write_all(greeting).await.is_err() || cut {
+            return;
+        }
+        let mut lines = BufReader::new(r).lines();
+        while let Ok(Some(line)) = lines.next_line().await {
+            let mut parts = line.split_whitespace();
+            let tag = parts.next().unwrap_or("*").to_owned();
+            let reply = match parts.next().unwrap_or("").to_ascii_uppercase().as_str() {
+                "CAPABILITY" => format!("* CAPABILITY IMAP4rev1\r\n{tag} OK done\r\n"),
+                "LOGIN" => format!("{tag} {login}\r\n"),
+                _ => format!("{tag} OK done\r\n"),
+            };
+            if w.write_all(reply.as_bytes()).await.is_err() {
+                return;
+            }
+        }
+    }
+
+    async fn dialed(port: u16) -> Result<Conn> {
+        let account = account_at(port);
+        let creds = Credentials::new("u", "p");
+        connect_again_if_cut(&account.id, || mail::connect(&account, &creds)).await
+    }
+
+    #[tokio::test]
+    async fn a_connection_cut_during_the_greeting_is_made_again_once() {
+        let (port, connections) = fake_cutting_imap(|n| n == 0, "OK logged in").await;
+        assert!(dialed(port).await.is_ok());
+        assert_eq!(connections.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn a_server_that_always_cuts_is_tried_twice_only() {
+        let (port, connections) = fake_cutting_imap(|_| true, "OK logged in").await;
+        assert!(dialed(port).await.is_err());
+        assert_eq!(connections.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn a_refused_login_is_not_tried_again() {
+        let (port, connections) = fake_cutting_imap(|_| false, "NO [AUTHENTICATIONFAILED] invalid credentials").await;
+        assert!(dialed(port).await.is_err());
+        assert_eq!(connections.load(Ordering::SeqCst), 1);
     }
 
     #[tokio::test]

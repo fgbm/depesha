@@ -253,7 +253,7 @@ async fn a_short_notification_between_scattered_eofs_preserves_the_polling_thres
         poll_after: 2,
         ..Tuning::default()
     });
-    for (i, wait) in [99, 161, 83, 98].into_iter().enumerate() {
+    for (i, wait) in [99, 61, 83, 98].into_iter().enumerate() {
         let conn = connect_to(port).await;
         pace.take_resync();
         let (_, outcome) = mail::wait_for_changes(

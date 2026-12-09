@@ -123,7 +123,7 @@ pub fn view(state: &AppState, account_id: &str) -> CmdResult<ServerView> {
     Ok(ServerView {
         info: state.store.server_info(account_id)?,
         cache_bytes: state.store.cache_bytes(account_id)?,
-        poll_secs: crate::worker::POLL_WITHOUT_IDLE.as_secs(),
+        poll_secs: depesha_core::idle_pace::POLL_WITHOUT_IDLE.as_secs(),
         counting: state.task_progress(&sizes_task(account_id)),
         namespaces: state
             .store

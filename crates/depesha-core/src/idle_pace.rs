@@ -51,8 +51,8 @@ impl DropCause {
         }
     }
 
-    /// Only a close by the other side says anything about when it closes.
-    fn teaches(&self) -> bool {
+    /// Whether the other side closed the connection, as against a timeout or a local fault.
+    pub fn by_peer(&self) -> bool {
         matches!(self, Self::Bye(_) | Self::Eof | Self::Reset)
     }
 
@@ -94,6 +94,9 @@ pub struct DropInfo {
     pub worked: bool,
 }
 
+/// How often INBOX is checked on a server without IDLE, and while IDLE keeps breaking; the "Server" section shows it.
+pub const POLL_WITHOUT_IDLE: Duration = Duration::from_secs(120);
+
 /// The numbers the pace works by; tests shrink them to seconds.
 #[derive(Debug, Clone, Copy)]
 pub struct Tuning {
@@ -110,11 +113,13 @@ pub struct Tuning {
     pub pause_max: Duration,
     /// Renewals that went through before a learned renewal is tried longer again.
     pub probe_after: u32,
-    /// Drops in a row, none of them after a renewal that went through, before the inbox is
-    /// polled instead of held with IDLE.
+    /// Drops in a row, none of them after a renewal that went through or an IDLE that lasted
+    /// `poll_every`, before the inbox is polled instead of held with IDLE.
     pub poll_after: u32,
     /// Polls before IDLE is tried again.
     pub poll_rounds: u32,
+    /// One poll interval; an IDLE session that lasted this long is no reason to poll.
+    pub poll_every: Duration,
 }
 
 impl Default for Tuning {
@@ -129,6 +134,7 @@ impl Default for Tuning {
             probe_after: 20,
             poll_after: 6,
             poll_rounds: 15,
+            poll_every: POLL_WITHOUT_IDLE,
         }
     }
 }
@@ -159,8 +165,9 @@ pub struct IdlePace {
     mark: Option<(Duration, Duration)>,
     /// The age at which the connection is cut whatever is written, once told.
     lifetime: Option<Duration>,
-    /// Drops in a row that came before any renewal went through: the link does not hold
-    /// an IDLE, and neither a shorter renewal nor a longer pause mended it.
+    /// Drops in a row that came before any renewal went through or an IDLE lasted
+    /// `poll_every`: the link does not hold an IDLE, and neither a shorter renewal nor a
+    /// longer pause mended it.
     quick: u32,
     short_closes: u32,
     /// The inbox is polled, not held with IDLE.
@@ -311,7 +318,10 @@ impl IdlePace {
     pub fn dropped(&mut self, info: &DropInfo) -> Dropped {
         self.survived = 0;
         self.resync = true;
-        let stable_imap = info.renew.is_some() && self.stable_session(info.since_wait, info.since_connect);
+        // An IDLE that lasted a poll interval told of new mail as soon as a poll would have,
+        // for the same one reconnect.
+        let held =
+            info.renew.is_some() && self.session_age(info.since_wait, info.since_connect) >= self.tune.poll_every;
         // Healthy by the age it had before this wait began: a wait that was cut at its own
         // 600th second proves nothing about the connection before it. Nor does the age of a
         // connection that spent the polls: the first IDLE after them is judged on its own.
@@ -324,18 +334,19 @@ impl IdlePace {
             self.renewal_cuts = 0;
             self.no_shorten = false;
         }
-        if stable_imap {
+        if held {
             self.quick = 0;
+            self.poll_told = false;
         }
         let probe = self.probing;
         let mut drop = match info.renew.filter(|renew| info.since_wait >= *renew) {
             Some(renew) => self.at_renewal(info, renew),
-            None => self.before_renewal(info, stable_imap),
+            None => self.before_renewal(info, held),
         };
         let expected = (drop.at_renewal && info.renew == Some(self.tune.max))
             || self.lifetime.is_some_and(|age| near(info.since_connect, age));
-        let short_close = !expected && !stable_imap && !probe && info.renew.is_some() && info.cause.teaches();
-        if stable_imap || expected {
+        let short_close = !expected && !held && !probe && info.renew.is_some() && info.cause.by_peer();
+        if held || expected {
             self.short_closes = 0;
         } else if short_close {
             self.short_closes = self.short_closes.saturating_add(1);
@@ -351,16 +362,19 @@ impl IdlePace {
         drop
     }
 
-    fn stable_session(&self, since_wait: Duration, since_connect: Duration) -> bool {
-        let age = match self.poll_probe {
+    fn session_age(&self, since_wait: Duration, since_connect: Duration) -> Duration {
+        match self.poll_probe {
             PollProbe::Inactive => since_connect,
             PollProbe::Pending => since_wait,
             PollProbe::StartedAtAge(start) => since_connect.saturating_sub(start),
-        };
-        age >= self.tune.healthy
+        }
     }
 
-    fn before_renewal(&mut self, info: &DropInfo, stable_imap: bool) -> Dropped {
+    fn stable_session(&self, since_wait: Duration, since_connect: Duration) -> bool {
+        self.session_age(since_wait, since_connect) >= self.tune.healthy
+    }
+
+    fn before_renewal(&mut self, info: &DropInfo, held: bool) -> Dropped {
         let probe = std::mem::take(&mut self.probing);
         self.renewal_cuts = 0;
         if !probe {
@@ -369,7 +383,7 @@ impl IdlePace {
         self.failed = if info.worked { 0 } else { self.failed + 1 };
         let mut shortened = None;
         let mut by_age = false;
-        if let Some(renew) = info.renew.filter(|_| info.cause.teaches()) {
+        if let Some(renew) = info.renew.filter(|_| info.cause.by_peer()) {
             let now = (info.since_wait, info.since_connect);
             match (self.lifetime, self.mark) {
                 (Some(age), _) if near(info.since_connect, age) => {}
@@ -393,7 +407,7 @@ impl IdlePace {
         }
         // A cut by the age of the connection is the server's way and does not wear the link out.
         let aged = by_age || self.lifetime.is_some_and(|age| near(info.since_connect, age));
-        if !stable_imap && !probe && !aged && info.cause.teaches() && info.since_wait < self.tune.healthy {
+        if !held && !probe && !aged && info.cause.by_peer() && info.since_wait < self.tune.healthy {
             // A cut that a shorter renewal can still mend is the pace's to learn from; only
             // the ones it cannot mend wear the link out.
             let unmendable = self.no_shorten
@@ -431,7 +445,7 @@ impl IdlePace {
     // once the renewal is due plus its own wait, which says nothing about the server.
     fn at_renewal(&mut self, info: &DropInfo, renew: Duration) -> Dropped {
         self.probing = false;
-        if renew >= self.tune.max || !info.cause.teaches() {
+        if renew >= self.tune.max || !info.cause.by_peer() {
             return Dropped {
                 pause: self.tune.pause,
                 drops: self.drops,
@@ -836,9 +850,19 @@ mod tests {
     }
 
     #[test]
-    fn scattered_recorded_eofs_switch_to_polling_and_a_failed_probe_returns_to_it() {
+    fn the_recorded_scattered_eofs_stay_on_idle() {
         let mut pace = IdlePace::new();
-        let waits = [99, 161, 83, 98, 157, 118, 71, 81, 21, 73, 87, 158];
+        for wait in [99, 161, 83, 98, 157, 118, 71, 81, 21, 73, 87, 158] {
+            let drop = pace.dropped(&idle_cut(wait, &pace).unwrap());
+            assert!(!pace.polling(), "after a wait of {wait}");
+            assert!(!drop.to_poll, "after a wait of {wait}");
+        }
+    }
+
+    #[test]
+    fn twelve_scattered_short_eofs_switch_to_polling_and_a_failed_probe_returns_to_it() {
+        let mut pace = IdlePace::new();
+        let waits = [99, 61, 83, 98, 57, 118, 71, 81, 21, 73, 87, 58];
         for (i, &wait) in waits.iter().enumerate() {
             let drop = pace.dropped(&idle_cut(wait, &pace).unwrap());
             assert_eq!(pace.polling(), i + 1 == waits.len(), "drop {}", i + 1);
@@ -861,13 +885,54 @@ mod tests {
     }
 
     #[test]
-    fn a_full_renewal_or_a_healthy_connection_ends_a_run_of_scattered_eofs() {
+    fn a_probe_after_the_polls_that_outlived_a_poll_interval_keeps_idle() {
+        let mut pace = IdlePace::new();
+        for wait in [99, 61, 83, 98, 57, 118, 71, 81, 21, 73, 87, 58] {
+            pace.dropped(&idle_cut(wait, &pace).unwrap());
+        }
+        assert!(pace.polling());
+        for _ in 0..Tuning::default().poll_rounds {
+            pace.polled();
+        }
+        let mut probe = idle_cut(130, &pace).unwrap();
+        probe.since_connect += s(1800);
+        assert!(!pace.dropped(&probe).to_poll);
+        assert!(!pace.polling());
+        assert!(!pace.dropped(&idle_cut(60, &pace).unwrap()).to_poll);
+        assert!(!pace.polling());
+    }
+
+    #[test]
+    fn a_switch_to_polling_is_told_again_after_an_idle_that_outlived_a_poll() {
+        let waits = [99, 61, 83, 98, 57, 118, 71, 81, 21, 73, 87, 58];
+        let mut pace = IdlePace::new();
+        for wait in waits {
+            pace.dropped(&idle_cut(wait, &pace).unwrap());
+        }
+        assert!(pace.polling());
+        for _ in 0..Tuning::default().poll_rounds {
+            pace.polled();
+        }
+        let mut probe = idle_cut(130, &pace).unwrap();
+        probe.since_connect += s(1800);
+        pace.dropped(&probe);
+        assert!(!pace.polling());
+        let told = waits
+            .iter()
+            .filter(|&&wait| pace.dropped(&idle_cut(wait, &pace).unwrap()).to_poll)
+            .count();
+        assert!(pace.polling());
+        assert_eq!(told, 1);
+    }
+
+    #[test]
+    fn a_full_renewal_a_healthy_connection_or_a_long_idle_ends_a_run_of_scattered_eofs() {
         let before_limit = || {
             let mut pace = IdlePace::with(Tuning {
                 poll_after: 2,
                 ..Tuning::default()
             });
-            for wait in [99, 161, 83] {
+            for wait in [99, 61, 83] {
                 assert!(!pace.dropped(&idle_cut(wait, &pace).unwrap()).to_poll);
             }
             pace
@@ -880,16 +945,20 @@ mod tests {
         let mut healthy = idle_cut(21, &long_session).unwrap();
         healthy.since_connect = s(350);
         long_session.dropped(&healthy);
-        for mut pace in [renewed, long_wait, long_session] {
+        let mut held = before_limit();
+        held.dropped(&idle_cut(161, &held).unwrap());
+        for mut pace in [renewed, long_wait, long_session, held] {
             assert!(!pace.polling());
             assert!(!pace.dropped(&idle_cut(98, &pace).unwrap()).to_poll);
             assert!(!pace.polling());
         }
+        let mut control = before_limit();
+        assert!(control.dropped(&idle_cut(98, &control).unwrap()).to_poll);
     }
 
     #[test]
     fn a_healthy_imap_probe_counts_the_time_between_its_short_notifications() {
-        for minutes in [1, 20] {
+        for minutes in [1, 3, 20] {
             let mut pace = IdlePace::new();
             for _ in 0..Tuning::default().poll_after {
                 pace.dropped(&idle_cut(1, &pace).unwrap());
@@ -922,7 +991,7 @@ mod tests {
     }
 
     #[test]
-    fn failed_renewals_switch_the_recorded_eof_sequences_to_polling() {
+    fn the_recorded_eof_sequences_with_idles_longer_than_a_poll_stay_on_idle() {
         for (samples, first_age) in [
             (&[160, 160, 107, 107, 60, 7, 161, 50, 71, 33][..], 166),
             (&[160, 160, 71, 107, 107, 84, 161, 163, 160, 91, 49][..], 160),
@@ -937,8 +1006,25 @@ mod tests {
                     worked: true,
                 };
                 pace.dropped(&info);
-                assert_eq!(pace.polling(), i + 1 == samples.len(), "drop {}", i + 1);
+                assert!(!pace.polling(), "drop {}", i + 1);
             }
+        }
+    }
+
+    #[test]
+    fn failed_renewals_and_six_short_idles_in_a_row_switch_to_polling() {
+        let samples = [160, 160, 107, 107, 60, 7, 91, 50, 71, 33];
+        let mut pace = IdlePace::new();
+        for (i, &wait) in samples.iter().enumerate() {
+            let info = DropInfo {
+                cause: DropCause::Eof,
+                since_wait: s(wait),
+                since_connect: s(if i == 0 { 166 } else { wait }),
+                renew: Some(pace.renew()),
+                worked: true,
+            };
+            pace.dropped(&info);
+            assert_eq!(pace.polling(), i + 1 == samples.len(), "drop {}", i + 1);
         }
     }
 
