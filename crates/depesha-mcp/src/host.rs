@@ -22,6 +22,8 @@ pub trait Host: Send + Sync + 'static {
     fn sender(&self, row: &MessageRow, raw: &[u8]) -> Sender;
     /// Changes the letters, which the server has already checked belong to the client; the error is a phrase for the agent.
     fn change(&self, client: &Grant, rows: Vec<MessageRow>, change: Change) -> BoxFuture<Result<Changed, String>>;
+    /// Moves drafts the server has checked to the Trash; one the client did not write needs `Right::OthersDrafts` and the user's yes.
+    fn delete_drafts(&self, client: &Grant, rows: Vec<MessageRow>) -> BoxFuture<Result<Changed, NotDone>>;
     /// Takes back an action of this client.
     fn undo(&self, client: &Grant, action: u64) -> BoxFuture<Result<(), String>>;
     /// Saves a draft; answers with the saved letter, or none when the server does not show it.
@@ -81,6 +83,22 @@ pub struct Changed {
     pub left: Option<String>,
 }
 
+/// Why a change that may wait for the user's answer was not made.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NotDone {
+    Declined,
+    /// The user did not answer in time.
+    Unanswered,
+    /// Why the change was refused, worded for the agent.
+    Refused(String),
+}
+
+impl From<String> for NotDone {
+    fn from(why: String) -> Self {
+        Self::Refused(why)
+    }
+}
+
 /// Who stands behind the From address of a letter.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Sender {
@@ -123,4 +141,8 @@ pub enum Outcome {
     Done,
     Refused,
     Failed,
+    /// The user said no to a question of the call.
+    Declined,
+    /// The user did not answer a question of the call in time.
+    Unanswered,
 }

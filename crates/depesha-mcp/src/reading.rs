@@ -20,7 +20,7 @@ use serde_json::{Map, Value, json};
 
 use crate::{
     access::Grant,
-    host::{Host, Mailbox, Sender},
+    host::{Host, Mailbox, Outcome, Sender},
     letters::{self, PART, THREAD_PART},
 };
 
@@ -42,22 +42,37 @@ const IMAGE_MOST: usize = 3 << 20;
 #[derive(Clone, Default)]
 pub struct Note(Arc<Mutex<Noted>>);
 
-type Noted = (Option<String>, u32, Option<u64>);
+#[derive(Clone, Default)]
+pub struct Noted {
+    pub mailbox: Option<String>,
+    pub letters: u32,
+    pub action: Option<u64>,
+    /// Takes the place of the outcome that the answer of the call implies.
+    pub outcome: Option<Outcome>,
+}
 
 impl Note {
+    fn with(&self, change: impl FnOnce(&mut Noted)) {
+        change(&mut self.0.lock().unwrap_or_else(PoisonError::into_inner));
+    }
+
     pub(crate) fn mailbox(&self, id: &str) {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner).0 = Some(id.to_owned());
+        self.with(|noted| noted.mailbox = Some(id.to_owned()));
     }
 
     pub(crate) fn letters(&self, count: usize) {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner).1 = u32::try_from(count).unwrap_or(u32::MAX);
+        self.with(|noted| noted.letters = u32::try_from(count).unwrap_or(u32::MAX));
     }
 
     pub(crate) fn action(&self, action: Option<u64>) {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner).2 = action;
+        self.with(|noted| noted.action = action);
     }
 
-    pub fn taken(&self) -> (Option<String>, u32, Option<u64>) {
+    pub(crate) fn outcome(&self, outcome: Outcome) {
+        self.with(|noted| noted.outcome = Some(outcome));
+    }
+
+    pub fn taken(&self) -> Noted {
         self.0.lock().unwrap_or_else(PoisonError::into_inner).clone()
     }
 }

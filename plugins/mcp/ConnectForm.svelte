@@ -4,7 +4,7 @@
   import CopyButton from "./CopyButton.svelte";
   import { mailboxName } from "./journal";
   import { setups, tabFor } from "./setup";
-  import { RIGHTS, rightsLine, type Right } from "./state.svelte";
+  import { RIGHTS, rightNames, type Right } from "./state.svelte";
   import { S } from "./strings";
 
   let { ctx, url, onclose }: { ctx: PluginContext; url: string; onclose: () => void } = $props();
@@ -49,6 +49,12 @@
     }
   }
 
+  // A group comes on with the one it needs and goes off with the ones that need it, as the backend stores them.
+  function toggle(g: (typeof RIGHTS)[number], on: boolean) {
+    if (on) picked = picked.filter((r) => r !== g.id && RIGHTS.find((x) => x.id === r)?.needs !== g.id);
+    else picked = [...picked, g.id, ...(g.needs && !picked.includes(g.needs) ? [g.needs] : [])];
+  }
+
   // Esc cancels the first step and leaves the second alone: the token is gone with it.
   function onKey(e: KeyboardEvent) {
     if (e.key !== "Escape") return;
@@ -77,30 +83,36 @@
         <label for="mcp-name">{ctx.t(S.nameField)}</label>
         <input id="mcp-name" class="input" bind:value={name} bind:this={field} autocomplete="off" />
       </div>
+      {#snippet right(g: (typeof RIGHTS)[number])}
+        {@const always = g.id === "read"}
+        {@const on = picked.includes(g.id)}
+        <label class="opt">
+          <button
+            type="button"
+            class="sw"
+            role="switch"
+            value={g.id}
+            aria-checked={on}
+            aria-label={ctx.t(g.name)}
+            aria-describedby={`mcp-right-${g.id}`}
+            disabled={always}
+            onclick={() => toggle(g, on)}
+          ></button>
+          <span>
+            {ctx.t(g.name)}
+            {#if always}<span class="muted small">· {ctx.t(S.always)}</span>{/if}
+            <small id={`mcp-right-${g.id}`}>{ctx.t(g.note)}</small>
+          </span>
+        </label>
+      {/snippet}
       <fieldset>
         <legend>{ctx.t(S.rights)}</legend>
-        {#each RIGHTS as g (g.id)}
-          {@const always = g.id === "read"}
-          {@const on = picked.includes(g.id)}
-          <label class="opt">
-            <button
-              type="button"
-              class="sw"
-              role="switch"
-              value={g.id}
-              aria-checked={on}
-              aria-label={ctx.t(g.name)}
-              aria-describedby={`mcp-right-${g.id}`}
-              disabled={always}
-              onclick={() => (picked = on ? picked.filter((r) => r !== g.id) : [...picked, g.id])}
-            ></button>
-            <span>
-              {ctx.t(g.name)}
-              {#if always}<span class="muted small">· {ctx.t(S.always)}</span>{/if}
-              <small id={`mcp-right-${g.id}`}>{ctx.t(g.note)}</small>
-            </span>
-          </label>
-        {/each}
+        {#each RIGHTS.filter((g) => !g.danger) as g (g.id)}{@render right(g)}{/each}
+        <div role="group" aria-labelledby="mcp-danger" aria-describedby="mcp-danger-note">
+          <div class="dz" id="mcp-danger">{ctx.t(S.danger)}</div>
+          <p class="dzt" id="mcp-danger-note">{ctx.t(S.dangerNote)}</p>
+          {#each RIGHTS.filter((g) => g.danger) as g (g.id)}{@render right(g)}{/each}
+        </div>
         <p class="muted small shut">{ctx.t(S.closed)}</p>
       </fieldset>
       <fieldset>
@@ -125,7 +137,7 @@
     </form>
   {:else}
     <h5>{ctx.t(S.connected, { name: made.name })}</h5>
-    <p class="muted small first">{rightsLine(ctx, made.rights)} · {made.boxes}</p>
+    <p class="muted small first">{#each rightNames(ctx, made.rights) as r, i (r.id)}{i ? ", " : ""}<span class:wn={r.danger}>{r.name}</span>{/each} · {made.boxes}</p>
     <h5>{ctx.t(S.token)}</h5>
     <div class="tok">
       <input class="input" readonly value={made.token} aria-label={ctx.t(S.token)} />
@@ -234,6 +246,33 @@
     display: block;
     color: var(--muted);
     font-size: 12px;
+  }
+
+  .dz {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin: 12px 8px 2px;
+    color: var(--warn);
+    font-weight: 600;
+    font-size: 12.5px;
+  }
+
+  .dz::after {
+    content: "";
+    flex: 1;
+    border-top: 1px solid color-mix(in srgb, var(--warn) 35%, var(--paper));
+  }
+
+  .dzt {
+    margin: 0 8px 4px;
+    font-size: 12px;
+    line-height: 1.45;
+    color: var(--warn);
+  }
+
+  .wn {
+    color: var(--warn);
   }
 
   /* The look of the core's settings switch, which a plugin cannot import. */

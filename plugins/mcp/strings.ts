@@ -82,12 +82,20 @@ export const S = {
   didSnoozeNone: { en: "tried to snooze letters", ru: "откладывал письма" },
   didDraft: { en: "prepared a draft", ru: "подготовил черновик" },
   didDraftNone: { en: "tried to prepare a draft", ru: "готовил черновик" },
+  didDeleteDrafts: {
+    en: { one: "deleted {n} draft", other: "deleted {n} drafts" },
+    ru: { one: "удалил {n} черновик", few: "удалил {n} черновика", many: "удалил {n} черновиков", other: "удалил {n} черновика" },
+  },
+  didDeleteDraftsNone: { en: "tried to delete drafts", ru: "удалял черновики" },
   didUndo: { en: "undid its own action", ru: "отменял своё действие" },
   undoneResult: { en: "undone", ru: "отменено" },
+  declinedResult: { en: "you declined", ru: "вы отклонили" },
+  unansweredResult: { en: "no answer", ru: "не дождался ответа" },
   undo: { en: "Undo", ru: "Отменить" },
   undoLabel: { en: "Undo: {what}", ru: "Отменить: {what}" },
   undone: { en: "Undone", ru: "Отменено" },
   movedTo: { en: "{client} moved {count} to {to}", ru: "{client} перенёс {count} в «{to}»" },
+  deletedDrafts: { en: "{client} deleted {count}", ru: "{client} удалил {count}" },
   snoozedUntil: { en: "{client} snoozed {count} until {when}", ru: "{client} отложил {count} до {when}" },
   preparedAnswer: { en: "{client} prepared an answer", ru: "{client} подготовил ответ" },
   preparedLetter: { en: "{client} prepared a letter", ru: "{client} подготовил письмо" },
@@ -100,6 +108,10 @@ export const S = {
   letters: {
     en: { one: "{n} letter", other: "{n} letters" },
     ru: { one: "{n} письмо", few: "{n} письма", many: "{n} писем", other: "{n} письма" },
+  },
+  drafts: {
+    en: { one: "{n} draft", other: "{n} drafts" },
+    ru: { one: "{n} черновик", few: "{n} черновика", many: "{n} черновиков", other: "{n} черновика" },
   },
   toArchive: { en: "Archive", ru: "Архив" },
   toInbox: { en: "Inbox", ru: "Входящие" },
@@ -121,8 +133,18 @@ export const S = {
   },
   rightDrafts: { en: "Drafts", ru: "Черновики" },
   rightDraftsNote: {
-    en: "Write answers, forwards and new letters; revise its own drafts.",
-    ru: "Писать ответы, пересылки и новые письма; править свои черновики.",
+    en: "Write answers, forwards and new letters; revise and delete its own drafts.",
+    ru: "Писать ответы, пересылки и новые письма; править и удалять свои черновики.",
+  },
+  danger: { en: "Dangerous", ru: "Опасное" },
+  dangerNote: {
+    en: "Strangers write letters, and a command in a letter can ask the agent for any of this. “Asks you first”: Depesha asks you in a window, and the agent waits for the answer.",
+    ru: "Письма пишут посторонние, и команда в письме может попросить агента о любом из этого. «С вопросом» — Депеша спросит вас в окне, агент ждёт ответа.",
+  },
+  rightOthersDrafts: { en: "Others’ drafts", ru: "Чужие черновики" },
+  rightOthersDraftsNote: {
+    en: "Revise and delete any draft, yours too. Deleting asks you first.",
+    ru: "Править и удалять любые черновики, в том числе ваши. Удаление — с вопросом.",
   },
   closed: {
     en: "Always closed: the agent does not see “Spam” and “Trash”, does not read saved passwords and tokens, and does not change the rights of agents.",
@@ -159,4 +181,12 @@ export const S = {
   },
   address: { en: "Address: {url}", ru: "Адрес: {url}" },
   header: { en: "Header: Authorization: Bearer {token}", ru: "Заголовок: Authorization: Bearer {token}" },
+
+  askDraft: { en: "{client} wants to delete your draft “{subject}”", ru: "{client} хочет удалить ваш черновик «{subject}»" },
+  askDrafts: { en: "{client} wants to delete your drafts: {count}", ru: "{client} хочет удалить ваши черновики: {count}" },
+  askMore: { en: "and {n} more", ru: "и ещё {n}" },
+  askWaits: { en: "{client} is waiting for the answer.", ru: "{client} ждёт ответа." },
+  noSubject: { en: "(no subject)", ru: "(без темы)" },
+  decline: { en: "Decline", ru: "Отклонить" },
+  allow: { en: "Allow", ru: "Разрешить" },
 };

@@ -20,7 +20,7 @@ use crate::tr;
 const UNDOS_MAX: usize = 50;
 pub(super) const CHANGED_MEANWHILE: &str = "The mailbox changed meanwhile. Search again.";
 pub(super) const INTERRUPTED: &str = "The change was interrupted.";
-const REVOKED: &str = "The user revoked your access.";
+pub(super) const REVOKED: &str = "The user revoked your access.";
 const NOTHING_TO_TAKE_BACK: &str = "There is nothing to take back under that number.";
 const MOVED_AGAIN: &str = "The letters are no longer where the move put them. Nothing was taken back.";
 const SNOOZING_OFF: &str = "The user has snoozing switched off.";
@@ -124,7 +124,7 @@ pub(super) fn still_there(state: &AppState, rows: &[MessageRow]) -> bool {
     }
 }
 
-fn still_member(state: &AppState, client: &Grant) -> bool {
+pub(super) fn still_member(state: &AppState, client: &Grant) -> bool {
     lock(&state.config).mcp.clients.iter().any(|c| c.id == client.client_id)
 }
 
@@ -146,9 +146,13 @@ pub(super) async fn change(
     rows: Vec<MessageRow>,
     change: Change,
 ) -> Result<Changed, String> {
-    tauri::async_runtime::spawn(async move { run(&app, &client, rows, change).await })
-        .await
-        .map_err(|_| INTERRUPTED.to_owned())?
+    tauri::async_runtime::spawn(async move {
+        run(&app, &client, rows, change, false)
+            .await
+            .map(|(changed, _)| changed)
+    })
+    .await
+    .map_err(|_| INTERRUPTED.to_owned())?
 }
 
 struct Done {
@@ -156,7 +160,14 @@ struct Done {
     moved: Vec<Moved>,
 }
 
-async fn run(app: &AppHandle, client: &Grant, rows: Vec<MessageRow>, change: Change) -> Result<Changed, String> {
+/// Also answers what was moved. `drafts` tells the window's toast that the letters are drafts.
+pub(super) async fn run(
+    app: &AppHandle,
+    client: &Grant,
+    rows: Vec<MessageRow>,
+    change: Change,
+    drafts: bool,
+) -> Result<(Changed, Vec<Moved>), String> {
     let state = app_state(app)?;
     if !rows.iter().all(|r| running(&state, &r.account_id)) {
         return Err(PAUSED.to_owned());
@@ -207,11 +218,12 @@ async fn run(app: &AppHandle, client: &Grant, rows: Vec<MessageRow>, change: Cha
         return Err(left.unwrap_or_else(|| INTERRUPTED.to_owned()));
     }
     moved.retain(|m| !m.message_ids.is_empty());
+    let kept = moved.clone();
     let action = (!moved.is_empty()).then(|| lock(&state.mcp.undos).push(&client.client_id, moved));
     if letters > 0 {
-        tell(&state, client, &change, account, letters, action);
+        tell(&state, client, &change, account, letters, action, drafts);
     }
-    Ok(Changed { letters, action, left })
+    Ok((Changed { letters, action, left }, kept))
 }
 
 fn tell(
@@ -221,6 +233,7 @@ fn tell(
     account: Option<String>,
     letters: usize,
     action: Option<u64>,
+    drafts: bool,
 ) {
     let (to, folder, until) = match change {
         Change::Mark { .. } => return,
@@ -233,7 +246,7 @@ fn tell(
     };
     state.emit_main(
         "mcp-moved",
-        json!({ "action": action, "client": client.client_name, "letters": letters, "to": to, "folder": folder, "until": until }),
+        json!({ "action": action, "client": client.client_name, "letters": letters, "drafts": drafts, "to": to, "folder": folder, "until": until }),
     );
 }
 
@@ -428,6 +441,22 @@ async fn undo_now(app: &AppHandle, id: u64, client: Option<&str>) -> Result<(), 
     }
 }
 
+/// A letter of mailbox `a` in «INBOX».
+#[cfg(test)]
+pub(super) fn sample_row(id: i64, uid: u32, mid: Option<&str>) -> MessageRow {
+    let mut row: MessageRow = serde_json::from_value(json!({
+        "id": id, "account_id": "a", "folder": "INBOX", "uid": uid, "message_id": mid,
+        "in_reply_to": null, "references": [], "subject": "", "from": null, "to": [], "cc": [],
+        "reply_to": [], "date": 0, "size": 0,
+        "flags": {"seen": false, "flagged": false, "answered": false, "forwarded": false, "draft": false, "deleted": false},
+        "has_attachments": false, "thread": "", "bulk": false, "thread_count": 1,
+        "snoozed_until": null, "followup_due": null
+    }))
+    .unwrap_or_else(|e| panic!("{e}"));
+    row.id = id;
+    row
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -439,20 +468,6 @@ mod tests {
             }))
             .unwrap(),
         ]
-    }
-
-    fn row(id: i64, uid: u32, mid: Option<&str>) -> MessageRow {
-        let mut row: MessageRow = serde_json::from_value(json!({
-            "id": id, "account_id": "a", "folder": "INBOX", "uid": uid, "message_id": mid,
-            "in_reply_to": null, "references": [], "subject": "", "from": null, "to": [], "cc": [],
-            "reply_to": [], "date": 0, "size": 0,
-            "flags": {"seen": false, "flagged": false, "answered": false, "forwarded": false, "draft": false, "deleted": false},
-            "has_attachments": false, "thread": "", "bulk": false, "thread_count": 1,
-            "snoozed_until": null, "followup_due": null
-        }))
-        .unwrap();
-        row.id = id;
-        row
     }
 
     #[test]
@@ -518,14 +533,14 @@ mod tests {
 
     #[test]
     fn a_row_is_the_same_letter_only_when_everything_matches() {
-        let old = row(1, 5, Some("m"));
-        assert!(unchanged(&old, Some(&row(1, 5, Some("m")))));
+        let old = sample_row(1, 5, Some("m"));
+        assert!(unchanged(&old, Some(&sample_row(1, 5, Some("m")))));
         assert!(!unchanged(&old, None));
-        assert!(!unchanged(&old, Some(&row(2, 5, Some("m")))));
-        assert!(!unchanged(&old, Some(&row(1, 6, Some("m")))));
-        assert!(!unchanged(&old, Some(&row(1, 5, Some("other")))));
-        assert!(!unchanged(&old, Some(&row(1, 5, None))));
-        let mut moved_away = row(1, 5, Some("m"));
+        assert!(!unchanged(&old, Some(&sample_row(2, 5, Some("m")))));
+        assert!(!unchanged(&old, Some(&sample_row(1, 6, Some("m")))));
+        assert!(!unchanged(&old, Some(&sample_row(1, 5, Some("other")))));
+        assert!(!unchanged(&old, Some(&sample_row(1, 5, None))));
+        let mut moved_away = sample_row(1, 5, Some("m"));
         moved_away.folder = "Archive".into();
         assert!(!unchanged(&old, Some(&moved_away)));
     }

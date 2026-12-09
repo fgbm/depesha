@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { flushSync, mount, tick, unmount } from "svelte";
 import type { PluginContext } from "@depesha/plugin-api";
 import McpSettings from "./McpSettings.svelte";
-import { mcp, rightsLine, type McpView, type Right } from "./state.svelte";
+import { mcp, rightNames, type McpView, type Right } from "./state.svelte";
 import { say, sayIn } from "./fixtures";
 
 const ACCOUNTS = [
@@ -11,7 +11,7 @@ const ACCOUNTS = [
   { id: "b", email: "home@example.org", display_name: "Личная" },
 ];
 const CLIENT = { id: "c1", name: "Claude Code", rights: ["read", "order", "drafts"] as Right[], accounts: ["a", "b"], created_at: 1, seen_at: null };
-const base: McpView = { status: "running", error: null, port: 25143, url: "http://127.0.0.1:25143/mcp", clients: [CLIENT], journal: [] };
+const base: McpView = { status: "running", error: null, port: 25143, url: "http://127.0.0.1:25143/mcp", clients: [CLIENT], journal: [], questions: [] };
 
 let view: ReturnType<typeof mount> | null = null;
 let current: McpView = base;
@@ -193,6 +193,65 @@ describe("the rights of an agent", () => {
 
   it("lists them in English with only the first one capitalised", () => {
     const ctx = { ...sayIn("en") } as unknown as PluginContext;
-    expect(rightsLine(ctx, ["read", "order", "drafts"])).toBe("Read, tidy up, drafts");
+    const names = rightNames(ctx, ["read", "order", "drafts", "others_drafts"]);
+    expect(names.map((r) => r.name).join(", ")).toBe("Read, tidy up, drafts, others’ drafts");
+    expect(names.filter((r) => r.danger).map((r) => r.id)).toEqual(["others_drafts"]);
+  });
+});
+
+describe("the dangerous rights", () => {
+  const right = (id: Right) => document.querySelector<HTMLButtonElement>(`button[role="switch"][value="${id}"]`)!;
+
+  it("stand after the «Опасное» line with its warning, switched off", async () => {
+    open({ ...base, clients: [] });
+    button("Подключить агента").click();
+    flushSync();
+    const group = document.querySelector<HTMLElement>('[role="group"][aria-labelledby="mcp-danger"]')!;
+    expect(group.querySelector(".dz")?.textContent).toBe("Опасное");
+    expect(group.querySelector(".dzt")?.textContent).toMatch(/^Письма пишут посторонние.*«С вопросом» — Депеша спросит вас в окне, агент ждёт ответа\.$/);
+    expect([...group.querySelectorAll('[role="switch"]')].map((b) => b.getAttribute("value"))).toEqual(["others_drafts"]);
+    expect(right("others_drafts").getAttribute("aria-checked")).toBe("false");
+    expect(document.getElementById("mcp-right-others_drafts")?.textContent).toBe("Править и удалять любые черновики, в том числе ваши. Удаление — с вопросом.");
+    expect(document.getElementById("mcp-right-drafts")?.textContent).toBe("Писать ответы, пересылки и новые письма; править и удалять свои черновики.");
+    right("others_drafts").click();
+    document.querySelector<HTMLInputElement>('input[name="mcp-box"]')!.click();
+    flushSync();
+    button("Подключить").click();
+    await settle();
+    expect(backend).toHaveBeenCalledWith("mcp_connect", { name: "Claude Code", rights: ["read", "drafts", "others_drafts"], accounts: ["a"] });
+    expect(document.querySelector("p.first .wn")?.textContent).toBe("чужие черновики");
+  });
+
+  it("come with the group they need and go with it", async () => {
+    open({ ...base, clients: [] });
+    button("Подключить агента").click();
+    flushSync();
+    const on = () => [right("drafts"), right("others_drafts")].map((b) => b.getAttribute("aria-checked"));
+    right("others_drafts").click();
+    flushSync();
+    expect(on()).toEqual(["true", "true"]);
+    right("drafts").click();
+    flushSync();
+    expect(on()).toEqual(["false", "false"]);
+    right("drafts").click();
+    flushSync();
+    expect(on()).toEqual(["true", "false"]);
+    right("others_drafts").click();
+    right("others_drafts").click();
+    flushSync();
+    expect(on()).toEqual(["true", "false"]);
+    expect([right("drafts").disabled, right("others_drafts").disabled]).toEqual([false, false]);
+    document.querySelector<HTMLInputElement>('input[name="mcp-box"]')!.click();
+    right("others_drafts").click();
+    flushSync();
+    button("Подключить").click();
+    await settle();
+    expect(backend).toHaveBeenCalledWith("mcp_connect", { name: "Claude Code", rights: ["read", "drafts", "others_drafts"], accounts: ["a"] });
+  });
+
+  it("are in the warning colour in the row of an agent", () => {
+    open({ ...base, clients: [{ ...CLIENT, rights: ["read", "drafts", "others_drafts"] }] });
+    expect(document.querySelector(".ag small")?.textContent).toBe("Чтение, черновики, чужие черновики · Работа, Личная");
+    expect([...document.querySelectorAll(".ag small .wn")].map((e) => e.textContent)).toEqual(["чужие черновики"]);
   });
 });

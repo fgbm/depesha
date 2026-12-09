@@ -10,7 +10,7 @@ use depesha_core::domain::FolderRole;
 use depesha_core::store::{MessageRow, Reader};
 use depesha_core::{Error, ErrorKind, message};
 use depesha_mcp::{
-    BoxFuture, Call, Change, Changed, Client, Grant, Host, Mailbox, NewLetter, Outcome, Right, Sender, Server,
+    BoxFuture, Call, Change, Changed, Client, Grant, Host, Mailbox, NewLetter, NotDone, Outcome, Right, Sender, Server,
 };
 use serde::Serialize;
 use tauri::{AppHandle, Manager};
@@ -23,6 +23,7 @@ use crate::worker::{Output, Work};
 
 mod changes;
 mod drafts;
+mod questions;
 
 pub use drafts::DraftCopy;
 
@@ -44,6 +45,7 @@ pub struct Service {
     written: Mutex<drafts::Written>,
     asks: drafts::Asks,
     ask_last: std::sync::atomic::AtomicU64,
+    questions: Mutex<questions::Questions>,
 }
 
 struct Running {
@@ -77,6 +79,8 @@ pub struct McpState {
     pub url: String,
     pub clients: Vec<McpClient>,
     pub journal: Vec<McpEntry>,
+    /// The oldest first: the window shows the first.
+    pub questions: Vec<questions::McpQuestion>,
 }
 
 /// A connection as the interface sees it: without the token's hash.
@@ -97,6 +101,20 @@ pub enum McpOutcome {
     Refused,
     Failed,
     Undone,
+    Declined,
+    Unanswered,
+}
+
+impl From<Outcome> for McpOutcome {
+    fn from(outcome: Outcome) -> Self {
+        match outcome {
+            Outcome::Done => Self::Done,
+            Outcome::Refused => Self::Refused,
+            Outcome::Failed => Self::Failed,
+            Outcome::Declined => Self::Declined,
+            Outcome::Unanswered => Self::Unanswered,
+        }
+    }
 }
 
 #[derive(Serialize, Clone)]
@@ -149,6 +167,7 @@ pub fn state(app_state: &AppState) -> McpState {
                 })
                 .collect()
         },
+        questions: lock(&service.questions).listed(),
     }
 }
 
@@ -193,6 +212,7 @@ async fn apply(app: &AppHandle) {
     if let Some(old) = running.take() {
         old.server.stop().await;
         *lock(&service.reader) = None;
+        questions::end_all(&state);
     }
     let status = match wanted {
         None => Status::Off,
@@ -283,11 +303,7 @@ impl Host for AppHost {
                 tool: call.tool,
                 mailbox: call.mailbox,
                 letters: call.letters,
-                outcome: match call.outcome {
-                    Outcome::Done => McpOutcome::Done,
-                    Outcome::Refused => McpOutcome::Refused,
-                    Outcome::Failed => McpOutcome::Failed,
-                },
+                outcome: call.outcome.into(),
                 undo: call.action,
             },
         );
@@ -325,6 +341,10 @@ impl Host for AppHost {
 
     fn change(&self, client: &Grant, rows: Vec<MessageRow>, change: Change) -> BoxFuture<Result<Changed, String>> {
         Box::pin(changes::change(self.app.clone(), client.clone(), rows, change))
+    }
+
+    fn delete_drafts(&self, client: &Grant, rows: Vec<MessageRow>) -> BoxFuture<Result<Changed, NotDone>> {
+        Box::pin(drafts::delete(self.app.clone(), client.clone(), rows))
     }
 
     fn undo(&self, client: &Grant, action: u64) -> BoxFuture<Result<(), String>> {
@@ -476,6 +496,7 @@ pub fn connect_client(
 pub fn revoke_client(state: &AppState, id: &str) -> CmdResult<()> {
     edit(state, |config| revoke(config, id))?;
     lock(&state.mcp.seen).remove(id);
+    questions::end_of(state, id);
     state.emit_main("mcp-changed", serde_json::json!({}));
     Ok(())
 }
@@ -487,6 +508,11 @@ pub async fn undo_by_user(app: &AppHandle, id: u64) -> CmdResult<()> {
 /// The window's answer to an `mcp-draft` event.
 pub fn drafted(state: &AppState, ask: u64, saved: bool, copy: Option<DraftCopy>) {
     drafts::answered(&state.mcp.asks, &state.mcp.written, ask, saved, copy);
+}
+
+/// The user's answer to a question of `McpState::questions`.
+pub fn answer(state: &AppState, id: u64, allow: bool) {
+    questions::answered(state, id, allow);
 }
 
 pub async fn set_port(state: &AppState, port: u16) -> CmdResult<()> {
@@ -626,6 +652,15 @@ mod tests {
         assert_eq!(journal.back().map(|e| e.at), Some(50));
         assert_eq!(journal.iter().map(|e| e.id).max(), Some(250));
         assert_eq!(journal.back().map(|e| e.id), Some(51));
+    }
+
+    #[test]
+    fn a_question_of_the_user_ends_in_the_journal_by_its_answer() {
+        assert_eq!(McpOutcome::from(Outcome::Declined), McpOutcome::Declined);
+        assert_eq!(McpOutcome::from(Outcome::Unanswered), McpOutcome::Unanswered);
+        assert_eq!(McpOutcome::from(Outcome::Failed), McpOutcome::Failed);
+        let text = serde_json::to_string(&[McpOutcome::Declined, McpOutcome::Unanswered]).unwrap();
+        assert_eq!(text, r#"["declined","unanswered"]"#);
     }
 
     #[test]

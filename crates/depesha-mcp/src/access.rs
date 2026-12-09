@@ -14,12 +14,17 @@ pub enum Right {
     Read,
     Order,
     Drafts,
+    /// Replacing and deleting drafts that the agent did not write.
+    OthersDrafts,
 }
 
 impl Right {
-    /// Always holds `Read`, each right once, in the order of declaration.
+    /// Always holds `Read`, and `Drafts` with `OthersDrafts`; each right once, in the order of declaration.
     pub fn normalized(mut rights: Vec<Right>) -> Vec<Right> {
         rights.push(Right::Read);
+        if rights.contains(&Right::OthersDrafts) {
+            rights.push(Right::Drafts);
+        }
         rights.sort_unstable();
         rights.dedup();
         rights
@@ -180,6 +185,23 @@ mod tests {
             Right::normalized(vec![Right::Drafts, Right::Order, Right::Read, Right::Order]),
             [Right::Read, Right::Order, Right::Drafts]
         );
+        assert_eq!(
+            stored(r#""rights":["others_drafts","drafts"],"#).rights,
+            [Right::Read, Right::Drafts, Right::OthersDrafts]
+        );
+    }
+
+    #[test]
+    fn the_right_to_others_drafts_brings_the_right_to_drafts() {
+        assert_eq!(
+            Right::normalized(vec![Right::OthersDrafts]),
+            [Right::Read, Right::Drafts, Right::OthersDrafts]
+        );
+        assert_eq!(
+            stored(r#""rights":["order","others_drafts"],"#).rights,
+            [Right::Read, Right::Order, Right::Drafts, Right::OthersDrafts]
+        );
+        assert_eq!(Right::normalized(vec![Right::Drafts]), [Right::Read, Right::Drafts]);
     }
 
     #[test]

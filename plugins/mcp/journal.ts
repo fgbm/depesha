@@ -1,4 +1,4 @@
-import type { PluginContext } from "@depesha/plugin-api";
+import type { PluginContext, Text } from "@depesha/plugin-api";
 import { S } from "./strings";
 
 export interface Entry {
@@ -8,7 +8,7 @@ export interface Entry {
   tool: string;
   mailbox: string | null;
   letters: number;
-  outcome: "done" | "refused" | "failed" | "undone";
+  outcome: "done" | "refused" | "failed" | "undone" | "declined" | "unanswered";
   undo: number | null;
 }
 
@@ -35,6 +35,9 @@ export function what(entry: Entry, ctx: Say): string {
       return entry.letters === 0 ? ctx.t(S.didSnoozeNone) : ctx.plural(entry.letters, S.didSnooze);
     case "write_draft":
       return ctx.t(entry.letters === 0 ? S.didDraftNone : S.didDraft);
+    case "delete_drafts":
+      // A declined or unanswered call may still count the drafts it asked for.
+      return entry.letters > 0 && (entry.outcome === "done" || entry.outcome === "undone") ? ctx.plural(entry.letters, S.didDeleteDrafts) : ctx.t(S.didDeleteDraftsNone);
     case "undo":
       return ctx.t(S.didUndo);
     default:
@@ -42,9 +45,17 @@ export function what(entry: Entry, ctx: Say): string {
   }
 }
 
+const RESULT: Record<Entry["outcome"], Text> = {
+  done: S.done,
+  refused: S.refused,
+  failed: S.failedResult,
+  undone: S.undoneResult,
+  declined: S.declinedResult,
+  unanswered: S.unansweredResult,
+};
+
 export function result(outcome: Entry["outcome"], ctx: Say): string {
-  const text = { done: S.done, refused: S.refused, failed: S.failedResult, undone: S.undoneResult };
-  return ctx.t(text[outcome]);
+  return ctx.t(RESULT[outcome]);
 }
 
 /** «5 мин назад» for the list of agents; `at` and `now` are unix seconds. */

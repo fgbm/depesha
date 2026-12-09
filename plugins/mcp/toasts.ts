@@ -11,6 +11,8 @@ export interface Moved {
   folder: { account_id: string; name: string } | null;
   /** Unix seconds. */
   until: number | null;
+  // Drafts deleted, not letters moved; `to` is then "trash".
+  drafts: boolean;
 }
 
 const WHERE = { archive: S.toArchive, inbox: S.toInbox, trash: S.toTrash, spam: S.toSpam } as const;
@@ -28,12 +30,12 @@ function destination(ctx: PluginContext, m: Moved): string {
 }
 
 export function movedText(ctx: PluginContext, m: Moved): string {
-  const count = ctx.plural(m.letters, S.letters);
+  const count = ctx.plural(m.letters, m.drafts ? S.drafts : S.letters);
   if (m.to === "snoozed") {
     const day = new Intl.DateTimeFormat(ctx.lang(), { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
     return ctx.t(S.snoozedUntil, { client: m.client, count, when: day.format(new Date((m.until ?? 0) * 1000)) });
   }
-  return ctx.t(S.movedTo, { client: m.client, count, to: destination(ctx, m) });
+  return ctx.t(m.drafts ? S.deletedDrafts : S.movedTo, { client: m.client, count, to: destination(ctx, m) });
 }
 
 /** Takes back an agent's action, as the user asks. */

@@ -10,7 +10,9 @@ use rmcp::schemars::JsonSchema;
 use serde::Deserialize;
 
 use crate::{
-    host::{Change, Changed, Target},
+    access::Right,
+    drafting::in_drafts,
+    host::{Change, Changed, NotDone, Outcome, Target},
     letters,
     reading::{Env, Out, blocking, failed, text},
 };
@@ -18,6 +20,9 @@ use crate::{
 const MOST_LETTERS: usize = 50;
 const SOONEST: i64 = 60;
 const LATEST: i64 = 365 * 24 * 3600;
+// The app waits 5 minutes for the user's answer: QUESTION_WAIT.
+const UNANSWERED: &str = "The user did not answer in 5 minutes. Nothing was deleted.";
+const DECLINED: &str = "The user declined. Nothing was deleted.";
 const NO_FOLDER: &str =
     "No such folder in this mailbox to move letters to. Call list_mailboxes, or use archive, inbox, trash or spam.";
 
@@ -56,6 +61,21 @@ pub struct SnoozeArgs {
 
 #[derive(Deserialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
+pub struct DeleteArgs {
+    /// 1 to 50 draft ids, as the answers of search_letters, read_thread or write_draft gave them.
+    pub ids: Vec<String>,
+}
+
+/// Which folders the letters of a call may be in.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kept {
+    Anywhere,
+    OutOfDrafts,
+    InDrafts,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[schemars(crate = "rmcp::schemars")]
 pub struct UndoArgs {
     /// The action number an earlier answer of this connection gave.
     pub action: u64,
@@ -82,6 +102,29 @@ fn count(n: usize) -> String {
     } else {
         format!("{n} letters")
     }
+}
+
+fn drafts(n: usize) -> String {
+    if n == 1 {
+        "1 draft".to_owned()
+    } else {
+        format!("{n} drafts")
+    }
+}
+
+/// `undo` is named only to an agent that may call it.
+fn deleted(total: usize, changed: &Changed, undo: bool) -> String {
+    let mut out = match (changed.letters, &changed.left) {
+        (0, None) => "Nothing was deleted.".to_owned(),
+        (0, Some(why)) => format!("Nothing was deleted. {why}"),
+        (n, _) if n >= total => format!("Moved {} to the Trash.", drafts(n)),
+        (n, Some(why)) => format!("Moved {n} of {} to the Trash. The rest stayed: {why}", drafts(total)),
+        (n, None) => format!("Moved {n} of {} to the Trash.", drafts(total)),
+    };
+    if let Some(action) = changed.action.filter(|_| undo) {
+        out.push_str(&format!(" To take it back, call undo with action {action}."));
+    }
+    out
 }
 
 fn report(verb: &str, total: usize, changed: &Changed, until: Option<&str>) -> String {
@@ -128,11 +171,12 @@ impl Env {
     }
 
     /// The letters of `ids`, each once; one that cannot be had refuses the whole call.
-    async fn rows_of(&self, reader: &Arc<Reader>, ids: &[String], moving: bool) -> Result<Vec<MessageRow>, String> {
+    async fn rows_of(&self, reader: &Arc<Reader>, ids: &[String], kept: Kept) -> Result<Vec<MessageRow>, String> {
         if ids.is_empty() || ids.len() > MOST_LETTERS {
             return Err(format!("Give from 1 to {MOST_LETTERS} letter ids in one call."));
         }
         let mut rows: Vec<MessageRow> = Vec::new();
+        let mut numbers: Vec<usize> = Vec::new();
         for (n, id) in ids.iter().enumerate() {
             let row = self
                 .find(reader, id)
@@ -140,20 +184,21 @@ impl Env {
                 .map_err(|why| format!("Letter number {} of ids: {why} Nothing was changed.", n + 1))?;
             if !rows.iter().any(|r| r.id == row.id) {
                 rows.push(row);
+                numbers.push(n + 1);
             }
         }
-        if moving {
-            let folders = self.folders_of(reader, accounts_of(&rows)).await?;
-            let draft = rows.iter().any(|r| {
-                folders.iter().any(|f| {
-                    f.account_id == r.account_id
-                        && f.folder.name == r.folder
-                        && f.folder.role == Some(FolderRole::Drafts)
-                })
-            });
-            if draft {
-                return Err("A draft cannot be moved or snoozed. Nothing was changed.".to_owned());
-            }
+        if kept == Kept::Anywhere {
+            return Ok(rows);
+        }
+        let folders = self.folders_of(reader, accounts_of(&rows)).await?;
+        if kept == Kept::OutOfDrafts && rows.iter().any(|r| in_drafts(&folders, r)) {
+            return Err("A draft cannot be moved or snoozed. Nothing was changed.".to_owned());
+        }
+        let outside = rows.iter().zip(&numbers).find(|(r, _)| !in_drafts(&folders, r));
+        if let (Kept::InDrafts, Some((_, n))) = (kept, outside) {
+            return Err(format!(
+                "Letter number {n} of ids is not a draft: only drafts can be deleted. Nothing was deleted."
+            ));
         }
         Ok(rows)
     }
@@ -248,7 +293,7 @@ impl Env {
             return Err("Say what to change: read, flagged, add_label or remove_label.".to_owned());
         }
         let reader = self.reader()?;
-        let rows = self.rows_of(&reader, &args.ids, false).await?;
+        let rows = self.rows_of(&reader, &args.ids, Kept::Anywhere).await?;
         let add_label = self.spelled(&reader, &rows, args.add_label.as_deref()).await?;
         let remove_label = self.spelled(&reader, &rows, args.remove_label.as_deref()).await?;
         let change = Change::Mark {
@@ -262,7 +307,7 @@ impl Env {
 
     pub async fn move_letters(&self, args: MoveArgs) -> Out {
         let reader = self.reader()?;
-        let rows = self.rows_of(&reader, &args.ids, true).await?;
+        let rows = self.rows_of(&reader, &args.ids, Kept::OutOfDrafts).await?;
         let target = self.target(&reader, &rows, &args.to).await?;
         self.apply(rows, Change::Move(target), "Moved", None).await
     }
@@ -270,10 +315,32 @@ impl Env {
     pub async fn snooze_letters(&self, args: SnoozeArgs) -> Out {
         let until = parse_until(&args.until, Utc::now().timestamp())?;
         let reader = self.reader()?;
-        let rows = self.rows_of(&reader, &args.ids, true).await?;
+        let rows = self.rows_of(&reader, &args.ids, Kept::OutOfDrafts).await?;
         let shown = visible::line(&letters::date(until));
         self.apply(rows, Change::Snooze { until }, "Snoozed", Some(&shown))
             .await
+    }
+
+    pub async fn delete_drafts(&self, args: DeleteArgs) -> Out {
+        let reader = self.reader()?;
+        let rows = self.rows_of(&reader, &args.ids, Kept::InDrafts).await?;
+        let total = rows.len();
+        if let Some(id) = single(&rows) {
+            self.note.mailbox(id);
+        }
+        let (outcome, why) = match self.host.delete_drafts(&self.grant, rows).await {
+            Ok(changed) => {
+                self.note.letters(changed.letters);
+                self.note.action(changed.action);
+                return text(deleted(total, &changed, self.grant.may(Right::Order)));
+            }
+            Err(NotDone::Refused(why)) => return Err(why),
+            Err(NotDone::Declined) => (Outcome::Declined, DECLINED),
+            Err(NotDone::Unanswered) => (Outcome::Unanswered, UNANSWERED),
+        };
+        self.note.outcome(outcome);
+        self.note.letters(total);
+        Err(why.to_owned())
     }
 
     pub async fn undo(&self, args: UndoArgs) -> Out {
@@ -313,6 +380,23 @@ mod tests {
             report("Snoozed", 3, &changed(3, None, None), Some("2026-12-12 09:00 +03:00")),
             "Snoozed 3 letters until 2026-12-12 09:00 +03:00."
         );
+    }
+
+    #[test]
+    fn a_deletion_names_undo_only_to_an_agent_that_may_call_it() {
+        assert_eq!(
+            deleted(2, &changed(2, Some(7), None), true),
+            "Moved 2 drafts to the Trash. To take it back, call undo with action 7."
+        );
+        assert_eq!(
+            deleted(1, &changed(1, Some(7), None), false),
+            "Moved 1 draft to the Trash."
+        );
+        assert_eq!(
+            deleted(3, &changed(1, Some(7), Some("It failed.")), false),
+            "Moved 1 of 3 drafts to the Trash. The rest stayed: It failed."
+        );
+        assert_eq!(deleted(1, &changed(0, None, None), true), "Nothing was deleted.");
     }
 
     #[test]

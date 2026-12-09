@@ -16,7 +16,7 @@ use rmcp::{
 
 use crate::{
     access::{Grant, Right},
-    changing::{MarkArgs, MoveArgs, SnoozeArgs, UndoArgs},
+    changing::{DeleteArgs, MarkArgs, MoveArgs, SnoozeArgs, UndoArgs},
     drafting::DraftArgs,
     host::{Call, Host, Outcome},
     reading::{AttachmentArgs, Env, LetterArgs, Note, SearchArgs, ThreadArgs, done},
@@ -34,6 +34,7 @@ const RIGHTS: &[(&str, Right)] = &[
     ("snooze_letters", Right::Order),
     ("undo", Right::Order),
     ("write_draft", Right::Drafts),
+    ("delete_drafts", Right::Drafts),
 ];
 
 const CALL_LIMIT: Duration = Duration::from_secs(120);
@@ -77,6 +78,13 @@ fn now() -> i64 {
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
 }
+
+// The app waits 5 minutes for the user's answer: QUESTION_WAIT.
+const DELETE_DESCRIPTION: &str = "Delete drafts: they go to the Trash, as when the user deletes a draft. Up to 50 \
+drafts at once; every id must be a draft, and one wrong id refuses the whole call. Drafts you wrote since Depesha \
+started go at once. Deleting any other draft needs the right to others' drafts and the user's yes in Depesha: the \
+call then waits up to 5 minutes for the answer, and nothing is deleted without it. A draft the user has open cannot \
+be deleted.";
 
 const SEARCH_DESCRIPTION: &str = "Search the user's letters, newest first. Query operators: from: to: subject: \
 in:<folder or inbox|sent|drafts|archive> label: is:unread is:flagged is:important has:attachment \
@@ -215,7 +223,7 @@ impl Tools {
 
     #[tool(
         title = "Write a draft",
-        description = "Leave a draft in the Drafts folder of the user's mailbox: an answer to a letter (reply_to, and reply_all for everyone), a forward of a letter (forward, to, cc) or a new letter (mailbox, to, cc, subject). text is plain text without signature, quote or the forwarded letter: Depesha adds them. You cannot send letters: the user reads the draft and sends it. The answer may have a link that opens the draft in Depesha: give it to the user. To change a draft you wrote, call again with replaces and the draft's id.",
+        description = "Leave a draft in the Drafts folder of the user's mailbox: an answer to a letter (reply_to, and reply_all for everyone), a forward of a letter (forward, to, cc) or a new letter (mailbox, to, cc, subject). text is plain text without signature, quote or the forwarded letter: Depesha adds them. You cannot send letters: the user reads the draft and sends it. The answer may have a link that opens the draft in Depesha: give it to the user. To change a draft you wrote, call again with replaces and the draft's id. Replacing a draft you did not write needs the right to others' drafts.",
         annotations(destructive_hint = false, open_world_hint = false)
     )]
     async fn write_draft(
@@ -224,6 +232,19 @@ impl Tools {
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResult, ErrorData> {
         Ok(done(self.env(&context)?.write_draft(args).await))
+    }
+
+    #[tool(
+        title = "Delete drafts",
+        description = DELETE_DESCRIPTION,
+        annotations(destructive_hint = true, open_world_hint = false)
+    )]
+    async fn delete_drafts(
+        &self,
+        Parameters(args): Parameters<DeleteArgs>,
+        context: RequestContext<RoleServer>,
+    ) -> Result<CallToolResult, ErrorData> {
+        Ok(done(self.env(&context)?.delete_drafts(args).await))
     }
 }
 
@@ -277,15 +298,15 @@ impl ServerHandler for Tools {
         } else {
             (Outcome::Refused, Err(ErrorData::invalid_params("unknown tool", None)))
         };
-        let (mailbox, letters, action) = note.taken();
+        let noted = note.taken();
         self.host.called(Call {
             client_id: grant.client_id,
             client_name: grant.client_name,
             tool,
-            outcome,
-            mailbox,
-            letters,
-            action,
+            outcome: noted.outcome.unwrap_or(outcome),
+            mailbox: noted.mailbox,
+            letters: noted.letters,
+            action: noted.action,
             at: now(),
             took: started.elapsed(),
         });
@@ -360,6 +381,7 @@ mod tests {
             ("snooze_letters", Right::Order),
             ("undo", Right::Order),
             ("write_draft", Right::Drafts),
+            ("delete_drafts", Right::Drafts),
         ];
         assert_eq!(RIGHTS, expected);
     }

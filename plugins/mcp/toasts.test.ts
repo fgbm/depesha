@@ -20,7 +20,7 @@ const ctxOf = (lang: "ru" | "en" = "ru") =>
     mail: { main: () => main, folders: () => FOLDERS },
   }) as unknown as PluginContext;
 
-const moved = (patch: Partial<Moved> = {}): Moved => ({ action: 5, client: "Claude Code", letters: 12, to: "archive", folder: null, until: null, ...patch });
+const moved = (patch: Partial<Moved> = {}): Moved => ({ action: 5, client: "Claude Code", letters: 12, to: "archive", folder: null, until: null, drafts: false, ...patch });
 const tell = (m: Moved, lang: "ru" | "en" = "ru") => {
   follow(ctxOf(lang));
   handlers["mcp-moved"]!(m);
@@ -68,6 +68,27 @@ describe("the toast about a move", () => {
     main = false;
     follow(ctxOf());
     expect(handlers).toEqual({});
+  });
+});
+
+describe("the toast about deleted drafts", () => {
+  const deleted = (letters: number) => moved({ to: "trash", drafts: true, letters });
+
+  it("counts the drafts with the right form", () => {
+    expect([1, 3, 5, 21].map((n) => tell(deleted(n))[0])).toEqual([
+      "Claude Code удалил 1 черновик",
+      "Claude Code удалил 3 черновика",
+      "Claude Code удалил 5 черновиков",
+      "Claude Code удалил 21 черновик",
+    ]);
+  });
+
+  it("speaks English", () => {
+    expect([1, 2].map((n) => tell(deleted(n), "en")[0])).toEqual(["Claude Code deleted 1 draft", "Claude Code deleted 2 drafts"]);
+  });
+
+  it("offers to undo as a move does", () => {
+    expect(tell(deleted(2))[1].action.label).toBe("Отменить");
   });
 });
 

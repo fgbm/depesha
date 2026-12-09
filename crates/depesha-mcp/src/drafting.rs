@@ -38,7 +38,7 @@ pub struct DraftArgs {
     pub subject: Option<String>,
     /// What to write: plain text, up to 50000 characters, without signature, quote or the forwarded letter. Of a forward it may be empty.
     pub text: String,
-    /// The id of a draft you wrote before, which this one takes the place of.
+    /// The id of a draft this one takes the place of: one you wrote, or with the right to others' drafts one written in Depesha.
     pub replaces: Option<String>,
 }
 
@@ -122,7 +122,7 @@ fn clean_subject(wanted: &str) -> String {
     spaced.trim().chars().take(SUBJECT_MOST).collect()
 }
 
-fn in_drafts(folders: &[FolderInfo], row: &MessageRow) -> bool {
+pub(crate) fn in_drafts(folders: &[FolderInfo], row: &MessageRow) -> bool {
     folders.iter().any(|f| {
         f.account_id == row.account_id && f.folder.name == row.folder && f.folder.role == Some(FolderRole::Drafts)
     })

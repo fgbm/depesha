@@ -4,7 +4,7 @@
   import ConnectForm from "./ConnectForm.svelte";
   import CopyButton from "./CopyButton.svelte";
   import { ago, mailboxName, result, what } from "./journal";
-  import { mcp, refresh, rightsLine, type Client } from "./state.svelte";
+  import { mcp, refresh, rightNames, type Client } from "./state.svelte";
   import { S } from "./strings";
   import { undo } from "./toasts";
 
@@ -28,7 +28,7 @@
   function boxes(c: Client): string {
     const known = ctx.mail.accounts();
     const names = c.accounts.map((id) => known.find((a) => a.id === id)).filter((a) => a !== undefined).map(mailboxName);
-    return [rightsLine(ctx, c.rights), names.join(", ")].filter(Boolean).join(" · ");
+    return names.length ? ` · ${names.join(", ")}` : "";
   }
 
   const seen = (c: Client) => (c.seen_at === null ? ctx.t(S.neverSeen) : ctx.t(S.seen, { ago: ago(c.seen_at, Date.now() / 1000, ctx) }));
@@ -125,7 +125,9 @@
     <div class="list" bind:this={list}>
       {#each view.clients as c, i (c.id)}
         <div class="ag">
-          <div class="t"><b>{c.name}</b><small>{boxes(c)}</small></div>
+          <div class="t">
+            <b>{c.name}</b><small>{#each rightNames(ctx, c.rights) as r, i (r.id)}{i ? ", " : ""}<span class:wn={r.danger}>{r.name}</span>{/each}{boxes(c)}</small>
+          </div>
           <span class="muted small">{seen(c)}</span>
           <button class="btn ghost" type="button" data-revoke onclick={() => revoke(c, i)}>{ctx.t(S.revoke)}</button>
         </div>
@@ -251,6 +253,10 @@
     display: block;
     color: var(--muted);
     font-size: 12px;
+  }
+
+  .wn {
+    color: var(--warn);
   }
 
   .ag > .muted {

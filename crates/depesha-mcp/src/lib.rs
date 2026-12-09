@@ -11,5 +11,5 @@ mod server;
 mod tools;
 
 pub use access::{Client, Grant, Right, hash, issue};
-pub use host::{BoxFuture, Call, Change, Changed, Host, Mailbox, NewLetter, Outcome, Sender, Target};
+pub use host::{BoxFuture, Call, Change, Changed, Host, Mailbox, NewLetter, NotDone, Outcome, Sender, Target};
 pub use server::Server;

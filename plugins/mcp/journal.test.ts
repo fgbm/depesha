@@ -48,6 +48,16 @@ describe("what an agent did", () => {
     expect(what(entry("write_draft"), en)).toBe("tried to prepare a draft");
   });
 
+  it("counts the drafts deleted, and words a deletion that did not happen", () => {
+    const en = sayIn("en") as unknown as typeof say;
+    expect([1, 3, 5, 21].map((n) => what(entry("delete_drafts", n), say))).toEqual(["удалил 1 черновик", "удалил 3 черновика", "удалил 5 черновиков", "удалил 21 черновик"]);
+    expect([what(entry("delete_drafts", 1), en), what(entry("delete_drafts", 2), en)]).toEqual(["deleted 1 draft", "deleted 2 drafts"]);
+    const asked = (outcome: Entry["outcome"]) => what({ ...entry("delete_drafts", 2), outcome }, say);
+    expect(["declined", "unanswered", "failed", "refused"].map((o) => asked(o as Entry["outcome"]))).toEqual(Array(4).fill("удалял черновики"));
+    expect(what(entry("delete_drafts", 0), say)).toBe("удалял черновики");
+    expect(what({ ...entry("delete_drafts", 0), outcome: "declined" }, en)).toBe("tried to delete drafts");
+  });
+
   it("keeps the name of a tool it does not know", () => {
     expect(what(entry("send_letter", 4), say)).toBe("send_letter");
   });
@@ -56,6 +66,12 @@ describe("what an agent did", () => {
 describe("the rest of a row", () => {
   it("words the result", () => {
     expect(["done", "refused", "failed", "undone"].map((o) => result(o as Entry["outcome"], say))).toEqual(["готово", "отказано", "не вышло", "отменено"]);
+  });
+
+  it("words the answer to a question, or its absence", () => {
+    const en = sayIn("en") as unknown as typeof say;
+    expect([result("declined", say), result("unanswered", say)]).toEqual(["вы отклонили", "не дождался ответа"]);
+    expect([result("declined", en), result("unanswered", en)]).toEqual(["you declined", "no answer"]);
   });
 
   it("says how long ago", () => {

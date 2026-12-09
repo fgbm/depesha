@@ -2,23 +2,23 @@ import type { PluginContext, Text } from "@depesha/plugin-api";
 import type { Entry } from "./journal";
 import { S } from "./strings";
 
-export type Right = "read" | "order" | "drafts";
+export type Right = "read" | "order" | "drafts" | "others_drafts";
 
 // The order of the form; the backend lists a client's rights in the same order.
-export const RIGHTS: { id: Right; name: Text; note: Text }[] = [
+// A `danger` group stands after the «Опасное» line; a group is on only with the one it `needs`.
+export const RIGHTS: { id: Right; name: Text; note: Text; danger?: boolean; needs?: Right }[] = [
   { id: "read", name: S.rightRead, note: S.rightReadNote },
   { id: "order", name: S.rightOrder, note: S.rightOrderNote },
   { id: "drafts", name: S.rightDrafts, note: S.rightDraftsNote },
+  { id: "others_drafts", name: S.rightOthersDrafts, note: S.rightOthersDraftsNote, danger: true, needs: "drafts" },
 ];
 
 // Only the first letter goes down: a group name may hold a proper noun.
-export function rightsLine(ctx: PluginContext, rights: readonly Right[]): string {
-  return RIGHTS.filter((g) => rights.includes(g.id))
-    .map((g, i) => {
-      const name = ctx.t(g.name);
-      return i === 0 ? name : name.charAt(0).toLocaleLowerCase(ctx.lang()) + name.slice(1);
-    })
-    .join(", ");
+export function rightNames(ctx: PluginContext, rights: readonly Right[]): { id: Right; name: string; danger: boolean }[] {
+  return RIGHTS.filter((g) => rights.includes(g.id)).map((g, i) => {
+    const name = ctx.t(g.name);
+    return { id: g.id, name: i === 0 ? name : name.charAt(0).toLocaleLowerCase(ctx.lang()) + name.slice(1), danger: g.danger === true };
+  });
 }
 
 export interface Client {
@@ -30,6 +30,17 @@ export interface Client {
   seen_at: number | null;
 }
 
+interface Asked {
+  id: number;
+  client: string;
+  // Unix seconds; the backend drops the question at `until`.
+  at: number;
+  until: number;
+}
+
+// An irreversible action an agent waits on; `subjects` holds the first five, "" for no subject.
+export type Question = Asked & { kind: "delete_drafts"; count: number; subjects: string[] };
+
 export interface McpView {
   status: "off" | "running" | "busy" | "failed";
   error: string | null;
@@ -37,6 +48,8 @@ export interface McpView {
   url: string;
   clients: Client[];
   journal: Entry[];
+  // Oldest first.
+  questions: Question[];
 }
 
 /** The server as the backend last reported it; null until the first answer. */

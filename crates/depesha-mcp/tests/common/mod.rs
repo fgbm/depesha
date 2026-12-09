@@ -14,7 +14,7 @@ use depesha_core::{
     store::{LetterId, MessageRow, NewMessage, Reader, Store},
 };
 use depesha_mcp::{
-    BoxFuture, Call, Change, Changed, Client, Grant, Host, Mailbox, NewLetter, Right, Sender, Server, hash,
+    BoxFuture, Call, Change, Changed, Client, Grant, Host, Mailbox, NewLetter, NotDone, Right, Sender, Server, hash,
 };
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
@@ -36,6 +36,10 @@ pub struct Fake {
     pub changes: Mutex<Vec<(String, Vec<i64>, Change)>>,
     /// What `undo` was asked: the client, the action.
     pub undos: Mutex<Vec<(String, u64)>>,
+    /// What `delete_drafts` was asked: the client, the rows' numbers.
+    pub deletes: Mutex<Vec<(String, Vec<i64>)>>,
+    /// The answer of `delete_drafts`; `None`: every draft moved, as action 1.
+    pub deleted: Mutex<Option<Result<Changed, NotDone>>>,
     /// The answer of `change`; `None`: every letter changed, as action 1.
     pub answer: Mutex<Option<Result<Changed, String>>>,
     pub delay: Mutex<std::time::Duration>,
@@ -117,6 +121,8 @@ impl Fake {
             vanishing: Mutex::new(Vec::new()),
             changes: Mutex::new(Vec::new()),
             undos: Mutex::new(Vec::new()),
+            deletes: Mutex::new(Vec::new()),
+            deleted: Mutex::new(None),
             answer: Mutex::new(None),
             delay: Mutex::new(std::time::Duration::ZERO),
             same_name: Mutex::new(None),
@@ -245,6 +251,18 @@ impl Host for Fake {
             tokio::time::sleep(delay).await;
             answer
         })
+    }
+    fn delete_drafts(&self, client: &Grant, rows: Vec<MessageRow>) -> BoxFuture<Result<Changed, NotDone>> {
+        self.deletes
+            .lock()
+            .unwrap()
+            .push((client.client_id.clone(), rows.iter().map(|r| r.id).collect()));
+        let answer = self.deleted.lock().unwrap().clone().unwrap_or(Ok(Changed {
+            letters: rows.len(),
+            action: Some(1),
+            left: None,
+        }));
+        Box::pin(async move { answer })
     }
     fn undo(&self, client: &Grant, action: u64) -> BoxFuture<Result<(), String>> {
         self.undos.lock().unwrap().push((client.client_id.clone(), action));
