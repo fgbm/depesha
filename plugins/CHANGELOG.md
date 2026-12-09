@@ -2,7 +2,7 @@
 
 Changes of `@depesha/plugin-api`, the contract plugins live by. The exact surface is `docs/plugin-api.snapshot.d.ts`; CI fails when the API differs from it. After a deliberate change run `npm run plugin-api:update` and add a line here.
 
-## Unreleased
+## 0.8.25
 
 - `ctx.mail.saveDraft` and `ctx.mail.editDraft`, the types `NewDraft` and `SavedDraft`, and the export of `Addr`: a plugin saves an answer (with the quote and the reply signature) or a new letter into Drafts without a window, and opens such a draft in its window. A plugin that does not call them is unaffected.
 
