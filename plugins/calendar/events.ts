@@ -37,7 +37,7 @@ export interface Event {
   /**
    * Its `start` and `end` are the UTC instants of the mailbox's midnights, with their own
    * `all_day` false. The days run from the local midnight nearest to `start` to the one nearest
-   * to `end`.
+   * to `end`. That is a day off when the mailbox's and the reader's zones are 12 h or more apart.
    */
   all_day: boolean;
   location: string | null;

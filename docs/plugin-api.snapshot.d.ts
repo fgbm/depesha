@@ -381,6 +381,7 @@ export interface Page {
     icon: Component;
     component: Component<any>;
     props?: Record<string, unknown>;
+    shown?: () => boolean;
 }
 
 export type Party = {
@@ -430,6 +431,7 @@ export interface PluginContext {
             display_name: string;
             label?: string;
             waiting?: Waiting;
+            exchange: boolean;
         }[];
         accountColor(id: string): string;
         folders(): FolderInfo[];

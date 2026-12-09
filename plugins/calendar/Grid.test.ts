@@ -9,9 +9,11 @@ afterAll(() => {
 });
 
 import { flushSync, mount, unmount } from "svelte";
+import { SvelteMap } from "svelte/reactivity";
 import type { PluginContext } from "@depesha/plugin-api";
 import { i18n } from "../../src/lib/i18n.svelte";
 import Grid from "./Grid.svelte";
+import Page from "./Page.svelte";
 import type { Event, Span, Wall } from "./events";
 
 vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
@@ -27,24 +29,33 @@ const event = (id: string, from: string, to: string, over: Partial<Event> = {}):
   location: null, organizer: null, mine: "accepted", cancelled: false, ...over,
 });
 
-// The backend answers with the meetings that start in the range asked, as Exchange does.
-function fakeContext(span: Span, accounts: { id: string; ews: unknown }[]) {
+interface Box {
+  id: string;
+  email: string;
+  display_name: string;
+  label?: string;
+  exchange: boolean;
+}
+
+// The backend answers with the meetings that start in the range asked, as Exchange does. The colours,
+// the mailboxes and the language change under the grid as the core's do.
+function fakeContext(span: Span) {
   const inRange = (e: Event, from: number, to: number) => {
     const at = Date.UTC(e.start.year, e.start.month - 1, e.start.day, e.start.hour, e.start.minute) / 1000;
     return from <= at && at < to;
   };
-  const backend = vi.fn(async (command: string, args?: { from: number; to: number }) =>
-    command === "accounts" ? accounts : { ...span, events: span.events.filter((e) => args && inRange(e, args.from, args.to)) },
-  );
+  const backend = vi.fn(async (_command: string, args?: { from: number; to: number }) => ({ ...span, events: span.events.filter((e) => args && inRange(e, args.from, args.to)) }));
+  const colors = new SvelteMap([["a", "#3f7cc4"]]);
+  const boxes = new SvelteMap<string, Box>([["a", { id: "a", email: "me@example.com", display_name: "", label: "Работа", exchange: true }]]);
   const ctx = {
-    lang: () => "ru",
+    lang: () => i18n.lang,
     t: (text: { ru: string }, params: Record<string, string> = {}) => text.ru.replace(/\{(\w+)\}/g, (_, k) => params[k]),
     workTime: () => ({ day: { h: 9, m: 0 }, evening: { h: 18, m: 0 }, days: [1, 2, 3, 4, 5] }),
     backend,
     fail: vi.fn(),
-    mail: { accountColor: () => "#3f7cc4", accounts: () => [{ id: "a", email: "me@example.com", display_name: "", label: "Работа" }] },
+    mail: { accountColor: (id: string) => colors.get(id) ?? "", accounts: () => [...boxes.values()] },
   } as unknown as PluginContext;
-  return { ctx, backend };
+  return { ctx, backend, colors, boxes };
 }
 
 let target: HTMLElement;
@@ -58,20 +69,27 @@ afterEach(() => {
   target?.remove();
   heard.length = 0;
   vi.useRealTimers();
+  vi.restoreAllMocks();
 });
 
-async function open(span: Span, accounts: { id: string; ews: unknown }[] = [{ id: "a", ews: {} }], { focused = false } = {}) {
+// `width` opens the whole page, which picks the view by the width it measures.
+async function open(span: Span, { focused = false, width = 0 } = {}) {
   vi.useFakeTimers({ now: new Date(2026, 11, 9, 12, 0), toFake: ["setTimeout", "clearTimeout", "Date", "requestAnimationFrame"] });
   i18n.lang = "ru";
-  const { ctx, backend } = fakeContext(span, accounts);
+  const made = fakeContext(span);
   // The page area of the main window, which takes the focus when a page opens.
   target = document.createElement("section");
   target.tabIndex = -1;
   document.body.append(target);
   if (focused) target.focus();
-  shown = mount(Grid, { target, props: { ctx, view: "timeGridWeek" } });
+  if (width) {
+    vi.spyOn(Element.prototype, "clientWidth", "get").mockReturnValue(width);
+    shown = mount(Page, { target, props: { ctx: made.ctx } });
+  } else {
+    shown = mount(Grid, { target, props: { ctx: made.ctx, view: "timeGridWeek" } });
+  }
   await settle();
-  return { backend };
+  return made;
 }
 
 async function settle() {
@@ -83,6 +101,9 @@ async function settle() {
 const meeting = (title: string) => [...target.querySelectorAll<HTMLElement>(".ec-event")].find((e) => e.querySelector("b")?.textContent === title);
 const focusedTitle = () => (document.activeElement as HTMLElement | null)?.closest(".ec-event")?.querySelector("b")?.textContent;
 const press = (el: Element, key: string) => el.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+const title = () => target.querySelector("h2")?.textContent;
+const asked = (backend: ReturnType<typeof fakeContext>["backend"]) => backend.mock.calls.filter(([c]) => c === "calendar_events").length;
+const button = (name: string) => [...target.querySelectorAll<HTMLButtonElement>(".bar button")].find((b) => (b.getAttribute("aria-label") ?? b.textContent) === name)!;
 
 const WEEK = [
   event("Планёрка", "2026-12-09T07:00Z", "2026-12-09T08:00Z"),
@@ -116,24 +137,60 @@ describe("the week grid", () => {
     expect(target.querySelector(".ec-col-head.ec-mon")?.classList.contains("off")).toBe(false);
   });
 
-  it("says which mailbox did not answer, and asks again", async () => {
+  it("says which mailbox did not answer in a region read out, and asks again with the focus on the title", async () => {
     const { backend } = await open({ events: [], failed: [{ account_id: "a", error: { kind: "network", message: "нет связи" } }] });
-    expect(target.textContent).toContain("Ящик Работа не ответил: нет связи");
-    const retry = [...target.querySelectorAll("button")].find((b) => b.textContent === "Повторить");
-    retry?.click();
+    const lines = target.querySelector(".lines");
+    expect(lines?.getAttribute("role")).toBe("status");
+    expect(lines?.textContent).toContain("Ящик Работа не ответил: нет связи");
+    const retry = [...target.querySelectorAll("button")].find((b) => b.textContent === "Повторить")!;
+    retry.focus();
+    retry.click();
+    expect(document.activeElement).toBe(target.querySelector("h2"));
     await vi.advanceTimersByTimeAsync(0);
-    expect(backend.mock.calls.filter(([c]) => c === "calendar_events")).toHaveLength(2);
+    expect(asked(backend)).toBe(2);
   });
 
-  it("explains an empty grid when no mailbox is Exchange", async () => {
-    await open({ events: [], failed: [] }, [{ id: "a", ews: null }]);
-    expect(target.textContent).toContain("Встречи придут из ящиков Exchange");
-  });
-
-  it("names the keys of the bar's buttons in their titles", async () => {
+  it("keeps the region of its lines when there is nothing to say", async () => {
     await open({ events: [], failed: [] });
-    const titles = [...target.querySelectorAll(".bar button")].map((b) => b.getAttribute("title"));
-    expect(titles).toEqual(["Сегодня (Home)", "Назад (PageUp)", "Вперёд (PageDown)"]);
+    expect(target.querySelector(".lines")?.getAttribute("role")).toBe("status");
+  });
+
+  it("puts a meeting at 22:30 UTC on Wednesday into Thursday's column when read in Moscow", async () => {
+    await open({ events: [event("Ночью", "2026-12-09T22:30Z", "2026-12-09T23:00Z")], failed: [] });
+    expect(meeting("Ночью")?.getAttribute("style")).toMatch(/grid-column: 4;/);
+  });
+
+  it("draws the first meeting of an overlap under the next one, which is shifted over it", async () => {
+    await open({
+      events: [event("Долгая", "2026-12-09T07:00Z", "2026-12-09T09:00Z"), event("Вторая", "2026-12-09T08:00Z", "2026-12-09T08:30Z", { mine: "unanswered" }), event("Одна", "2026-12-10T07:00Z", "2026-12-10T08:00Z")],
+      failed: [],
+    });
+    expect(meeting("Долгая")?.classList.contains("under")).toBe(true);
+    expect(meeting("Вторая")?.classList.contains("over")).toBe(true);
+    expect([...meeting("Одна")!.classList].filter((c) => c === "under" || c === "over")).toEqual([]);
+  });
+});
+
+describe("the grid while it is shown", () => {
+  it("paints a meeting anew in a colour or a language changed meanwhile, without asking again", async () => {
+    const { backend, colors } = await open({ events: WEEK, failed: [] });
+    colors.set("a", "#c77d1a");
+    flushSync();
+    expect(meeting("Ретро")?.getAttribute("style")).toContain("--c: #c77d1a");
+    i18n.lang = "en";
+    flushSync();
+    expect(meeting("Созвон")?.querySelector("small")?.textContent?.replace(/[\u2009\u202f]/g, " ")).toBe("2:00 – 3:00 PM · Переговорная 2");
+    expect(asked(backend)).toBe(1);
+  });
+
+  it("asks the range again when an Exchange mailbox is added, and not for another mailbox", async () => {
+    const { backend, boxes } = await open({ events: WEEK, failed: [] });
+    boxes.set("h", { id: "h", email: "home@example.com", display_name: "", exchange: false });
+    await settle();
+    expect(asked(backend)).toBe(1);
+    boxes.set("b", { id: "b", email: "boss@example.com", display_name: "", exchange: true });
+    await settle();
+    expect(asked(backend)).toBe(2);
   });
 });
 
@@ -227,7 +284,7 @@ describe("the keys of the grid", () => {
   });
 
   it("put the focus on the first meeting to come when the page opens with the focus on its area", async () => {
-    await open({ events: WEEK, failed: [] }, undefined, { focused: true });
+    await open({ events: WEEK, failed: [] }, { focused: true });
     expect(focusedTitle()).toBe("Созвон");
   });
 
@@ -238,5 +295,46 @@ describe("the keys of the grid", () => {
     await open({ events: WEEK, failed: [] });
     expect(document.activeElement).toBe(outside);
     outside.remove();
+  });
+});
+
+describe("the bar of the page", () => {
+  it("names the keys of the bar's buttons in their titles", async () => {
+    await open({ events: [], failed: [] });
+    const titles = [...target.querySelectorAll(".bar button")].map((b) => b.getAttribute("title"));
+    expect(titles).toEqual(["Сегодня (Home)", "Назад (PageUp)", "Вперёд (PageDown)"]);
+  });
+
+  it("shows the next week on «›» and names it", async () => {
+    const { backend } = await open({ events: WEEK, failed: [] }, { width: 1000 });
+    button("Вперёд").click();
+    await settle();
+    expect(backend).toHaveBeenLastCalledWith("calendar_events", { from: new Date(2026, 11, 14).getTime() / 1000, to: new Date(2026, 11, 21).getTime() / 1000 });
+    expect(title()).toBe("14 — 20 декабря");
+  });
+
+  it("says «Сегодня» is not available on the current week, and keeps the focus on it", async () => {
+    const { backend } = await open({ events: [], failed: [] }, { width: 1000 });
+    const today = button("Сегодня");
+    expect(today.getAttribute("aria-disabled")).toBe("true");
+    expect(today.disabled).toBe(false);
+    button("Вперёд").click();
+    await settle();
+    expect(today.getAttribute("aria-disabled")).toBe("false");
+    today.focus();
+    today.click();
+    await settle();
+    expect(title()).toBe("7 — 13 декабря");
+    expect(today.getAttribute("aria-disabled")).toBe("true");
+    expect(document.activeElement).toBe(today);
+    today.click();
+    await settle();
+    expect(asked(backend)).toBe(3);
+  });
+
+  it("shows one day in a page narrower than 700 px", async () => {
+    const { backend } = await open({ events: [], failed: [] }, { width: 600 });
+    expect(backend).toHaveBeenCalledWith("calendar_events", { from: new Date(2026, 11, 9).getTime() / 1000, to: new Date(2026, 11, 10).getTime() / 1000 });
+    expect(title()).toBe("Ср, 9 декабря");
   });
 });

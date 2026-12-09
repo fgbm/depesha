@@ -6,6 +6,7 @@ import { listen } from "@tauri-apps/api/event";
 import { BUILTIN } from "../../plugins";
 import type { Command, KeyBinding, KeyCheck, KeyInfo, Plugin, PluginContext, Text } from "../plugin-api";
 import { call } from "../lib/api";
+import type { AccountView } from "../lib/types";
 import { i18n, t, type Key } from "../lib/i18n.svelte";
 import { changed, resolve, tryKeys, type Custom } from "../lib/keymap";
 import { PAGES } from "../lib/settingsCatalog";
@@ -160,6 +161,9 @@ function subscribe(disposers: (() => void)[], live: () => boolean, event: string
 
 const fail = (e: unknown) => app.ui.fail(e);
 
+// No more of the core's account than the contract promises: its server settings stay in the core.
+const mailbox = (a: AccountView) => ({ id: a.id, email: a.email, display_name: a.display_name, label: a.label, waiting: a.waiting, exchange: !!a.ews });
+
 function context(plugin: Plugin, disposers: (() => void)[], live: () => boolean): PluginContext {
   const id = plugin.manifest.id;
   const add = liveAdd(live);
@@ -189,7 +193,7 @@ function context(plugin: Plugin, disposers: (() => void)[], live: () => boolean)
     mail: {
       opened: () => app.reader.opened,
       selection: () => app.selection.selectedIds(),
-      accounts: () => app.mailboxes.accounts,
+      accounts: () => app.mailboxes.accounts.map(mailbox),
       accountColor: (id) => app.mailboxes.accountColor(id),
       folders: () => app.mailboxes.folders,
       perform: (text, ids, run, failText) => app.actions.perform(text, ids, run, failText),
@@ -259,12 +263,13 @@ class Host {
 
   constructor() {
     // A page view without its page leaves the main area empty: an unknown id, `showPage` before
-    // `ui.page`, the plugin switched off, a letter window's request that came after that.
+    // `ui.page`, the plugin switched off, a letter window's request that came after that, a page
+    // whose `shown` stopped holding.
     // untrack: the effect follows only the view and the pages, not what `setView` reads.
     $effect.root(() => {
       $effect(() => {
         const v = app.list.view;
-        if (v.kind === "page" && !registry.page(v.id)) untrack(() => void app.selection.setView(app.mailboxes.home()));
+        if (v.kind === "page" && !registry.shownPages().some((p) => p.id === v.id)) untrack(() => void app.selection.setView(app.mailboxes.home()));
       });
     });
   }

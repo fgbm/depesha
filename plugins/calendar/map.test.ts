@@ -74,6 +74,20 @@ describe("which meetings the grid shows, and how", () => {
     expect(one.extendedProps.sub).toBe("11:00–12:30 · Переговорная 2");
     expect(show([event("2026-12-10T08:00Z", "2026-12-10T09:30Z")])[0].extendedProps.sub).toBe("11:00–12:30");
   });
+
+  it("says the time in English as a range that names the half of the day once, and without dates past midnight", () => {
+    const sub = (from: string, to: string) => shown([event(from, to)], () => "", "en")[0].extendedProps.sub.replace(/[\u2009\u202f]/g, " ");
+    expect(sub("2026-12-10T07:00Z", "2026-12-10T07:45Z")).toBe("10:00 – 10:45 AM");
+    expect(sub("2026-12-10T07:00Z", "2026-12-10T09:30Z")).toBe("10:00 AM – 12:30 PM");
+    expect(sub("2026-12-10T20:00Z", "2026-12-10T22:00Z")).toBe("11:00 PM – 1:00 AM");
+  });
+
+  it("takes a wall with an offset as that much east of UTC", () => {
+    const moscow = { ...wall("2026-12-10T10:00Z"), zone: "Europe/Moscow", offset: 3 * 3600 };
+    const [one] = show([{ ...event("2026-12-10T10:00Z", "2026-12-10T11:00Z"), start: moscow, end: { ...moscow, hour: 11 } }]);
+    expect(one).toMatchObject({ start: "2026-12-10T07:00:00.000Z", end: "2026-12-10T08:00:00.000Z" });
+    expect(one.extendedProps.sub).toBe("10:00–11:00");
+  });
 });
 
 describe("a meeting for the whole day", () => {
@@ -95,7 +109,7 @@ describe("a meeting for the whole day", () => {
 });
 
 describe("meetings at the same time", () => {
-  it("lifts the one the grid shifts over another, as the grid places them", () => {
+  it("leaves the first of each overlap under the others, and shifts every later one over it", () => {
     const list = show([
       event("2026-12-10T08:00Z", "2026-12-10T09:00Z", { id: "short" }),
       event("2026-12-10T07:00Z", "2026-12-10T10:00Z", { id: "long" }),
@@ -103,8 +117,17 @@ describe("meetings at the same time", () => {
       event("2026-12-10T11:00Z", "2026-12-10T12:00Z", { id: "alone" }),
       event("2026-12-11T08:30Z", "2026-12-11T09:00Z", { id: "next-day" }),
     ]);
-    const over = Object.fromEntries(list.map((e) => [e.id.slice(2), e.classNames.includes("over")]));
-    expect(over).toEqual({ long: false, "same-start": true, short: true, alone: false, "next-day": false });
+    const place = Object.fromEntries(list.map((e) => [e.id.slice(2), e.classNames.filter((c) => c === "under" || c === "over").join()]));
+    expect(place).toEqual({ long: "under", "same-start": "over", short: "over", alone: "", "next-day": "" });
     expect(list.map((e) => e.id.slice(2))).toEqual(["long", "same-start", "short", "alone", "next-day"]);
+  });
+
+  it("shifts a later one of the overlap even where the grid would give it the first column", () => {
+    const list = show([
+      event("2026-12-10T07:00Z", "2026-12-10T08:00Z", { id: "first" }),
+      event("2026-12-10T07:30Z", "2026-12-10T09:00Z", { id: "second" }),
+      event("2026-12-10T08:15Z", "2026-12-10T09:30Z", { id: "third", mine: "unanswered" }),
+    ]);
+    expect(list.map((e) => e.classNames.join(" "))).toEqual(["under", "over", "ask over"]);
   });
 });

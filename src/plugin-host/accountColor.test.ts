@@ -1,4 +1,5 @@
-// A plugin marks a mailbox's meetings or letters with the colour the sidebar gives that mailbox.
+// What a plugin knows of a mailbox besides its name: the colour the sidebar gives it, and whether it
+// is on Exchange.
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { PluginContext } from "../plugin-api";
 import type { AccountView } from "../lib/types";
@@ -36,5 +37,20 @@ describe("a mailbox's colour for a plugin", () => {
     expect(mail.accountColor("a")).toBe("#d0658f");
     expect(mail.accountColor("b")).toBe("#c77d1a");
     expect(mail.accountColor("b")).toBe(app.mailboxes.accountColor("b"));
+  });
+});
+
+describe("the mailboxes a plugin is given", () => {
+  it("say which are on Exchange, and carry no more of the core's account than the contract", () => {
+    app.mailboxes.accounts = [
+      { id: "a", email: "a@example.com", display_name: "Анна", label: "Работа", ews: { url: "https://mail.example.com/EWS/Exchange.asmx" } },
+      { id: "b", email: "b@example.com", display_name: "", ews: null },
+    ] as AccountView[];
+    const list = contexts.get("cal")!.mail.accounts();
+    expect(list.map((a) => [a.id, a.exchange])).toEqual([
+      ["a", true],
+      ["b", false],
+    ]);
+    expect(list[0]).toEqual({ id: "a", email: "a@example.com", display_name: "Анна", label: "Работа", exchange: true });
   });
 });

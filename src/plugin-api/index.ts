@@ -209,6 +209,8 @@ export interface Page {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   component: Component<any>;
   props?: Record<string, unknown>;
+  /** The sidebar entry and the palette command are there while this holds; a page shown when it stops goes home. */
+  shown?: () => boolean;
 }
 
 export interface ViewTabs {
@@ -342,7 +344,8 @@ export interface PluginContext {
     opened(): OpenedMessage | null;
     /** Selected messages, or the opened one. */
     selection(): number[];
-    accounts(): { id: string; email: string; display_name: string; label?: string; waiting?: Waiting }[];
+    /** The mailboxes; `exchange` marks one on Exchange Web Services, which has a calendar. */
+    accounts(): { id: string; email: string; display_name: string; label?: string; waiting?: Waiting; exchange: boolean }[];
     /** The colour that marks the mailbox in the sidebar, as `ComposeContext.accountColor` gives it. */
     accountColor(id: string): string;
     folders(): FolderInfo[];

@@ -69,6 +69,13 @@ describe("the entry of a plugin page", () => {
     expect(buttons.at(-1)!.classList.contains("active")).toBe(true);
   });
 
+  it("is not there while the page's `shown` does not hold, in the full sidebar and in the strip", () => {
+    registry.add("pages", "cal", { ...week, shown: () => false });
+    expect(draw("full").at(-1)!.textContent!.trim()).toBe("Контакты");
+    unmount(view!);
+    expect(named(draw("strip").at(-1)!)).toBe("Контакты");
+  });
+
   it("is not there without a page: «Контакты» stays the last entry", () => {
     expect(draw("full").at(-1)!.textContent!.trim()).toBe("Контакты");
     unmount(view!);

@@ -76,9 +76,10 @@ export function guardView(owner: string, v: View, fail: Fail): View {
   };
 }
 
-// A title that throws gives the page's id. App.svelte contains a throw of its component.
+// A title that throws gives the page's id, a `shown` that throws keeps the page where the user can
+// reach it. App.svelte contains a throw of its component.
 export function guardPage(owner: string, p: Page): Page {
-  return { ...p, title: answer(owner, `title of page ${p.id}`, p.title, p.id) };
+  return { ...p, title: answer(owner, `title of page ${p.id}`, p.title, p.id), shown: p.shown && answer(owner, `shown of page ${p.id}`, p.shown, true) };
 }
 
 /** A filter that throws narrows nothing: the list shows all its messages rather than none. */

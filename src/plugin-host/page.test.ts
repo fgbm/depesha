@@ -4,6 +4,7 @@
 // opens it, offers it in the palette, and takes the window home when the page is not there.
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Page, PluginContext } from "../plugin-api";
+import type { AccountView } from "../lib/types";
 
 vi.mock("@tauri-apps/api/event", () => import("../lib/testing").then((m) => m.eventModule));
 vi.mock("@tauri-apps/api/window", () => import("../lib/testing").then((m) => m.windowModule));
@@ -41,6 +42,7 @@ beforeEach(async () => {
   vi.spyOn(console, "error").mockImplementation(() => {});
   i18n.lang = "ru";
   app.settingsCtl.pending = false;
+  app.mailboxes.accounts = [];
   // Each test starts with both plugins started afresh, nothing of theirs registered yet.
   switchOff("cal", "board");
   switchOff();
@@ -79,6 +81,39 @@ describe("a plugin page", () => {
     ctx("cal").ui.page({ ...week, title: boom });
     expect(registry.page("cal.week")?.item.title()).toBe("cal.week");
     expect(console.error).toHaveBeenCalledWith("plugin cal: title of page cal.week failed:", expect.any(Error));
+  });
+});
+
+describe("a page that says when it is there (`shown`)", () => {
+  const ews = { url: "https://mail.example.com/EWS/Exchange.asmx" };
+
+  it("has no palette command while it does not hold, and `showPage` takes the window home", async () => {
+    ctx("cal").ui.page({ ...week, shown: () => false });
+    expect(allCommands().map((c) => c.id)).not.toContain("core.go.cal.week");
+    ctx("cal").mail.showPage("cal.week");
+    await flush();
+    expect(app.list.view).toEqual(app.mailboxes.home());
+  });
+
+  it("counts as there when its `shown` throws, and the console names the plugin", () => {
+    const boom = () => {
+      throw new Error("boom");
+    };
+    ctx("cal").ui.page({ ...week, shown: boom });
+    expect(allCommands().map((c) => c.id)).toContain("core.go.cal.week");
+    expect(console.error).toHaveBeenCalledWith("plugin cal: shown of page cal.week failed:", expect.any(Error));
+  });
+
+  it("takes the window home when it stops holding while the page is shown", async () => {
+    app.mailboxes.accounts = [{ id: "a", email: "a@example.com", ews }] as AccountView[];
+    const mail = ctx("cal").mail;
+    ctx("cal").ui.page({ ...week, shown: () => mail.accounts().some((a) => a.exchange) });
+    await app.selection.setView({ kind: "page", id: "cal.week" });
+    await flush();
+    expect(app.list.view).toEqual({ kind: "page", id: "cal.week" });
+    app.mailboxes.accounts = [{ id: "a", email: "a@example.com", ews: null }] as AccountView[];
+    await flush();
+    expect(app.list.view).toEqual(app.mailboxes.home());
   });
 });
 

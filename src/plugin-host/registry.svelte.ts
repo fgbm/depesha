@@ -99,6 +99,11 @@ class Registry {
     return this.lists.pages.find((p) => p.item.id === id);
   }
 
+  /** The pages with an entry now: one without `shown` always has it. */
+  shownPages(): Page[] {
+    return this.items("pages").filter((p) => p.shown?.() ?? true);
+  }
+
   /** Every replacement the active plugins give, one table after another, in the order the plugins registered them. */
   composeReplacements(): Replacement[] {
     return this.lists.composeReplacements.flatMap((e) => e.item);

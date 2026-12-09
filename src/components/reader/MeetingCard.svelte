@@ -134,7 +134,7 @@
     class:off={cancelled}
     class:quiet={reply || !!notice.problem}
     role="group"
-    aria-label={cancelled ? t("cal.cancelled") : t("cal.kind.invitation")}
+    aria-label={cancelled ? t("cal.cancelled") : kind}
   >
     <div class="cal-h">
       <span>{kind}</span>

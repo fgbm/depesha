@@ -1,10 +1,10 @@
 <script lang="ts">
   import { Calendar, TimeGrid } from "@event-calendar/core";
   import { MeetingCard, type Lang, type Notice, type PluginContext, type WorkTime } from "@depesha/plugin-api";
-  import { onDestroy, onMount, tick, untrack } from "svelte";
+  import { onDestroy, tick, untrack } from "svelte";
   import { rangeTitle, showsToday, stepFrom, type GridView, type Range } from "./bar";
   import { beside, noticeOf } from "./card";
-  import { eventsBetween, type Event, type Failed } from "./events";
+  import { eventsBetween, type Span } from "./events";
   import { latest } from "./loader";
   import { shown, shownId, type Shown } from "./map";
   import { across, entering, pageDate, spots, upcoming, vertical, type Dir } from "./nav";
@@ -12,16 +12,16 @@
 
   let { ctx, view }: { ctx: PluginContext; view: GridView } = $props();
 
-  let failed = $state<Failed[]>([]);
-  // Until the list of mailboxes comes, nothing is said about Exchange.
-  let exchange = $state(true);
+  let span = $state.raw<Span | null>(null);
   let range = $state<Range | null>(null);
+  const failed = $derived(span?.failed ?? []);
+  const byId = $derived(new Map((span?.events ?? []).map((e) => [shownId(e), e])));
 
   let root: HTMLDivElement;
+  let heading: HTMLHeadingElement;
   // Holds the focus while a range has no meetings or its meetings are on their way, so the keys go on working.
   let area: HTMLDivElement;
   let showing: Shown[] = [];
-  let byId = new Map<string, Event>();
 
   let card = $state<{ id: string; notice: Notice; row: { account_id: string; message_id: string } } | null>(null);
   let cardEl = $state<HTMLDivElement | null>(null);
@@ -35,25 +35,41 @@
 
   const loader = latest(
     (from, to) => eventsBetween(ctx, from, to),
-    (span) => {
-      byId = new Map(span.events.map((e) => [shownId(e), e]));
-      showing = shown(span.events, (id) => ctx.mail.accountColor(id), ctx.lang());
-      options.events = showing;
-      failed = span.failed;
+    (answer) => {
+      span = answer;
       void tick().then(land);
     },
     (e) => ctx.fail(e),
   );
   onDestroy(() => loader.stop());
 
-  onMount(() => {
-    ctx
-      .backend<{ ews?: unknown }[]>("accounts")
-      .then((list) => (exchange = list.some((a) => a.ews)))
-      .catch(() => {
-        // The line only explains an empty grid; the grid itself does not need the list.
-      });
+  // A colour or a language changed while the page is shown repaints the meetings it has.
+  $effect(() => {
+    if (!span) return;
+    showing = shown(span.events, (id) => ctx.mail.accountColor(id), ctx.lang());
+    options.events = showing;
   });
+
+  // An Exchange mailbox added or taken away changes whose meetings the range holds.
+  const boxes = $derived(
+    ctx.mail
+      .accounts()
+      .filter((a) => a.exchange)
+      .map((a) => a.id)
+      .sort()
+      .join(" "),
+  );
+  let boxesAsked: string | null = null;
+  $effect(() => {
+    if (boxesAsked !== null && boxes !== boxesAsked) loader.again();
+    boxesAsked = boxes;
+  });
+
+  // The line goes once the mailbox answers, and its button with it: the focus waits on the title.
+  function retry() {
+    heading.focus();
+    loader.again();
+  }
 
   const dayHeader = (lang: Lang) => (d: Date) => {
     const weekday = new Intl.DateTimeFormat(lang, { weekday: "short" }).format(d);
@@ -173,7 +189,6 @@
       locale: ctx.lang(),
       firstDay: 1,
       headerToolbar: { start: "", center: "", end: "" },
-      buttonText: (texts: Calendar.ButtonTextMapping) => ({ ...texts, today: ctx.t(S.today), prev: ctx.t(S.back), next: ctx.t(S.forward) }),
       height: "100%",
       nowIndicator: true,
       scrollTime: scrollTime(ctx.workTime()),
@@ -213,19 +228,18 @@
 
 <div class="week" bind:this={root} role="presentation" onkeydown={onKey}>
   <div class="bar">
-    <h2 aria-live="polite">{range ? rangeTitle(range, ctx.lang()) : ""}</h2>
-    <button class="btn" type="button" title="{ctx.t(S.today)} (Home)" disabled={!range || showsToday(range)} onclick={() => (options.date = new Date())}>{ctx.t(S.today)}</button>
+    <h2 bind:this={heading} tabindex="-1" aria-live="polite">{range ? rangeTitle(range, ctx.lang()) : ""}</h2>
+    <!-- Not `disabled`: a disabled button drops the focus to the body. -->
+    <button class="btn" type="button" title="{ctx.t(S.today)} (Home)" aria-disabled={!range || showsToday(range)} onclick={() => range && !showsToday(range) && (options.date = new Date())}>{ctx.t(S.today)}</button>
     <button class="btn" type="button" aria-label={ctx.t(S.back)} title="{ctx.t(S.back)} (PageUp)" disabled={!range} onclick={() => range && (options.date = stepFrom(range, -1))}>‹</button>
     <button class="btn" type="button" aria-label={ctx.t(S.forward)} title="{ctx.t(S.forward)} (PageDown)" disabled={!range} onclick={() => range && (options.date = stepFrom(range, 1))}>›</button>
   </div>
-  <div class="lines">
-    {#if !exchange}
-      <p class="muted">{ctx.t(S.noExchange)}</p>
-    {/if}
+  <!-- Always there: a region born with its text is often not read out. -->
+  <div class="lines" role="status">
     {#each failed as f (f.account_id)}
-      <p class="muted" role="status">
+      <p class="muted">
         {ctx.t(S.failed, { name: name(f.account_id), message: f.error.message })}
-        <button class="retry" type="button" onclick={() => loader.again()}>{ctx.t(S.retry)}</button>
+        <button class="retry" type="button" onclick={retry}>{ctx.t(S.retry)}</button>
       </p>
     {/each}
   </div>
@@ -280,6 +294,19 @@
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
+  }
+
+  h2:focus {
+    outline: none;
+  }
+
+  .btn[aria-disabled="true"] {
+    opacity: 0.5;
+    cursor: default;
+  }
+
+  .btn[aria-disabled="true"]:hover {
+    background: var(--paper);
   }
 
   .lines p {
@@ -431,7 +458,17 @@
     text-decoration: line-through;
   }
 
+  /* An overlap as the mockup draws it: the first meeting keeps the whole column and a later one is
+     shifted over it. The grid writes its own columns inline. */
+  .grid :global(.ec-event.under) {
+    inset-inline-start: 0 !important;
+    inline-size: calc(100% - var(--ec-event-col-gap)) !important;
+  }
+
   .grid :global(.ec-event.over) {
+    z-index: 2 !important;
+    inset-inline-start: 34% !important;
+    inline-size: calc(66% - var(--ec-event-col-gap)) !important;
     box-shadow: -2px 2px 6px rgb(0 0 0 / 14%);
   }
 

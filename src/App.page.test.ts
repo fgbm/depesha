@@ -154,9 +154,14 @@ describe("a plugin page that fails late, and the next one", () => {
 
 describe("the main window without a plugin page open", () => {
   it("shows the list and the letter, and the pages' entries follow «Контакты»", () => {
+    registry.add("pages", "cal", week);
+    flushSync();
     expect(document.querySelector("section.wide")).toBeNull();
     expect(document.querySelectorAll(".pane")).toHaveLength(2);
     const smart = [...document.querySelectorAll<HTMLButtonElement>("nav.side button.item")].map((b) => b.textContent!.trim());
-    expect(smart.slice(-2)).toEqual(["Контакты", "Календарь"]);
+    const pages = registry.items("pages").map((p) => p.title());
+    const after = smart.slice(smart.indexOf("Контакты") + 1);
+    expect(after).toContain("Неделя");
+    expect(after.every((name) => pages.includes(name))).toBe(true);
   });
 });

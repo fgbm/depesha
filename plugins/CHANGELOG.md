@@ -8,6 +8,7 @@ Changes of `@depesha/plugin-api`, the contract plugins live by. The exact surfac
 - A built-in plugin may import the libraries listed for it in `plugins/libraries.json` (folder → packages) and their subpaths; they move out of the repository with it. The calendar may import `@event-calendar/core`. No other plugin may, and `src/plugin-api/boundary.test.ts` and the eslint rules read the same list. No signature changes.
 - The component `MeetingCard` with its contract `MeetingCardProps` (`notice`, and `row` with `account_id` and `message_id`): the reader's card of a meeting invitation, with the answers the mailbox can send and no actions on a file. The types `Notice`, `Meeting`, `Wall`, `Party`, `Attendee` and `Answer` are exported. A plugin that does not draw it is unaffected.
 - `ctx.mail.accountColor(id)`: the colour that marks the mailbox in the sidebar, the same as `ComposeContext.accountColor()` gives in the compose window. A plugin that does not call it is unaffected.
+- `Page.shown` and `exchange` in the items of `ctx.mail.accounts()`. A page with `shown` has its sidebar entry and its palette command only while it holds, and a page shown when it stops holding sends the main window to the home list; a throw counts as shown. `exchange` is true for a mailbox on Exchange, the one kind with a calendar. A plugin that gives no `shown` is unaffected; one that builds the list of `accounts()` in a test must give the new field.
 
 ## 0.8.27
 

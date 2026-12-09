@@ -1,4 +1,13 @@
-import { describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it } from "vitest";
+
+// Berlin moves its clock on 2026-03-29, so a week and a day around it are an hour short.
+const TZ = process.env.TZ;
+process.env.TZ = "Europe/Berlin";
+afterAll(() => {
+  if (TZ === undefined) delete process.env.TZ;
+  else process.env.TZ = TZ;
+});
+
 import { NARROW, rangeTitle, showsToday, stepFrom, viewFor } from "./bar";
 
 const range = (from: [number, number, number], to: [number, number, number]) => ({
@@ -39,11 +48,19 @@ describe("the width of the page", () => {
 });
 
 describe("paging", () => {
-  it("moves by the length of the range shown, also over a change of the clock", () => {
+  it("moves by the length of the range shown", () => {
     expect(stepFrom(week, 1)).toEqual(new Date(2026, 11, 14));
     expect(stepFrom(week, -1)).toEqual(new Date(2026, 10, 30));
     expect(stepFrom(oneDay, -1)).toEqual(new Date(2026, 11, 9));
-    expect(stepFrom(range([2026, 3, 23], [2026, 3, 30]), 1)).toEqual(new Date(2026, 2, 30));
+  });
+
+  it("moves by whole days over a change of the clock", () => {
+    const shortWeek = range([2026, 3, 23], [2026, 3, 30]);
+    expect(shortWeek.end.getTime() - shortWeek.start.getTime()).toBe(7 * 86_400_000 - 3_600_000);
+    expect(stepFrom(shortWeek, 1)).toEqual(new Date(2026, 2, 30));
+    expect(stepFrom(range([2026, 3, 30], [2026, 4, 6]), -1)).toEqual(new Date(2026, 2, 23));
+    expect(stepFrom(range([2026, 3, 29], [2026, 3, 30]), 1)).toEqual(new Date(2026, 2, 30));
+    expect(rangeTitle(shortWeek, "ru")).toBe("23 — 29 марта");
   });
 
   it("knows whether today is in the range", () => {

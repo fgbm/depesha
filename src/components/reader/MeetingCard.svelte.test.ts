@@ -238,6 +238,21 @@ describe("an update", () => {
   });
 });
 
+describe("the name of the card for a reader of the screen", () => {
+  it("is the word of its header: an invitation, a meeting of one's own, an answer", () => {
+    const named = (n: Notice) => {
+      const t = draw(n);
+      const name = [t.querySelector(".cal")!.getAttribute("aria-label"), t.querySelector(".cal-h span")!.textContent];
+      unmount(view!);
+      view = null;
+      return name;
+    };
+    expect(named(notice())).toEqual(["Приглашение", "Приглашение"]);
+    expect(named(notice({ method: "publish" }))).toEqual(["Встреча", "Встреча"]);
+    expect(named(notice({ method: "reply" }))).toEqual(["Ответ участника", "Ответ участника"]);
+  });
+});
+
 describe("an answer to the invitation", () => {
   const answered = meeting({
     attendees: [

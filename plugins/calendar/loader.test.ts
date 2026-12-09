@@ -66,7 +66,6 @@ describe("an answer to a range no longer shown", () => {
     await vi.advanceTimersByTimeAsync(0);
     expect(show).not.toHaveBeenCalled();
   });
-
 });
 
 describe("asking again and stopping", () => {

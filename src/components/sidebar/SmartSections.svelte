@@ -51,7 +51,7 @@
   <button class="tile" class:active={sidebarUi.isActive({ kind: "people" })} onclick={() => void app.openPeople()} title={t("nav.people")} aria-label={t("nav.people")}>
     <Users size={18} />
   </button>
-  {#each registry.items("pages") as pg (pg.id)}
+  {#each registry.shownPages() as pg (pg.id)}
     <button class="tile" class:active={sidebarUi.isActive({ kind: "page", id: pg.id })} onclick={() => app.selection.setView({ kind: "page", id: pg.id })} title={pg.title()} aria-label={pg.title()}>
       <pg.icon size={18} />
     </button>
@@ -85,7 +85,7 @@
     <span class="icon"><Users size={16} /></span>
     <span class="name">{t("nav.people")}</span>
   </button>
-  {#each registry.items("pages") as pg (pg.id)}
+  {#each registry.shownPages() as pg (pg.id)}
     <button class="item" class:active={sidebarUi.isActive({ kind: "page", id: pg.id })} onclick={() => app.selection.setView({ kind: "page", id: pg.id })}>
       <span class="icon"><pg.icon size={16} /></span>
       <span class="name">{pg.title()}</span>
