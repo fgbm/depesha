@@ -623,15 +623,22 @@ impl Observance {
         }
     }
 
-    // The changes into this block's offset from the year before `year` to the year after it; a
-    // block without a rule changes the zone only on its own days, whatever the year.
+    // The changes into this block's offset from the year before `year` to the year after it, and
+    // around the end of a rule that ended earlier; a block without a rule changes the zone only on
+    // its own days, whatever the year.
     fn changes(&self, year: i32) -> Vec<NaiveDateTime> {
         if !self.rule {
             return self.start.iter().chain(&self.dates).copied().collect();
         }
         let time = self.start.map_or(NaiveTime::MIN, |start| start.time());
         let shift = TimeDelta::seconds(i64::from(self.offset_from.unwrap_or(0)));
-        (year - 1..=year + 1)
+        // A rule that ended years ago still made the zone's last change by it.
+        let ended = self.until.map_or(year, |(until, _)| year.min(until.year()));
+        let mut years: Vec<i32> = (year - 1..=year + 1).chain(ended - 1..=ended + 1).collect();
+        years.sort_unstable();
+        years.dedup();
+        years
+            .into_iter()
             .filter_map(|year| {
                 let (month, day) = self.transition(year)?;
                 Some(NaiveDate::from_ymd_opt(year, month, day)?.and_time(time))
@@ -1406,6 +1413,29 @@ mod tests {
         assert_eq!(offset("20141215T100000"), Some(3 * 3600));
         // Before the first change it knows, the zone is in the offset that change starts from.
         assert_eq!(offset("19900714T100000"), Some(3 * 3600));
+    }
+
+    #[test]
+    fn a_zone_whose_rules_ended_long_ago_keeps_the_offset_of_their_last_change() {
+        // Mexico City gave up daylight saving in October 2022: both rules end that year.
+        let zone = "BEGIN:VTIMEZONE\r\nTZID:America/Mexico_City\r\n\
+             BEGIN:DAYLIGHT\r\nTZOFFSETFROM:-0600\r\nTZOFFSETTO:-0500\r\nTZNAME:CDT\r\n\
+             DTSTART:20020407T020000\r\nRRULE:FREQ=YEARLY;UNTIL=20220403T080000Z;BYMONTH=4;BYDAY=1SU\r\n\
+             END:DAYLIGHT\r\nBEGIN:STANDARD\r\nTZOFFSETFROM:-0500\r\nTZOFFSETTO:-0600\r\nTZNAME:CST\r\n\
+             DTSTART:20021027T020000\r\nRRULE:FREQ=YEARLY;UNTIL=20221030T070000Z;BYMONTH=10;BYDAY=-1SU\r\n\
+             END:STANDARD\r\nEND:VTIMEZONE\r\n";
+        let offset = |when: &str| {
+            let text = format!(
+                "BEGIN:VCALENDAR\r\nVERSION:2.0\r\n{zone}BEGIN:VEVENT\r\n\
+                 DTSTART;TZID=America/Mexico_City:{when}\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+            );
+            read(text.as_bytes(), None).events[0].start.offset
+        };
+        assert_eq!(offset("20260714T100000"), Some(-6 * 3600));
+        assert_eq!(offset("20260114T100000"), Some(-6 * 3600));
+        assert_eq!(offset("20230714T100000"), Some(-6 * 3600));
+        assert_eq!(offset("20220714T100000"), Some(-5 * 3600));
+        assert_eq!(offset("20221214T100000"), Some(-6 * 3600));
     }
 
     /// A meeting at 10:00 in a zone with daylight saving whose winter block carries `standard`
