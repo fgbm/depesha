@@ -309,11 +309,12 @@ export interface PluginContext {
     /** The saved draft as it would leave, with what the checks before sending warn about; refused when the copy is gone, changed or open in a window. */
     draftToSend(copy: { id: number; message_id: string }): Promise<{ account_id: string; draft: ComposeDraft; warnings: string[] }>;
     /**
-     * Queues the saved draft as it is to leave after `delaySecs`, refused as `draftToSend` is. The
-     * countdown toast and the Outbox row name `by`, and the toast's undo takes the letter back into
-     * a window. Answers when the letter leaves, in Unix seconds.
+     * Queues the saved draft as it is to leave after `delaySecs`, refused as `draftToSend` is. With a
+     * delay, a toast that names `by` and the recipients lives 10 s, and its undo takes the letter back
+     * into a window; the Outbox row names `by` too. Answers when the letter leaves, in Unix seconds,
+     * and the addresses it goes to (to, cc and bcc).
      */
-    sendDraft(copy: { id: number; message_id: string }, o: { delaySecs: number; by: string }): Promise<{ at: number }>;
+    sendDraft(copy: { id: number; message_id: string }, o: { delaySecs: number; by: string }): Promise<{ at: number; to: string[] }>;
     /** Opens a letter with its conversation, as a click on its row; with `view`, that plugin view's list is shown first. Main window only. */
     open(id: number, view?: string): Promise<void>;
     /** The main window, with the list; false in a window of one letter. */

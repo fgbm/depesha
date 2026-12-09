@@ -361,6 +361,7 @@ export interface PluginContext {
             by: string;
         }): Promise<{
             at: number;
+            to: string[];
         }>;
         open(id: number, view?: string): Promise<void>;
         main(): boolean;

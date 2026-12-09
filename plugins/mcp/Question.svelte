@@ -37,11 +37,16 @@
     return ctx.t(S.askDrafts, { client: ask.client, count: ask.count });
   }
 
-  function mailbox(id: string): string {
+  function mailbox(id: string): string[] {
     const a = ctx.mail.accounts().find((x) => x.id === id);
-    if (!a) return ctx.t(S.noMailbox);
+    if (!a) return [ctx.t(S.noMailbox)];
     const name = mailboxName(a);
-    return name === a.email ? name : `${name} · ${a.email}`;
+    return name === a.email ? [name] : [name, a.email];
+  }
+
+  // A letter that comes after its question went must not open «Разрешить» on the next one.
+  function ready(id: number) {
+    if (id === q?.id) loaded = id;
   }
 
   function note(ask: Question): string {
@@ -115,6 +120,9 @@
 
 <svelte:window onkeydowncapture={onKey} />
 
+<!-- Each name and address in its own <bdi>: a U+202E in one must not reorder the rest of the row. -->
+{#snippet parts(list: string[])}{#each list as p, i (i)}{i ? " · " : ""}<bdi>{p}</bdi>{/each}{/snippet}
+
 {#snippet more(listed: number, count: number)}
   {#if count > listed}<li class="muted">{ctx.t(S.askMore, { n: count - listed })}</li>{/if}
 {/snippet}
@@ -132,16 +140,16 @@
       {#if q.kind === "delete_forever"}
         <dl id="mcp-ask-where" class="kv selectable">
           <dt>{ctx.t(S.askMailbox)}</dt>
-          <dd>{mailbox(q.account_id)}</dd>
+          <dd>{@render parts(mailbox(q.account_id))}</dd>
           <dt>{ctx.t(S.askFolder)}</dt>
-          <dd>{folderName(ctx, q.account_id, q.folder)}</dd>
+          <dd><bdi>{folderName(ctx, q.account_id, q.folder)}</bdi></dd>
         </dl>
         <ul id="mcp-ask-letters" class="items selectable">
-          {#each q.letters as l, i (i)}<li><b>{subject(l.subject)}</b>{l.from ? ` · ${l.from}` : ""}</li>{/each}
+          {#each q.letters as l, i (i)}<li><b><bdi>{subject(l.subject)}</bdi></b>{l.from ? " · " : ""}{#if l.from}<bdi>{l.from}</bdi>{/if}</li>{/each}
           {@render more(q.letters.length, q.count)}
         </ul>
       {:else if q.kind === "send_draft"}
-        {#key q.id}<SendLetter {ctx} ask={q} from={mailbox(q.account_id)} onready={(id) => (loaded = id)} bind:box={letter} />{/key}
+        {#key q.id}<SendLetter {ctx} ask={q} from={mailbox(q.account_id)} onready={ready} bind:box={letter} />{/key}
       {:else if q.count > 1}
         <ul class="items selectable">
           {#each q.subjects as s, i (i)}<li>{subject(s)}</li>{/each}

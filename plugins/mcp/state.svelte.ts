@@ -49,14 +49,15 @@ export type Question = Asked &
     | { kind: "send_draft"; account_id: string; copy: { id: number; message_id: string } }
   );
 
-// Seconds. An allowed letter waits at least this long in the Outbox, where the user can still cancel it.
-const LEAST_DELAY = 60;
+// Seconds. An allowed letter waits at least a minute in the Outbox, where the user can still cancel it, and at most a day.
+export const LEAST_DELAY = 60;
+export const MOST_DELAY = 86400;
 
-export function atLeastMinute(secs: unknown): number {
-  return typeof secs === "number" && Number.isFinite(secs) ? Math.max(LEAST_DELAY, Math.round(secs)) : LEAST_DELAY;
+export function delayWithin(secs: unknown): number {
+  return typeof secs === "number" && Number.isFinite(secs) ? Math.min(MOST_DELAY, Math.max(LEAST_DELAY, Math.round(secs))) : LEAST_DELAY;
 }
 
-export const sendDelay = (ctx: Pick<PluginContext, "settings">): number => atLeastMinute(ctx.settings.get<unknown>("sendDelay", LEAST_DELAY));
+export const sendDelay = (ctx: Pick<PluginContext, "settings">): number => delayWithin(ctx.settings.get<unknown>("sendDelay", LEAST_DELAY));
 
 export interface McpView {
   status: "off" | "running" | "busy" | "failed";

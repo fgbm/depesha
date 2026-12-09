@@ -116,7 +116,7 @@ describe("the page of the agents", () => {
 });
 
 describe("the journal", () => {
-  const row = (undo: number | null, id = 1) => ({ id, at: 1, client: "Claude Code", tool: "move_letters", mailbox: "a", letters: 12, outcome: "done" as const, undo });
+  const row = (undo: number | null, id = 1) => ({ id, at: 1, client: "Claude Code", tool: "move_letters", mailbox: "a", letters: 12, outcome: "done" as const, undo, to: null });
   const undoButtons = () => [...document.querySelectorAll<HTMLButtonElement>("[data-undo]")];
 
   it("has the button only for a call that can be taken back", () => {
@@ -352,6 +352,14 @@ describe("the delay of an agent's letter", () => {
     commit("10");
     expect(settings.set).toHaveBeenLastCalledWith("sendDelay", 60);
     expect(field().value).toBe("60");
+  });
+
+  it("lowers a delay above a day to a day, and the field says the bounds", () => {
+    open(base);
+    expect([field().min, field().max]).toEqual(["60", "86400"]);
+    commit("1e12");
+    expect(settings.set).toHaveBeenLastCalledWith("sendDelay", 86400);
+    expect(field().value).toBe("86400");
   });
 
   it("reads a stored delay below a minute, or not a number, as a minute", () => {

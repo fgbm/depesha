@@ -200,18 +200,21 @@ export class ComposeManager {
   }
 
   /** A plugin sends a saved draft as the user would, after `delaySecs` and with an undo toast that names `by`. */
-  async sendDraft(copy: { id: number; message_id: string }, o: { delaySecs: number; by: string }): Promise<{ at: number }> {
+  async sendDraft(copy: { id: number; message_id: string }, o: { delaySecs: number; by: string }): Promise<{ at: number; to: string[] }> {
+    if (typeof o.delaySecs !== "number" || !Number.isFinite(o.delaySecs) || o.delaySecs < 0) throw new Error("delaySecs must be a finite number of seconds");
+    const delay = Math.round(o.delaySecs);
     const { acc, draft } = await this.savedCopy(copy);
     // Checked after the read: a window may have opened the draft meanwhile, and its send would race this one.
     if (this.windows.some((w) => w.draft_id === copy.id)) throw refusal(t("compose.draftOpen"));
     // The draft's own `send_at` is ignored: the letter leaves after the delay the user agreed to.
-    const at = Math.ceil(Date.now() / 1000) + Math.max(0, Math.round(o.delaySecs));
+    const at = Math.floor(Date.now() / 1000) + delay;
     const queued = await api.send(acc.id, draft, copy.id, copy.message_id, at, null, null, o.by);
     const undo = { label: t("undo"), run: () => void this.reopenOutbox(queued.id) };
-    const all = [...draft.to, ...draft.cc, ...draft.bcc];
-    const to = all.length > 1 ? `${all[0].email} ${tn("reader.moreRecipients", all.length - 1)}` : (all[0]?.email ?? "");
-    if (Math.round(queued.at - Date.now() / 1000) > 0) this.countdown(queued.at, undo, (n) => t("toast.sendingBy", { by: o.by, to, n }));
-    return { at: queued.at };
+    const emails = [...draft.to, ...draft.cc, ...draft.bcc].map((a) => a.email);
+    const to = emails.length > 1 ? `${emails[0]} ${tn("reader.moreRecipients", emails.length - 1)}` : (emails[0] ?? "");
+    // Decision 5.4: ten seconds, as the toast of a scheduled letter, with no countdown.
+    if (delay > 0) this.host.ui.toast(t("toast.sendingBy", { by: o.by, to, n: delay }), false, undo, 10000);
+    return { at: queued.at, to: emails };
   }
 
   forwardOpened() {
@@ -315,16 +318,16 @@ export class ComposeManager {
     const undo = { label: t("undo"), run: () => void this.reopenOutbox(queued.id) };
     const secs = Math.round(queued.at - Date.now() / 1000);
     if (at) this.host.ui.toast(t("toast.scheduled", { when: when(queued.at) }), false, undo, 10000);
-    else if (secs > 0) this.countdown(queued.at, undo, (n) => tn("toast.sending", n));
+    else if (secs > 0) this.countdown(queued.at, undo);
   }
 
   /** The «Sending…» toast shows the seconds left to undo, and counts them down (#75). */
-  private countdown(at: number, undo: { label: string; run: () => void }, text: (left: number) => string) {
+  private countdown(at: number, undo: { label: string; run: () => void }) {
     const left = () => Math.max(1, Math.ceil(at - Date.now() / 1000));
-    const id = this.host.ui.toast(text(left()), false, undo, Math.max(0, at * 1000 - Date.now()));
+    const id = this.host.ui.toast(tn("toast.sending", left()), false, undo, Math.max(0, at * 1000 - Date.now()));
     if (typeof id !== "number") return;
     const timer = setInterval(() => {
-      if (Date.now() >= at * 1000 || !this.host.ui.retext(id, text(left()))) clearInterval(timer);
+      if (Date.now() >= at * 1000 || !this.host.ui.retext(id, tn("toast.sending", left()))) clearInterval(timer);
     }, 1000);
   }
 

@@ -4,7 +4,7 @@
   import ConnectForm from "./ConnectForm.svelte";
   import CopyButton from "./CopyButton.svelte";
   import { ago, mailboxName, result, what } from "./journal";
-  import { atLeastMinute, mcp, refresh, rightNames, sendDelay, type Client } from "./state.svelte";
+  import { delayWithin, LEAST_DELAY, mcp, MOST_DELAY, refresh, rightNames, sendDelay, type Client } from "./state.svelte";
   import { S } from "./strings";
   import { undo } from "./toasts";
 
@@ -54,10 +54,10 @@
     if (!document.activeElement || document.activeElement === document.body) connect?.focus();
   }
 
-  // A short delay is raised to the least one, and the field shows what is kept; a slip of the keys keeps the old one.
+  // A delay out of bounds is brought to the nearest one, and the field shows what is kept; a slip of the keys keeps the old one.
   function setDelay(field: HTMLInputElement) {
     const typed = field.value.trim() === "" ? NaN : Number(field.value);
-    const secs = Number.isFinite(typed) ? atLeastMinute(typed) : delay;
+    const secs = Number.isFinite(typed) ? delayWithin(typed) : delay;
     if (secs !== delay) ctx.settings.set("sendDelay", secs);
     field.value = String(secs);
   }
@@ -138,6 +138,8 @@
         id="mcp-delay"
         class="input"
         inputmode="numeric"
+        min={LEAST_DELAY}
+        max={MOST_DELAY}
         autocomplete="off"
         spellcheck="false"
         aria-describedby="mcp-delay-note"

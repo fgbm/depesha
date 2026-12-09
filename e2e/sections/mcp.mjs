@@ -367,9 +367,9 @@ export async function run() {
       await d.click(await d.find(`${page} summary`));
       const rows = await d.until("erasing in the journal", async () => {
         const all = await d.exec("return [...document.querySelectorAll(arguments[0])].map((r) => r.innerText)", `${page} table tr`);
-        return all.some((r) => r.includes("удалил насовсем 1 письмо") && r.includes("готово")) ? all : null;
+        return all.some((r) => r.includes("удалил насовсем 1 письмо") && r.includes("вы разрешили")) ? all : null;
       });
-      if (!rows.some((r) => r.includes("удалял письма насовсем") && r.includes("вы отклонили"))) throw new Error(`в журнале нет отклонённого стирания: ${JSON.stringify(rows)}`);
+      if (!rows.some((r) => r.includes("хотел удалить насовсем 1 письмо") && r.includes("вы отклонили"))) throw new Error(`в журнале нет отклонённого стирания: ${JSON.stringify(rows)}`);
       await closeSettings();
     } finally {
       // «Очистить Корзину» of section second counts every letter in the Trash.
@@ -449,7 +449,7 @@ export async function run() {
       await d.click(await d.find(`${page} summary`));
       const rows = await d.until("sending in the journal", async () => {
         const all = await d.exec("return [...document.querySelectorAll(arguments[0])].map((r) => r.innerText)", `${page} table tr`);
-        return all.some((r) => r.includes("отправил письмо") && r.includes("готово")) ? all : null;
+        return all.some((r) => r.includes("отправил письмо для alice@local.test и ещё 1") && r.includes("вы разрешили")) ? all : null;
       });
       if (!rows.some((r) => r.includes("хотел отправить письмо") && r.includes("вы отклонили"))) throw new Error(`в журнале нет отклонённой отправки: ${JSON.stringify(rows)}`);
       await closeSettings();

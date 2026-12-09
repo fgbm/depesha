@@ -444,32 +444,52 @@ describe("a saved draft a plugin reads before sending it", () => {
   });
 });
 
-describe("a saved draft a plugin sends", () => {
-  const toast = vi.fn((_text: string, _error: boolean, _action?: { run: () => void }) => 7);
-  const toasting = () =>
-    ({
-      windowOf: null,
-      mailboxes: { account: (id: string) => (id === "a" ? acc : undefined), outbox: [] },
-      settingsCtl: { settings: {} },
-      ui: { toast, retext: () => true, fail: vi.fn() },
-    }) as unknown as ComposeHost;
+const toast = vi.fn((_text: string, _error: boolean, _action?: { run: () => void }, _ms?: number) => 7);
+/** A manager's host that keeps the toasts. */
+const toasting = () =>
+  ({
+    windowOf: null,
+    mailboxes: { account: (id: string) => (id === "a" ? acc : undefined), outbox: [] },
+    settingsCtl: { settings: {} },
+    ui: { toast, retext: () => true, fail: vi.fn() },
+  }) as unknown as ComposeHost;
 
+describe("a saved draft a plugin sends", () => {
   it("queues it to leave after the delay, with a toast that names who sends it and whom to, and undo", async () => {
     vi.useFakeTimers();
     const lang = i18n.lang;
     try {
-      vi.setSystemTime(new Date(1_000_000_000));
+      // Half a second past a whole one: the delay counts from the whole second.
+      vi.setSystemTime(new Date(1_000_000_500));
       i18n.lang = "ru";
       api.open.mockResolvedValue(savedDraft());
       api.send.mockImplementation(async (...args: unknown[]) => ({ id: 9, at: args[4] as number }));
       const out = await new ComposeManager(toasting()).sendDraft({ id: 5, message_id: "m5" }, { delaySecs: 60, by: "Claude" });
       expect(api.send).toHaveBeenCalledWith("a", expect.anything(), 5, "m5", 1_000_060, null, null, "Claude");
-      expect(out).toEqual({ at: 1_000_060 });
-      expect(toast.mock.calls[0][0]).toBe("Claude отправит письмо для ann@example.org и ещё 2 через 60 с");
+      expect(out).toEqual({ at: 1_000_060, to: ["ann@example.org", "bob@example.org", "carl@example.org"] });
+      expect(toast).toHaveBeenCalledTimes(1);
+      expect(toast.mock.calls[0].slice(0, 2)).toEqual(["Claude отправит письмо для ann@example.org и ещё 2 через 60 с", false]);
+      expect(toast.mock.calls[0][3]).toBe(10000);
       toast.mock.calls[0][2]?.run();
       expect(api.outboxCancel).toHaveBeenCalledWith(9);
     } finally {
       i18n.lang = lang;
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps its toast still: it does not count down", async () => {
+    vi.useFakeTimers();
+    try {
+      const retext = vi.fn(() => true);
+      const host = toasting();
+      host.ui.retext = retext;
+      api.open.mockResolvedValue(savedDraft());
+      api.send.mockImplementation(async (...args: unknown[]) => ({ id: 9, at: args[4] as number }));
+      await new ComposeManager(host).sendDraft({ id: 5, message_id: "m5" }, { delaySecs: 60, by: "Claude" });
+      vi.advanceTimersByTime(5000);
+      expect(retext).not.toHaveBeenCalled();
+    } finally {
       vi.useRealTimers();
     }
   });
@@ -479,6 +499,17 @@ describe("a saved draft a plugin sends", () => {
     const m = new ComposeManager(toasting());
     m.open({ account_id: "a", draft: emptyDraft(me), draft_id: 5, draft_message_id: "m5" });
     await expect(m.sendDraft({ id: 5, message_id: "m5" }, { delaySecs: 60, by: "Claude" })).rejects.toMatchObject({ message: t("compose.draftOpen") });
+    expect(api.send).not.toHaveBeenCalled();
+    expect(toast).not.toHaveBeenCalled();
+  });
+});
+
+describe("the delay a plugin sends a draft after", () => {
+  it("is refused when it is not a number of seconds, before anything is read or sent", async () => {
+    for (const delaySecs of [NaN, -1, Infinity]) {
+      await expect(new ComposeManager(toasting()).sendDraft({ id: 5, message_id: "m5" }, { delaySecs, by: "Claude" })).rejects.toThrow("delaySecs must be a finite number of seconds");
+    }
+    expect(api.open).not.toHaveBeenCalled();
     expect(api.send).not.toHaveBeenCalled();
     expect(toast).not.toHaveBeenCalled();
   });

@@ -8,11 +8,30 @@ export interface Entry {
   tool: string;
   mailbox: string | null;
   letters: number;
-  outcome: "done" | "refused" | "failed" | "undone" | "declined" | "unanswered";
+  // `allowed`: the user said yes to its question and it did its work; `no_right`: the client lacks the tool's right.
+  outcome: "done" | "refused" | "failed" | "undone" | "declined" | "unanswered" | "allowed" | "no_right";
   undo: number | null;
+  // A sent letter's first recipient and how many others; null for anything else.
+  to: { first: string; more: number } | null;
 }
 
 type Say = Pick<PluginContext, "t" | "plural">;
+
+const did = (o: Entry["outcome"]) => o === "done" || o === "allowed";
+const wanted = (o: Entry["outcome"]) => o === "declined" || o === "unanswered";
+
+function sent(entry: Entry, ctx: Say): string {
+  if (!did(entry.outcome)) return ctx.t(wanted(entry.outcome) ? S.didSendWanted : S.didSendTried);
+  if (!entry.to) return ctx.t(S.didSend);
+  const { first, more } = entry.to;
+  return ctx.t(S.didSendTo, { to: more > 0 ? ctx.t(S.andMore, { to: first, n: more }) : first });
+}
+
+function erased(entry: Entry, ctx: Say): string {
+  if (entry.letters > 0 && did(entry.outcome)) return ctx.plural(entry.letters, S.didErase);
+  if (entry.letters > 0 && wanted(entry.outcome)) return ctx.t(S.didEraseWanted, { count: ctx.plural(entry.letters, S.letters) });
+  return ctx.t(S.didEraseNone);
+}
 
 /** What an agent did, in words; a tool this list does not know stays as its own name. */
 export function what(entry: Entry, ctx: Say): string {
@@ -37,11 +56,11 @@ export function what(entry: Entry, ctx: Say): string {
       return ctx.t(entry.letters === 0 ? S.didDraftNone : S.didDraft);
     // A declined or unanswered call may still count what it asked for.
     case "delete_drafts":
-      return entry.letters > 0 && (entry.outcome === "done" || entry.outcome === "undone") ? ctx.plural(entry.letters, S.didDeleteDrafts) : ctx.t(S.didDeleteDraftsNone);
+      return entry.letters > 0 && (did(entry.outcome) || entry.outcome === "undone") ? ctx.plural(entry.letters, S.didDeleteDrafts) : ctx.t(S.didDeleteDraftsNone);
     case "delete_forever":
-      return entry.letters > 0 && entry.outcome === "done" ? ctx.plural(entry.letters, S.didErase) : ctx.t(S.didEraseNone);
+      return erased(entry, ctx);
     case "send_draft":
-      return ctx.t(entry.outcome === "done" ? S.didSend : S.didSendNone);
+      return sent(entry, ctx);
     case "undo":
       return ctx.t(S.didUndo);
     default:
@@ -56,6 +75,8 @@ const RESULT: Record<Entry["outcome"], Text> = {
   undone: S.undoneResult,
   declined: S.declinedResult,
   unanswered: S.unansweredResult,
+  allowed: S.allowedResult,
+  no_right: S.noRightResult,
 };
 
 export function result(outcome: Entry["outcome"], ctx: Say): string {

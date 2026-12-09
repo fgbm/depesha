@@ -15,7 +15,8 @@
   }: {
     ctx: PluginContext;
     ask: Extract<Question, { kind: "send_draft" }>;
-    from: string;
+    // The mailbox as [name, address], or a single part when its name is its address.
+    from: string[];
     onready: (id: number) => void;
     // The question scrolls it from the keys, while the focus stays on its buttons.
     box?: HTMLElement;
@@ -35,20 +36,21 @@
       (e: unknown) => (error = e !== null && typeof e === "object" && "message" in e ? String(e.message) : String(e)),
     );
   });
-
-  const people = (list: Addr[]) => list.map((a) => (a.name?.trim() ? `${a.name} <${a.email}>` : a.email)).join(", ");
 </script>
+
+<!-- Each name and address in its own <bdi>: a U+202E in a name must not reorder the rest of the row. -->
+{#snippet people(list: Addr[])}{#each list as a, i (i)}{i ? ", " : ""}{#if a.name?.trim()}<bdi>{a.name}</bdi> &lt;<bdi>{a.email}</bdi>&gt;{:else}<bdi>{a.email}</bdi>{/if}{/each}{/snippet}
 
 <div id="mcp-ask-letter" class="letter">
   {#if letter}
     {@const d = letter.draft}
     <dl class="kv selectable">
       <dt>{ctx.t(S.askFrom)}</dt>
-      <dd>{shown.from}</dd>
+      <dd>{#each shown.from as p, i (i)}{i ? " · " : ""}<bdi>{p}</bdi>{/each}</dd>
       <dt>{ctx.t(S.askTo)}</dt>
-      <dd>{people(d.to) || "—"}</dd>
-      {#if d.cc.length}<dt>{ctx.t(S.askCc)}</dt><dd>{people(d.cc)}</dd>{/if}
-      {#if d.bcc.length}<dt>{ctx.t(S.askBcc)}</dt><dd>{people(d.bcc)}</dd>{/if}
+      <dd>{#if d.to.length}{@render people(d.to)}{:else}—{/if}</dd>
+      {#if d.cc.length}<dt>{ctx.t(S.askCc)}</dt><dd>{@render people(d.cc)}</dd>{/if}
+      {#if d.bcc.length}<dt>{ctx.t(S.askBcc)}</dt><dd>{@render people(d.bcc)}</dd>{/if}
       <dt>{ctx.t(S.askSubject)}</dt>
       <dd>{d.subject || ctx.t(S.noSubject)}</dd>
       {#if d.attachments.length}

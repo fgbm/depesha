@@ -37,7 +37,7 @@ type Sending = Extract<Asked, { kind: "send_draft" }>;
 const sending = (patch: Partial<Sending> = {}): Sending => ({ id: 1, client: "Claude Code", kind: "send_draft", account_id: "a", copy: { id: 9, message_id: "m9" }, at: 0, until: 300, ...patch });
 const DRAFT = {
   from: { name: "Работа", email: "ivan@example.com" },
-  to: [{ name: "Анна Петрова", email: "anna@example.org" }],
+  to: [{ name: "Анна Петрова", email: "anna@example.org" }] as { name: string | null; email: string }[],
   cc: [{ name: null, email: "petr@example.com" }],
   bcc: [] as { name: string | null; email: string }[],
   subject: "Re: Договор",
@@ -528,5 +528,47 @@ describe("«Разрешить» on a letter not shown yet", () => {
     button("Разрешить").click();
     await settle();
     expect(answers()).toEqual([{ id: 33, allow: true }]);
+  });
+});
+
+describe("a name that turns the text", () => {
+  const isolated = (el: Element) => [...el.querySelectorAll("bdi")].map((b) => b.textContent);
+  const row = (term: string) => [...dialog()!.querySelectorAll("dt")].find((dt) => dt.textContent === term)!.nextElementSibling!;
+
+  it("keeps each name and address of the letter to send in its own bdi", async () => {
+    draftToSend.mockResolvedValue(letter({ to: [{ name: "\u202Eанна", email: "anna@example.org" }, { name: null, email: "petr@example.com" }] }));
+    await show(sending());
+    await settle();
+    expect([isolated(row("От")), isolated(row("Кому"))]).toEqual([
+      ["Работа", "ivan@example.com"],
+      ["\u202Eанна", "anna@example.org", "petr@example.com"],
+    ]);
+    expect(row("Кому").textContent).toBe("\u202Eанна <anna@example.org>, petr@example.com");
+  });
+
+  it("keeps the mailbox, the folder and each letter's subject and sender in their own bdi", async () => {
+    await show(forever({ letters: [{ subject: "\u202Eсчёт", from: "\u202EИван" }] }));
+    expect([isolated(row("Ящик")), isolated(row("Папка"))]).toEqual([["Работа", "ivan@example.com"], ["Входящие"]]);
+    expect(isolated(dialog()!.querySelector("li")!)).toEqual(["\u202Eсчёт", "\u202EИван"]);
+  });
+});
+
+describe("a letter that comes after its question went", () => {
+  it("leaves «Разрешить» of the next question on", async () => {
+    let late: (v: unknown) => void = () => {};
+    draftToSend.mockReturnValueOnce(new Promise((done) => (late = done))).mockResolvedValueOnce(letter());
+    await show(sending({ id: 35 }));
+    mcp.view = state([sending({ id: 36, copy: { id: 10, message_id: "m10" } })]);
+    flushSync();
+    await settle();
+    wait(HOLD);
+    expect(held()).toEqual(["false", "false"]);
+    late(letter());
+    await settle();
+    expect(held()).toEqual(["false", "false"]);
+    key("Tab");
+    key("Enter");
+    await settle();
+    expect(answers()).toEqual([{ id: 36, allow: true }]);
   });
 });
