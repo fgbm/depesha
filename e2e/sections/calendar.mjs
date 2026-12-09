@@ -239,7 +239,6 @@ export async function run() {
     });
 
     await step("10.11.5", "приглашение на время встречи Exchange: в карточке письма «В это время: …»", async () => {
-      // The stand's own inbox: the list of all inboxes waits for the Exchange mailbox too.
       await leavePage("Входящие");
       await openBySubject(invite);
       const line = await d.until("the overlap line", async () => {
