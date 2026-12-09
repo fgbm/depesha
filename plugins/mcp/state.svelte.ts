@@ -1,10 +1,30 @@
-import type { PluginContext } from "@depesha/plugin-api";
+import type { PluginContext, Text } from "@depesha/plugin-api";
 import type { Entry } from "./journal";
+import { S } from "./strings";
+
+export type Right = "read" | "order" | "drafts";
+
+// The order of the form; the backend lists a client's rights in the same order.
+export const RIGHTS: { id: Right; name: Text; note: Text }[] = [
+  { id: "read", name: S.rightRead, note: S.rightReadNote },
+  { id: "order", name: S.rightOrder, note: S.rightOrderNote },
+  { id: "drafts", name: S.rightDrafts, note: S.rightDraftsNote },
+];
+
+// Only the first letter goes down: a group name may hold a proper noun.
+export function rightsLine(ctx: PluginContext, rights: readonly Right[]): string {
+  return RIGHTS.filter((g) => rights.includes(g.id))
+    .map((g, i) => {
+      const name = ctx.t(g.name);
+      return i === 0 ? name : name.charAt(0).toLocaleLowerCase(ctx.lang()) + name.slice(1);
+    })
+    .join(", ");
+}
 
 export interface Client {
   id: string;
   name: string;
-  level: "read" | "write";
+  rights: Right[];
   accounts: string[];
   created_at: number;
   seen_at: number | null;

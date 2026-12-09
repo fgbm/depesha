@@ -14,7 +14,7 @@ use depesha_core::{
     store::{LetterId, MessageRow, NewMessage, Reader, Store},
 };
 use depesha_mcp::{
-    BoxFuture, Call, Change, Changed, Client, Grant, Host, Level, Mailbox, NewLetter, Sender, Server, hash,
+    BoxFuture, Call, Change, Changed, Client, Grant, Host, Mailbox, NewLetter, Right, Sender, Server, hash,
 };
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
@@ -66,16 +66,16 @@ fn folder(name: &str, role: Option<FolderRole>) -> Folder {
 impl Fake {
     /// Mailboxes `a` and `b` both exist; the client may see `accounts`.
     pub fn new(accounts: &[&str]) -> Arc<Self> {
-        Self::with(accounts, Level::Read)
+        Self::with(accounts, &[Right::Read])
     }
 
-    /// A client that may write, and mailboxes that have Drafts and Snoozed too.
     pub fn writer(accounts: &[&str]) -> Arc<Self> {
-        Self::with(accounts, Level::Write)
+        Self::with(accounts, &[Right::Read, Right::Order, Right::Drafts])
     }
 
-    fn with(accounts: &[&str], level: Level) -> Arc<Self> {
-        let writing = level == Level::Write;
+    /// Mailboxes have Drafts and Snoozed too when the client has a right beyond reading.
+    pub fn with(accounts: &[&str], rights: &[Right]) -> Arc<Self> {
+        let writing = rights.iter().any(|right| *right != Right::Read);
         let dir = tempfile::tempdir().unwrap();
         let path: PathBuf = dir.path().join("cache.db");
         let store = Store::open(&path).unwrap();
@@ -104,7 +104,7 @@ impl Fake {
             clients: Mutex::new(vec![Client {
                 id: "c1".into(),
                 name: "Agent".into(),
-                level,
+                rights: rights.to_vec(),
                 accounts: accounts.iter().map(|a| (*a).to_owned()).collect(),
                 token_hash: hash(TOKEN),
                 created_at: 0,

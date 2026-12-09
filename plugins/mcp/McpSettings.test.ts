@@ -3,14 +3,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { flushSync, mount, tick, unmount } from "svelte";
 import type { PluginContext } from "@depesha/plugin-api";
 import McpSettings from "./McpSettings.svelte";
-import { mcp, type McpView } from "./state.svelte";
-import { say } from "./fixtures";
+import { mcp, rightsLine, type McpView, type Right } from "./state.svelte";
+import { say, sayIn } from "./fixtures";
 
 const ACCOUNTS = [
   { id: "a", email: "ivan@example.com", display_name: "Работа" },
   { id: "b", email: "home@example.org", display_name: "Личная" },
 ];
-const CLIENT = { id: "c1", name: "Claude Code", level: "write" as const, accounts: ["a", "b"], created_at: 1, seen_at: null };
+const CLIENT = { id: "c1", name: "Claude Code", rights: ["read", "order", "drafts"] as Right[], accounts: ["a", "b"], created_at: 1, seen_at: null };
 const base: McpView = { status: "running", error: null, port: 25143, url: "http://127.0.0.1:25143/mcp", clients: [CLIENT], journal: [] };
 
 let view: ReturnType<typeof mount> | null = null;
@@ -52,7 +52,7 @@ describe("the page of the agents", () => {
   it("lists the connections with rights and mailboxes", async () => {
     open(base);
     expect(document.querySelector(".ag")?.textContent).toContain("Claude Code");
-    expect(document.querySelector(".ag small")?.textContent).toBe("Чтение, порядок и черновики · Работа, Личная");
+    expect(document.querySelector(".ag small")?.textContent).toBe("Чтение, порядок, черновики · Работа, Личная");
     expect(document.body.textContent).toContain("с запуска не обращался");
     expect(document.body.textContent).toContain("Журнал · записей нет");
     await settle();
@@ -145,18 +145,53 @@ describe("connecting an agent", () => {
     expect(document.body.textContent).not.toContain("Агентов пока нет.");
     expect(document.body.textContent).toContain("Выберите хотя бы один ящик");
     expect((document.querySelector("#mcp-name") as HTMLInputElement).value).toBe("Claude Code");
-    const box = document.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
+    const box = document.querySelector<HTMLInputElement>('input[name="mcp-box"]')!;
     box.click();
     flushSync();
     expect(submit.disabled).toBe(false);
     submit.click();
     await settle();
-    expect(backend).toHaveBeenCalledWith("mcp_connect", { name: "Claude Code", level: "read", accounts: ["a"] });
+    expect(backend).toHaveBeenCalledWith("mcp_connect", { name: "Claude Code", rights: ["read"], accounts: ["a"] });
     expect(document.querySelector<HTMLInputElement>('input[aria-label="Токен"]')?.value).toBe("dpsh_secret");
     expect(document.body.textContent).toContain("Агент «Claude Code» подключён");
     expect(document.querySelectorAll('[role="tab"]')).toHaveLength(5);
     button("Готово").click();
     await settle();
     expect(document.body.textContent).not.toContain("dpsh_secret");
+  });
+});
+
+describe("the rights of an agent", () => {
+  const right = (id: Right) => document.querySelector<HTMLButtonElement>(`button[role="switch"][value="${id}"]`)!;
+  const on = (id: Right) => right(id).getAttribute("aria-checked");
+
+  it("gives reading always and another group only when it is switched on", async () => {
+    open({ ...base, clients: [] });
+    button("Подключить агента").click();
+    flushSync();
+    expect([on("read"), right("read").disabled]).toEqual(["true", true]);
+    expect([on("order"), on("drafts")]).toEqual(["false", "false"]);
+    right("order").click();
+    flushSync();
+    right("drafts").click();
+    right("order").click();
+    flushSync();
+    expect([on("order"), on("drafts")]).toEqual(["false", "true"]);
+    document.querySelector<HTMLInputElement>('input[name="mcp-box"]')!.click();
+    flushSync();
+    button("Подключить").click();
+    await settle();
+    expect(backend).toHaveBeenCalledWith("mcp_connect", { name: "Claude Code", rights: ["read", "drafts"], accounts: ["a"] });
+    expect(document.body.textContent).toContain("Работа · Чтение, черновики");
+  });
+
+  it("shows only reading for an agent that reads", () => {
+    open({ ...base, clients: [{ ...CLIENT, rights: ["read"], accounts: ["a"] }] });
+    expect(document.querySelector(".ag small")?.textContent).toBe("Чтение · Работа");
+  });
+
+  it("lists them in English with only the first one capitalised", () => {
+    const ctx = { ...sayIn("en") } as unknown as PluginContext;
+    expect(rightsLine(ctx, ["read", "order", "drafts"])).toBe("Read, tidy up, drafts");
   });
 });

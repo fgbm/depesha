@@ -121,8 +121,9 @@ export async function run() {
     await openPage();
     await d.until("server runs", async () => (await textOf(page)).includes("Работает"));
     await pressOnPage("Подключить агента");
-    await d.click(await d.until("form", () => d.find(`${page} input[name='mcp-level'][value='write']`)));
-    await d.click(await d.find(`${page} input[type=checkbox]`));
+    await d.click(await d.until("form", () => d.find(`${page} button[role='switch'][value='order']`)));
+    await d.click(await d.find(`${page} button[role='switch'][value='drafts']`));
+    await d.click(await d.find(`${page} input[name='mcp-box']`));
     await screenshot("mcp-connect");
     await d.click(await d.find(`${page} button[type=submit]`));
     token = await d.until("token", () => d.exec("return document.querySelector(\".prefs input[aria-label='Токен']\")?.value ?? ''"));

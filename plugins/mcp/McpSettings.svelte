@@ -4,7 +4,7 @@
   import ConnectForm from "./ConnectForm.svelte";
   import CopyButton from "./CopyButton.svelte";
   import { ago, mailboxName, result, what } from "./journal";
-  import { mcp, refresh, type Client } from "./state.svelte";
+  import { mcp, refresh, rightsLine, type Client } from "./state.svelte";
   import { S } from "./strings";
   import { undo } from "./toasts";
 
@@ -28,7 +28,7 @@
   function boxes(c: Client): string {
     const known = ctx.mail.accounts();
     const names = c.accounts.map((id) => known.find((a) => a.id === id)).filter((a) => a !== undefined).map(mailboxName);
-    return [ctx.t(c.level === "read" ? S.readOnly : S.readWrite), names.join(", ")].filter(Boolean).join(" · ");
+    return [rightsLine(ctx, c.rights), names.join(", ")].filter(Boolean).join(" · ");
   }
 
   const seen = (c: Client) => (c.seen_at === null ? ctx.t(S.neverSeen) : ctx.t(S.seen, { ago: ago(c.seen_at, Date.now() / 1000, ctx) }));

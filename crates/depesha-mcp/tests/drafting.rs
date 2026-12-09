@@ -3,7 +3,7 @@
 mod common;
 
 use common::{Body, Fake, NO_LETTER, NO_MAILBOX, call_stateless, json_of, letter, start, tool};
-use depesha_mcp::Outcome;
+use depesha_mcp::{Outcome, Right};
 use serde_json::json;
 
 const BOB: &str = "Bob <bob@example.org>";
@@ -56,6 +56,33 @@ async fn a_reader_does_not_see_the_tool_and_a_writer_does() {
     let server = start(&fake).await;
     let list = call_stateless(server.addr(), "tools/list", "").await;
     assert!(names(json_of(&list)).contains(&"write_draft".to_owned()));
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn a_right_to_drafts_does_not_open_the_tools_that_put_mail_in_order() {
+    let fake = Fake::with(&["a"], &[Right::Read, Right::Drafts]);
+    let id = inbox(&fake);
+    let server = start(&fake).await;
+    let list = call_stateless(server.addr(), "tools/list", "").await;
+    let names: Vec<String> = json_of(&list)["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["name"].as_str().unwrap().to_owned())
+        .collect();
+    assert!(names.contains(&"write_draft".to_owned()), "{names:?}");
+    assert!(names.contains(&"read_letter".to_owned()), "{names:?}");
+    assert!(!names.contains(&"move_letters".to_owned()), "{names:?}");
+    let reply = call_stateless(
+        server.addr(),
+        "tools/call",
+        &format!(r#""name":"move_letters","arguments":{{"ids":["{id}"],"to":"archive"}},"#),
+    )
+    .await;
+    assert_eq!(json_of(&reply)["error"]["message"], "unknown tool");
+    assert!(fake.changes.lock().unwrap().is_empty());
+    assert_eq!(fake.calls.lock().unwrap()[0].outcome, Outcome::Refused);
     server.stop().await;
 }
 

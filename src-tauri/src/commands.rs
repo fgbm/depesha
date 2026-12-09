@@ -2486,10 +2486,10 @@ pub fn mcp_state(state: St<'_>) -> crate::mcp::McpState {
 pub fn mcp_connect(
     state: St<'_>,
     name: String,
-    level: depesha_mcp::Level,
+    rights: Vec<depesha_mcp::Right>,
     accounts: Vec<String>,
 ) -> CmdResult<crate::mcp::McpConnected> {
-    crate::mcp::connect_client(&state, &name, level, accounts)
+    crate::mcp::connect_client(&state, &name, rights, accounts)
 }
 
 #[tauri::command]

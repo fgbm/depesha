@@ -10,7 +10,7 @@ use depesha_core::domain::FolderRole;
 use depesha_core::store::{MessageRow, Reader};
 use depesha_core::{Error, ErrorKind, message};
 use depesha_mcp::{
-    BoxFuture, Call, Change, Changed, Client, Grant, Host, Level, Mailbox, NewLetter, Outcome, Sender, Server,
+    BoxFuture, Call, Change, Changed, Client, Grant, Host, Mailbox, NewLetter, Outcome, Right, Sender, Server,
 };
 use serde::Serialize;
 use tauri::{AppHandle, Manager};
@@ -84,7 +84,7 @@ pub struct McpState {
 pub struct McpClient {
     pub id: String,
     pub name: String,
-    pub level: Level,
+    pub rights: Vec<Right>,
     pub accounts: Vec<String>,
     pub created_at: i64,
     pub seen_at: Option<i64>,
@@ -157,7 +157,7 @@ fn view_of(client: Client, seen: &HashMap<String, i64>) -> McpClient {
         seen_at: seen.get(&client.id).copied(),
         id: client.id,
         name: client.name,
-        level: client.level,
+        rights: client.rights,
         accounts: client.accounts,
         created_at: client.created_at,
     }
@@ -387,7 +387,7 @@ fn refuse(text: String) -> CmdError {
 fn connect(
     config: &mut Config,
     name: &str,
-    level: Level,
+    rights: Vec<Right>,
     accounts: Vec<String>,
     now: i64,
 ) -> CmdResult<(Client, String)> {
@@ -428,7 +428,7 @@ fn connect(
     let client = Client {
         id: token_hash.chars().take(12).collect(),
         name: name.to_owned(),
-        level,
+        rights: Right::normalized(rights),
         accounts,
         token_hash,
         created_at: now,
@@ -461,9 +461,14 @@ fn edit<T>(state: &AppState, change: impl FnOnce(&mut Config) -> CmdResult<T>) -
     Ok(out)
 }
 
-pub fn connect_client(state: &AppState, name: &str, level: Level, accounts: Vec<String>) -> CmdResult<McpConnected> {
+pub fn connect_client(
+    state: &AppState,
+    name: &str,
+    rights: Vec<Right>,
+    accounts: Vec<String>,
+) -> CmdResult<McpConnected> {
     let now = chrono::Utc::now().timestamp();
-    let (client, token) = edit(state, |config| connect(config, name, level, accounts, now))?;
+    let (client, token) = edit(state, |config| connect(config, name, rights, accounts, now))?;
     state.emit_main("mcp-changed", serde_json::json!({}));
     Ok(McpConnected { id: client.id, token })
 }
@@ -534,7 +539,7 @@ mod tests {
     #[test]
     fn a_connection_gets_a_token_that_matches_its_hash() {
         let mut config = config();
-        let (client, token) = connect(&mut config, "  Agent\n ", Level::Read, vec!["a".into()], 7).unwrap();
+        let (client, token) = connect(&mut config, "  Agent\n ", vec![Right::Read], vec!["a".into()], 7).unwrap();
         assert_eq!(client.name, "Agent");
         assert_eq!(client.token_hash, depesha_mcp::hash(&token));
         assert_eq!(client.id, client.token_hash[..12]);
@@ -551,7 +556,7 @@ mod tests {
             connect(
                 &mut config,
                 name,
-                Level::Read,
+                vec![Right::Read],
                 accounts.iter().map(|a| (*a).to_owned()).collect(),
                 0,
             )
@@ -571,16 +576,16 @@ mod tests {
     fn there_are_at_most_twenty_connections() {
         let mut config = config();
         for _ in 0..CLIENTS_MAX {
-            connect(&mut config, "n", Level::Read, vec!["a".into()], 0).unwrap();
+            connect(&mut config, "n", vec![Right::Read], vec!["a".into()], 0).unwrap();
         }
-        assert!(connect(&mut config, "n", Level::Read, vec!["a".into()], 0).is_err());
+        assert!(connect(&mut config, "n", vec![Right::Read], vec!["a".into()], 0).is_err());
         assert_eq!(config.mcp.clients.len(), CLIENTS_MAX);
     }
 
     #[test]
     fn a_revoked_connection_is_gone_and_a_second_revoke_fails() {
         let mut config = config();
-        let (client, _) = connect(&mut config, "n", Level::Read, vec!["a".into()], 0).unwrap();
+        let (client, _) = connect(&mut config, "n", vec![Right::Read], vec!["a".into()], 0).unwrap();
         revoke(&mut config, &client.id).unwrap();
         assert!(config.mcp.clients.is_empty());
         assert!(revoke(&mut config, &client.id).is_err());
@@ -589,13 +594,25 @@ mod tests {
     #[test]
     fn the_state_for_the_window_has_no_hash() {
         let mut config = config();
-        let (client, _) = connect(&mut config, "n", Level::Write, vec!["a".into()], 0).unwrap();
+        let every = vec![Right::Read, Right::Order, Right::Drafts];
+        let (client, _) = connect(&mut config, "n", every, vec!["a".into()], 0).unwrap();
         let hash = client.token_hash.clone();
         let seen = HashMap::from([(client.id.clone(), 9)]);
         let text = serde_json::to_string(&view_of(client, &seen)).unwrap();
         assert!(!text.contains("token_hash") && !text.contains(&hash));
         assert!(text.contains(r#""seen_at":9"#));
-        assert!(text.contains(r#""level":"write""#));
+        assert!(text.contains(r#""rights":["read","order","drafts"]"#), "{text}");
+    }
+
+    #[test]
+    fn a_connection_always_reads_and_names_each_right_once() {
+        let mut config = config();
+        let given = vec![Right::Drafts, Right::Drafts];
+        let (client, _) = connect(&mut config, "n", given, vec!["a".into()], 0).unwrap();
+        assert_eq!(client.rights, [Right::Read, Right::Drafts]);
+        assert_eq!(config.mcp.clients[0].rights, [Right::Read, Right::Drafts]);
+        let saved = serde_json::to_string(&config).unwrap();
+        assert!(saved.contains(r#""rights":["read","drafts"]"#), "{saved}");
     }
 
     #[test]

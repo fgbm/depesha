@@ -7,18 +7,31 @@ use ring::{
 };
 use serde::{Deserialize, Serialize};
 
+/// A group of tools an agent may use; an agent holds a set of them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum Level {
+pub enum Right {
     Read,
-    Write,
+    Order,
+    Drafts,
+}
+
+impl Right {
+    /// Always holds `Read`, each right once, in the order of declaration.
+    pub fn normalized(mut rights: Vec<Right>) -> Vec<Right> {
+        rights.push(Right::Read);
+        rights.sort_unstable();
+        rights.dedup();
+        rights
+    }
 }
 
 #[derive(Clone, Serialize, Deserialize)]
+#[serde(from = "Stored")]
 pub struct Client {
     pub id: String,
     pub name: String,
-    pub level: Level,
+    pub rights: Vec<Right>,
     pub accounts: Vec<String>,
     /// Lowercase hex SHA-256 of the token text.
     pub token_hash: String,
@@ -26,12 +39,51 @@ pub struct Client {
     pub created_at: i64,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Level {
+    Read,
+    Write,
+}
+
+// A config on disk may hold `level` instead of `rights`.
+#[derive(Deserialize)]
+struct Stored {
+    id: String,
+    name: String,
+    #[serde(default)]
+    rights: Option<Vec<Right>>,
+    #[serde(default)]
+    level: Option<Level>,
+    accounts: Vec<String>,
+    token_hash: String,
+    created_at: i64,
+}
+
+impl From<Stored> for Client {
+    fn from(stored: Stored) -> Self {
+        let rights = match (stored.rights, stored.level) {
+            (Some(rights), _) => rights,
+            (None, Some(Level::Write)) => vec![Right::Read, Right::Order, Right::Drafts],
+            (None, Some(Level::Read) | None) => vec![Right::Read],
+        };
+        Self {
+            id: stored.id,
+            name: stored.name,
+            rights: Right::normalized(rights),
+            accounts: stored.accounts,
+            token_hash: stored.token_hash,
+            created_at: stored.created_at,
+        }
+    }
+}
+
 impl fmt::Debug for Client {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Client")
             .field("id", &self.id)
             .field("name", &self.name)
-            .field("level", &self.level)
+            .field("rights", &self.rights)
             .field("accounts", &self.accounts)
             .field("created_at", &self.created_at)
             .finish_non_exhaustive()
@@ -63,7 +115,7 @@ pub fn hash(token: &str) -> String {
 pub struct Grant {
     pub client_id: String,
     pub client_name: String,
-    pub level: Level,
+    pub rights: Vec<Right>,
     pub accounts: Vec<String>,
 }
 
@@ -72,13 +124,13 @@ impl Grant {
         Self {
             client_id: client.id.clone(),
             client_name: client.name.clone(),
-            level: client.level,
+            rights: client.rights.clone(),
             accounts: client.accounts.clone(),
         }
     }
 
-    pub fn may(&self, level: Level) -> bool {
-        self.level >= level
+    pub fn may(&self, right: Right) -> bool {
+        self.rights.contains(&right)
     }
 }
 
@@ -86,9 +138,61 @@ impl Grant {
 mod tests {
     use super::*;
 
+    fn stored(extra: &str) -> Client {
+        serde_json::from_str(&format!(
+            r#"{{"id":"c","name":"n",{extra}"accounts":["a"],"token_hash":"h","created_at":5}}"#
+        ))
+        .unwrap()
+    }
+
     #[test]
-    fn levels_are_ordered() {
-        assert!(Level::Read < Level::Write);
+    fn an_old_level_reads_as_rights() {
+        assert_eq!(stored(r#""level":"read","#).rights, [Right::Read]);
+        assert_eq!(
+            stored(r#""level":"write","#).rights,
+            [Right::Read, Right::Order, Right::Drafts]
+        );
+        assert_eq!(stored("").rights, [Right::Read]);
+    }
+
+    #[test]
+    fn saved_rights_are_kept_and_normalized() {
+        assert_eq!(
+            stored(r#""rights":["drafts","drafts"],"#).rights,
+            [Right::Read, Right::Drafts]
+        );
+        assert_eq!(
+            stored(r#""rights":["order"],"level":"write","#).rights,
+            [Right::Read, Right::Order]
+        );
+        assert_eq!(
+            Right::normalized(vec![Right::Drafts, Right::Order, Right::Read, Right::Order]),
+            [Right::Read, Right::Order, Right::Drafts]
+        );
+    }
+
+    #[test]
+    fn a_migrated_client_is_saved_with_rights_only() {
+        let client = stored(r#""level":"write","#);
+        let text = serde_json::to_string(&client).unwrap();
+        assert!(text.contains(r#""rights":["read","order","drafts"]"#), "{text}");
+        assert!(!text.contains("level"), "{text}");
+        let again: Client = serde_json::from_str(&text).unwrap();
+        assert_eq!(again.rights, client.rights);
+        assert_eq!((again.id, again.created_at), ("c".to_owned(), 5));
+    }
+
+    #[test]
+    fn a_grant_may_only_what_its_rights_name() {
+        let grant = Grant {
+            client_id: "c".into(),
+            client_name: "n".into(),
+            rights: vec![Right::Read, Right::Drafts],
+            accounts: vec![],
+        };
+        assert!(grant.may(Right::Read));
+        assert!(grant.may(Right::Drafts));
+        assert!(!grant.may(Right::Order));
     }
 
     #[test]
@@ -112,23 +216,11 @@ mod tests {
     }
 
     #[test]
-    fn empty_account_list_sees_nothing() {
-        let grant = Grant {
-            client_id: "c".into(),
-            client_name: "n".into(),
-            level: Level::Read,
-            accounts: vec![],
-        };
-        assert!(grant.may(Level::Read));
-        assert!(!grant.may(Level::Write));
-    }
-
-    #[test]
     fn debug_hides_the_hash() {
         let client = Client {
             id: "c".into(),
             name: "n".into(),
-            level: Level::Read,
+            rights: vec![Right::Read],
             accounts: vec![],
             token_hash: "secrethash".into(),
             created_at: 0,

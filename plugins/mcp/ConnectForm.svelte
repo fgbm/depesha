@@ -4,27 +4,26 @@
   import CopyButton from "./CopyButton.svelte";
   import { mailboxName } from "./journal";
   import { setups, tabFor } from "./setup";
+  import { RIGHTS, rightsLine, type Right } from "./state.svelte";
   import { S } from "./strings";
 
   let { ctx, url, onclose }: { ctx: PluginContext; url: string; onclose: () => void } = $props();
 
-  type Level = "read" | "write";
-
   const accounts = untrack(() => ctx.mail.accounts());
   let name = $state(untrack(() => ctx.t(S.defaultName)));
-  let level = $state<Level>("read");
+  let picked = $state<Right[]>(["read"]);
   let chosen = $state<string[]>([]);
   let busy = $state(false);
   // The token lives here and nowhere else: it is not stored, logged or put in the journal.
-  let made = $state<{ name: string; level: Level; boxes: string; token: string } | null>(null);
+  let made = $state<{ name: string; rights: Right[]; boxes: string; token: string } | null>(null);
   let tab = $state("claude");
   let field: HTMLInputElement | undefined = $state();
   let command: CopyButton | undefined = $state();
 
+  const rights = $derived(RIGHTS.filter((g) => picked.includes(g.id)).map((g) => g.id));
   const ok = $derived(name.trim() !== "" && chosen.length > 0 && !busy);
   const tabs = $derived(made ? setups(url, made.token, ctx.t) : []);
   const active = $derived(tabs.find((s) => s.id === tab) ?? tabs[0]);
-  const rightsOf = (l: Level) => ctx.t(l === "read" ? S.readOnly : S.readWrite);
 
   onMount(() => {
     field?.focus();
@@ -37,9 +36,9 @@
     busy = true;
     try {
       const given = name.trim();
-      const { token } = await ctx.backend<{ id: string; token: string }>("mcp_connect", { name: given, level, accounts: $state.snapshot(chosen) });
+      const { token } = await ctx.backend<{ id: string; token: string }>("mcp_connect", { name: given, rights, accounts: $state.snapshot(chosen) });
       const boxes = accounts.filter((a) => chosen.includes(a.id)).map(mailboxName).join(", ");
-      made = { name: given, level, boxes, token };
+      made = { name: given, rights, boxes, token };
       tab = tabFor(given);
       await tick();
       command?.focus();
@@ -80,20 +79,34 @@
       </div>
       <fieldset>
         <legend>{ctx.t(S.rights)}</legend>
-        <label class="opt">
-          <input type="radio" name="mcp-level" value="read" bind:group={level} />
-          <span>{ctx.t(S.readOnly)}<small>{ctx.t(S.readNote)}</small></span>
-        </label>
-        <label class="opt">
-          <input type="radio" name="mcp-level" value="write" bind:group={level} />
-          <span>{ctx.t(S.readWrite)}<small>{ctx.t(S.writeNote)}</small></span>
-        </label>
+        {#each RIGHTS as g (g.id)}
+          {@const always = g.id === "read"}
+          {@const on = picked.includes(g.id)}
+          <label class="opt">
+            <button
+              type="button"
+              class="sw"
+              role="switch"
+              value={g.id}
+              aria-checked={on}
+              aria-label={ctx.t(g.name)}
+              aria-describedby={`mcp-right-${g.id}`}
+              disabled={always}
+              onclick={() => (picked = on ? picked.filter((r) => r !== g.id) : [...picked, g.id])}
+            ></button>
+            <span>
+              {ctx.t(g.name)}
+              {#if always}<span class="muted small">· {ctx.t(S.always)}</span>{/if}
+              <small id={`mcp-right-${g.id}`}>{ctx.t(g.note)}</small>
+            </span>
+          </label>
+        {/each}
       </fieldset>
       <fieldset>
         <legend>{ctx.t(S.mailboxes)} <span class="muted">· {ctx.t(S.mailboxesNote)}</span></legend>
         {#each accounts as a (a.id)}
           <label class="opt">
-            <input type="checkbox" value={a.id} bind:group={chosen} />
+            <input type="checkbox" name="mcp-box" value={a.id} bind:group={chosen} />
             <span>{mailboxName(a)} <span class="muted">· {a.email}</span></span>
           </label>
         {/each}
@@ -111,7 +124,7 @@
     </form>
   {:else}
     <h5>{ctx.t(S.connected, { name: made.name })}</h5>
-    <p class="muted small first">{made.boxes} · {rightsOf(made.level)}</p>
+    <p class="muted small first">{made.boxes} · {rightsLine(ctx, made.rights)}</p>
     <h5>{ctx.t(S.token)}</h5>
     <div class="tok">
       <input class="input" readonly value={made.token} aria-label={ctx.t(S.token)} />
@@ -215,6 +228,52 @@
     display: block;
     color: var(--muted);
     font-size: 12px;
+  }
+
+  /* The look of the core's settings switch, which a plugin cannot import. */
+  .sw {
+    position: relative;
+    flex: none;
+    width: 36px;
+    height: 20px;
+    margin-top: 1px;
+    padding: 0;
+    border: none;
+    border-radius: 10px;
+    background: color-mix(in srgb, var(--muted) 45%, var(--paper));
+    cursor: pointer;
+    transition: background 0.12s;
+  }
+
+  .sw::after {
+    content: "";
+    position: absolute;
+    top: 2px;
+    left: 2px;
+    width: 16px;
+    height: 16px;
+    border-radius: 50%;
+    background: #fff;
+    box-shadow: 0 1px 2px rgb(0 0 0 / 30%);
+    transition: left 0.12s;
+  }
+
+  .sw[aria-checked="true"] {
+    background: var(--accent);
+  }
+
+  .sw[aria-checked="true"]::after {
+    left: 18px;
+  }
+
+  .sw:disabled {
+    cursor: default;
+    opacity: 0.55;
+  }
+
+  .sw:focus-visible {
+    outline: 2px solid color-mix(in srgb, var(--accent-text) 55%, transparent);
+    outline-offset: 2px;
   }
 
   .warn {
