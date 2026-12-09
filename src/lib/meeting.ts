@@ -190,9 +190,10 @@ export function repeatLabel(r: Repeat, start: Wall): string | null {
   }
 }
 
-/** How the invitation names itself: an invitation, an answer to one, or a cancelled meeting. */
+/** How the invitation names itself: an invitation, an answer to one, or a meeting published and not sent to be answered. */
 export function kindLabel(m: Meeting, method: string): string {
   if (method === "reply") return t("cal.kind.reply");
+  if (method === "publish") return t("cal.kind.meeting");
   if (m.repeat) return t("cal.kind.repeat");
   if (m.all_day) return t("cal.kind.allDay");
   return t("cal.kind.invitation");

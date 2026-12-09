@@ -12,7 +12,7 @@ afterAll(() => {
 });
 
 import { i18n } from "./i18n.svelte";
-import { answersLine, dayLabel, instant, localCaption, otherZone, repeatLabel, whenLabel, zoneCaption } from "./meeting";
+import { answersLine, dayLabel, instant, kindLabel, localCaption, otherZone, repeatLabel, whenLabel, zoneCaption } from "./meeting";
 import type { Attendee, Meeting, Repeat, Wall } from "./types";
 
 const wall = (over: Partial<Wall> = {}): Wall => ({
@@ -99,6 +99,21 @@ describe("the time of a meeting", () => {
   it("keeps the day of a date with no zone wherever the reader is", () => {
     const date = wall({ hour: 0, minute: 0, zone: null, offset: null });
     expect(dayLabel(instant(date) ?? 0)).toContain("ноября");
+  });
+});
+
+describe("the word of the card's header", () => {
+  it("is «Встреча» for a meeting published, not sent as an invitation: one's own in the calendar", () => {
+    expect(kindLabel(meeting(), "publish")).toBe("Встреча");
+    expect(kindLabel(meeting({ all_day: true }), "publish")).toBe("Встреча");
+    i18n.lang = "en";
+    expect(kindLabel(meeting(), "publish")).toBe("Meeting");
+  });
+
+  it("is «Приглашение» for an invitation, and an answer stays an answer", () => {
+    expect(kindLabel(meeting(), "request")).toBe("Приглашение");
+    expect(kindLabel(meeting({ all_day: true }), "request")).toBe("Весь день");
+    expect(kindLabel(meeting(), "reply")).toBe("Ответ участника");
   });
 });
 

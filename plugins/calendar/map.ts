@@ -38,6 +38,15 @@ const isoDay = (ms: number) => {
 // colour could add declarations of its own.
 const safeColor = (c: string) => (/^#[0-9a-f]{3,8}$/i.test(c) ? c : "var(--accent)");
 
+// The local midnights an all-day meeting runs between, `end` the first after it: the ones nearest
+// to its ends, as Exchange gives the midnights of the mailbox's own zone.
+export function allDaySpan(e: Event): { start: number; end: number } {
+  const start = nearestMidnight(instant(e.start));
+  return { start, end: Math.max(nearestMidnight(instant(e.end)), midnight(start, 1)) };
+}
+
+export const shownId = (e: Event) => `${e.account_id}:${e.id}`;
+
 // The grid shifts a meeting right over an earlier one, a column per overlap within a day
 // (`groupChunks` of @event-calendar/core 5.23); these are the ones not in the first column.
 function shifted(timed: Timed[]): Set<Timed> {
@@ -61,18 +70,13 @@ function shifted(timed: Timed[]): Set<Timed> {
   return over;
 }
 
-// Declined meetings are left out (decision 3.1 А). An all-day meeting runs between the local
-// midnights nearest to its ends: Exchange gives the midnights of the mailbox's own zone.
-// The order is the grid's: by start, the longer first, so it takes the first column.
+// Declined meetings are left out (decision 3.1 А). The order is the grid's: by start, the longer
+// first, so it takes the first column.
 export function shown(events: Event[], colorOf: (accountId: string) => string, lang: Lang): Shown[] {
   const clock = new Intl.DateTimeFormat(lang, { hour: "numeric", minute: "2-digit" });
   const list = events
     .filter((e) => e.mine !== "declined")
-    .map((event): Timed => {
-      if (!event.all_day) return { event, start: instant(event.start), end: instant(event.end) };
-      const start = nearestMidnight(instant(event.start));
-      return { event, start, end: Math.max(nearestMidnight(instant(event.end)), midnight(start, 1)) };
-    })
+    .map((event): Timed => (event.all_day ? { event, ...allDaySpan(event) } : { event, start: instant(event.start), end: instant(event.end) }))
     .sort((a, b) => a.start - b.start || b.end - a.end);
   const over = shifted(list.filter((t) => !t.event.all_day));
   return list.map((t) => {
@@ -81,7 +85,7 @@ export function shown(events: Event[], colorOf: (accountId: string) => string, l
     const time = e.all_day ? "" : `${clock.format(t.start)}–${clock.format(t.end)}`;
     const classNames = e.cancelled ? ["pale"] : e.mine === "unanswered" ? ["ask"] : [];
     return {
-      id: `${e.account_id}:${e.id}`,
+      id: shownId(e),
       title: e.title,
       start: e.all_day ? isoDay(t.start) : new Date(t.start).toISOString(),
       end: e.all_day ? isoDay(t.end) : new Date(t.end).toISOString(),

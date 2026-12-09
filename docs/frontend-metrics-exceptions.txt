@@ -116,3 +116,4 @@ function	plugins/mcp/state.svelte.ts::rightNames	7	имя права внутр�
 function	src/lib/events.test.ts::outside	21	помощник ставит windowOf по окну, которое проверяется: accounts-changed в главном окне и в окне письма ведёт себя по-разному (#57)
 function	plugins/mcp/journal.ts::setText	23	пять новых видов записи агента: клавиши, поля ящика, вход, добавление и удаление ящика (#57); одна ветка switch на вид, текст каждой собирается рядом
 component	src/components/sidebar/SmartSections.svelte	94	пункт страницы плагина после «Контактов» в полной панели и плитка в свёрнутой (ui.page, 0.9.0): по блоку {#each} в каждом виде
+function	src/lib/meeting.ts::kindLabel	7	своя встреча (METHOD:PUBLISH) называется «Встреча», а не «Приглашение»: её показывает карточка встречи в сетке календаря
