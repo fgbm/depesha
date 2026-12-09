@@ -409,7 +409,7 @@ fn back_off(n: Node) -> Option<std::time::Duration> {
 }
 
 /// Every `*ResponseMessage` of the answer, an error for those that failed.
-pub fn responses<'a, 'i>(doc: &'a Document<'i>) -> Vec<Result<Node<'a, 'i>>> {
+pub(crate) fn responses<'a, 'i>(doc: &'a Document<'i>) -> Vec<Result<Node<'a, 'i>>> {
     doc.descendants()
         .filter(|n| n.is_element() && n.tag_name().name().ends_with("ResponseMessage"))
         .map(|n| match n.attribute("ResponseClass") {
@@ -433,13 +433,12 @@ pub fn child<'a, 'i>(n: Node<'a, 'i>, name: &str) -> Option<Node<'a, 'i>> {
     n.children().find(|c| c.is_element() && c.tag_name().name() == name)
 }
 
-pub fn children<'a, 'i: 'a>(n: Node<'a, 'i>, name: &'a str) -> impl Iterator<Item = Node<'a, 'i>> + 'a {
+pub(crate) fn children<'a, 'i: 'a>(n: Node<'a, 'i>, name: &'a str) -> impl Iterator<Item = Node<'a, 'i>> + 'a {
     n.children()
         .filter(move |c| c.is_element() && c.tag_name().name() == name)
 }
 
-/// The first element of this local name at any depth below `n`.
-pub fn desc<'a, 'i>(n: Node<'a, 'i>, name: &str) -> Option<Node<'a, 'i>> {
+pub(crate) fn desc<'a, 'i>(n: Node<'a, 'i>, name: &str) -> Option<Node<'a, 'i>> {
     n.descendants().find(|c| c.is_element() && c.tag_name().name() == name)
 }
 
@@ -448,8 +447,7 @@ pub fn text<'a>(n: Node<'a, '_>, name: &str) -> Option<&'a str> {
     child(n, name).and_then(|c| c.text())
 }
 
-/// Text safe in XML content and attribute values.
-pub fn escape(s: &str) -> String {
+pub(crate) fn escape(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for ch in s.chars() {
         match ch {

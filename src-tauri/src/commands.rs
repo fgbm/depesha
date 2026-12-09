@@ -369,6 +369,7 @@ pub(crate) async fn save_login(
         }
     }
     state.save_account(account.clone())?;
+    state.calendar.forget(&account.id);
     let worker = worker::spawn(state.clone(), account.clone());
     state.set_worker(&account.id, Some(worker));
     Ok(account)
@@ -426,6 +427,7 @@ pub(crate) async fn remove_mailbox(state: &AppState, id: &str) -> CmdResult<usiz
         state.emit("settings-changed", serde_json::json!({}));
     }
     state.forget_token(id);
+    state.calendar.forget(id);
     secrets::delete(id).await?;
     Ok(queued.len())
 }
@@ -2577,8 +2579,8 @@ pub fn mcp_answer(state: St<'_>, id: u64, allow: bool) -> bool {
 
 /// `from` and `to` are unix seconds.
 #[tauri::command]
-pub async fn calendar_events(state: St<'_>, from: i64, to: i64) -> CmdResult<crate::calendar::Week> {
-    crate::calendar::events(&state, from, to).await
+pub async fn calendar_events(state: St<'_>, from: i64, to: i64) -> CmdResult<crate::calendar::Span> {
+    crate::calendar::events(state.inner(), from, to).await
 }
 
 /// Does what follows a change of the settings: the language, the autostart, the event and the

@@ -21,6 +21,10 @@ const ACCOUNT: &str = "acc";
 enum Find {
     /// The `CalendarItem` elements of the view.
     Items(String),
+    /// The same, in a view that says it was cut short of its last item.
+    Cut(String),
+    /// A `Success` message without its `RootFolder`.
+    NoRoot,
     /// A `ResponseClass="Error"` message with this code.
     Refused(&'static str),
 }
@@ -55,6 +59,12 @@ fn err(op: &str, code: &str) -> String {
     )
 }
 
+fn root(last: &str, items: &str) -> String {
+    format!(
+        r#"<m:RootFolder TotalItemsInView="1" IncludesLastItemInRange="{last}"><t:Items>{items}</t:Items></m:RootFolder>"#
+    )
+}
+
 fn el<'a, 'i>(doc: &'a Document<'i>, name: &str) -> Option<Node<'a, 'i>> {
     doc.descendants()
         .find(|n| n.is_element() && n.tag_name().name() == name)
@@ -74,12 +84,9 @@ fn answer(server: &mut Server, request: &str) -> String {
         "FindItem" => {
             server.finds.push(request.to_owned());
             match &server.find {
-                Find::Items(items) => ok(
-                    op,
-                    &format!(
-                        r#"<m:RootFolder TotalItemsInView="1" IncludesLastItemInRange="true"><t:Items>{items}</t:Items></m:RootFolder>"#
-                    ),
-                ),
+                Find::Items(items) => ok(op, &root("true", items)),
+                Find::Cut(items) => ok(op, &root("false", items)),
+                Find::NoRoot => ok(op, ""),
                 Find::Refused(code) => err(op, code),
             }
         }
@@ -161,7 +168,7 @@ async fn events_of(items: &str) -> Vec<Event> {
 /// A `CalendarItem` with its id, subject and times; `more` holds the rest of its properties.
 fn meeting(id: &str, start: &str, end: &str, more: &str) -> String {
     format!(
-        r#"<t:CalendarItem><t:ItemId Id="{id}" ChangeKey="CK"/><t:Start>{start}</t:Start><t:End>{end}</t:End>{more}</t:CalendarItem>"#
+        r#"<t:CalendarItem><t:ItemId Id="{id}" ChangeKey="CK-{id}"/><t:Start>{start}</t:Start><t:End>{end}</t:End>{more}</t:CalendarItem>"#
     )
 }
 
@@ -171,14 +178,14 @@ fn organizer(name: &str, email: &str, routing: &str) -> String {
     )
 }
 
-fn utc(year: i32, month: u32, day: u32, hour: u32, minute: u32, all_day: bool) -> Wall {
+fn utc(year: i32, month: u32, day: u32, hour: u32, minute: u32) -> Wall {
     Wall {
         year,
         month,
         day,
         hour,
         minute,
-        all_day,
+        all_day: false,
         zone: Some("UTC".into()),
         offset: Some(0),
     }
@@ -244,10 +251,11 @@ async fn a_meeting_parses_into_an_event() {
         [Event {
             account_id: ACCOUNT.into(),
             id: "AAMk1".into(),
+            change_key: Some("CK-AAMk1".into()),
             uid: Some("040000008200E00074C5B7101A82E008".into()),
             title: "Планёрка & итоги".into(),
-            start: utc(2026, 12, 9, 7, 0, false),
-            end: utc(2026, 12, 9, 8, 30, false),
+            start: utc(2026, 12, 9, 7, 0),
+            end: utc(2026, 12, 9, 8, 30),
             all_day: false,
             location: Some("Переговорная 3".into()),
             organizer: Some(Party {
@@ -271,9 +279,10 @@ async fn an_all_day_meeting_keeps_its_instants_in_utc() {
     let events = events_of(&items).await;
     assert_eq!(events.len(), 1);
     let e = &events[0];
+    // The flag is the meeting's: its walls are instants, not dates.
     assert!(e.all_day);
-    assert_eq!(e.start, utc(2026, 12, 8, 21, 0, true));
-    assert_eq!(e.end, utc(2026, 12, 9, 21, 0, true));
+    assert_eq!(e.start, utc(2026, 12, 8, 21, 0));
+    assert_eq!(e.end, utc(2026, 12, 9, 21, 0));
     assert_eq!(e.mine, Mine::Organizer);
     assert!(!e.cancelled);
 }
@@ -338,10 +347,11 @@ async fn a_bare_meeting_parses_with_nones() {
         [Event {
             account_id: ACCOUNT.into(),
             id: "AAMk4".into(),
+            change_key: Some("CK-AAMk4".into()),
             uid: None,
             title: String::new(),
-            start: utc(2026, 12, 12, 15, 0, false),
-            end: utc(2026, 12, 12, 15, 30, false),
+            start: utc(2026, 12, 12, 15, 0),
+            end: utc(2026, 12, 12, 15, 30),
             all_day: false,
             location: None,
             organizer: None,
@@ -371,4 +381,55 @@ async fn an_organizer_known_only_inside_exchange_keeps_the_name() {
             email: String::new(),
         })
     );
+}
+
+#[tokio::test]
+async fn a_time_with_an_offset_is_read_in_utc() {
+    let items = meeting("AAMk6", "2026-12-09T10:00:00+03:00", "2026-12-09T11:30:00+03:00", "");
+    let events = events_of(&items).await;
+    assert_eq!(events[0].start, utc(2026, 12, 9, 7, 0));
+    assert_eq!(events[0].end, utc(2026, 12, 9, 8, 30));
+}
+
+#[tokio::test]
+async fn an_item_without_its_id_or_times_is_left_out_and_its_neighbours_parse() {
+    let start = "2026-12-10T09:00:00Z";
+    let end = "2026-12-10T10:00:00Z";
+    let items = [
+        meeting("good1", start, end, ""),
+        meeting("bad-start", "вторник", end, ""),
+        r#"<t:CalendarItem><t:ItemId Id="no-end" ChangeKey="CK"/><t:Start>2026-12-10T09:00:00Z</t:Start></t:CalendarItem>"#.to_owned(),
+        r#"<t:CalendarItem><t:Start>2026-12-10T09:00:00Z</t:Start><t:End>2026-12-10T10:00:00Z</t:End></t:CalendarItem>"#.to_owned(),
+        meeting("good2", start, end, ""),
+    ]
+    .concat();
+    let ids: Vec<_> = events_of(&items).await.into_iter().map(|e| e.id).collect();
+    assert_eq!(ids, ["good1", "good2"]);
+}
+
+#[tokio::test]
+async fn an_item_without_a_change_key_has_none() {
+    let items = r#"<t:CalendarItem><t:ItemId Id="AAMk7"/><t:Start>2026-12-10T09:00:00Z</t:Start><t:End>2026-12-10T10:00:00Z</t:End></t:CalendarItem>"#;
+    let events = events_of(items).await;
+    assert_eq!(events[0].change_key, None);
+}
+
+async fn protocol_error_of(find: Find) {
+    let (_, mut session) = exchange(find).await;
+    let (from, to) = week();
+    match ews::events(&mut session, ACCOUNT, from, to).await {
+        Err(Error::Protocol(_)) => {}
+        other => panic!("expected a protocol error, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn an_answer_without_its_root_folder_is_a_protocol_error() {
+    protocol_error_of(Find::NoRoot).await;
+}
+
+#[tokio::test]
+async fn a_view_cut_short_of_its_last_item_is_a_protocol_error() {
+    let items = meeting("AAMk8", "2026-12-10T09:00:00Z", "2026-12-10T10:00:00Z", "");
+    protocol_error_of(Find::Cut(items)).await;
 }

@@ -1,9 +1,9 @@
 //! The meetings of an Exchange mailbox, through EWS.
 
 use chrono::{DateTime, Datelike, Timelike, Utc};
-use depesha_core::Result;
 use depesha_core::calendar::{Party, Wall};
 use depesha_core::ews::{Session, child, parse, single, text};
+use depesha_core::{Error, Result, mailbox_tag};
 use roxmltree::Node;
 
 use crate::{Event, Mine};
@@ -26,14 +26,32 @@ pub async fn events(s: &mut Session, account_id: &str, from: DateTime<Utc>, to: 
     let text_ = s.call(&find_body(from, to)).await?;
     let doc = parse(&text_)?;
     let resp = single(&doc)?;
-    let Some(items) = child(resp, "RootFolder").and_then(|r| child(r, "Items")) else {
-        return Ok(Vec::new());
-    };
-    Ok(items
+    let root = child(resp, "RootFolder").ok_or_else(|| Error::Protocol("FindItem without RootFolder".into()))?;
+    // A view cut short would hide meetings without a word.
+    if root
+        .attribute("IncludesLastItemInRange")
+        .is_some_and(|last| matches!(last.trim(), "false" | "0"))
+    {
+        return Err(Error::Protocol("the calendar view is cut short".into()));
+    }
+    let items = child(root, "Items").ok_or_else(|| Error::Protocol("FindItem without Items".into()))?;
+    let mut skipped = 0_usize;
+    let events = items
         .children()
         .filter(Node::is_element)
-        .filter_map(|it| event(it, account_id))
-        .collect())
+        .filter_map(|it| {
+            let e = event(it, account_id);
+            skipped += usize::from(e.is_none());
+            e
+        })
+        .collect();
+    if skipped > 0 {
+        tracing::debug!(
+            account = %mailbox_tag(account_id),
+            "calendar: {skipped} items without an id or readable times left out"
+        );
+    }
+    Ok(events)
 }
 
 fn find_body(from: DateTime<Utc>, to: DateTime<Utc>) -> String {
@@ -49,17 +67,20 @@ fn find_body(from: DateTime<Utc>, to: DateTime<Utc>) -> String {
     )
 }
 
-/// An item without an id or its times is left out.
+// An item without an id or its times is left out.
 fn event(it: Node<'_, '_>, account_id: &str) -> Option<Event> {
-    let id = child(it, "ItemId")?.attribute("Id")?.to_owned();
-    // An all-day meeting runs from midnight to midnight of the mailbox's zone, given here in
-    // UTC: the interface takes its local date.
+    let item_id = child(it, "ItemId")?;
+    let id = item_id.attribute("Id")?.to_owned();
+    // An all-day meeting comes as the UTC instants of the mailbox's midnights, so its walls are
+    // instants like any other and only `Event::all_day` marks it. The interface takes the local
+    // midnight nearest to the start and the one nearest to the end as its days.
     let all_day = text(it, "IsAllDayEvent").is_some_and(boolean);
-    let start = wall(text(it, "Start")?, all_day)?;
-    let end = wall(text(it, "End")?, all_day)?;
+    let start = wall(text(it, "Start")?)?;
+    let end = wall(text(it, "End")?)?;
     Some(Event {
         account_id: account_id.to_owned(),
         id,
+        change_key: item_id.attribute("ChangeKey").map(str::to_owned),
         uid: filled(it, "UID"),
         title: text(it, "Subject").unwrap_or_default().to_owned(),
         start,
@@ -72,7 +93,7 @@ fn event(it: Node<'_, '_>, account_id: &str) -> Option<Event> {
     })
 }
 
-/// `xs:boolean`.
+// `xs:boolean`.
 fn boolean(s: &str) -> bool {
     matches!(s.trim(), "true" | "1")
 }
@@ -84,7 +105,7 @@ fn filled(it: Node<'_, '_>, name: &str) -> Option<String> {
         .map(str::to_owned)
 }
 
-fn wall(s: &str, all_day: bool) -> Option<Wall> {
+fn wall(s: &str) -> Option<Wall> {
     let t = DateTime::parse_from_rfc3339(s.trim()).ok()?.with_timezone(&Utc);
     Some(Wall {
         year: t.year(),
@@ -92,14 +113,14 @@ fn wall(s: &str, all_day: bool) -> Option<Wall> {
         day: t.day(),
         hour: t.hour(),
         minute: t.minute(),
-        all_day,
+        all_day: false,
         zone: Some("UTC".into()),
         offset: Some(0),
     })
 }
 
-/// The organizer's `Mailbox`. An address of another routing than SMTP (`EX`, an X.500 name
-/// inside Exchange) is no address to show or write to, so only the name is kept.
+// An address of another routing than SMTP (`EX`, an X.500 name inside Exchange) is no address
+// to show or write to, so only the name is kept.
 fn party(organizer: Node<'_, '_>) -> Option<Party> {
     let mb = child(organizer, "Mailbox")?;
     let name = text(mb, "Name").unwrap_or_default().trim().to_owned();

@@ -28,11 +28,17 @@ export interface Event {
   account_id: string;
   /** EWS `ItemId`; for a repeated meeting, of this occurrence. */
   id: string;
+  /** The version of the item `id` names, which an answer to the meeting must refer to. */
+  change_key: string | null;
   uid: string | null;
   title: string;
   start: Wall;
   end: Wall;
-  /** Its `start` and `end` are the UTC instants of the mailbox's midnights: take the local date. */
+  /**
+   * Its `start` and `end` are the UTC instants of the mailbox's midnights, with their own
+   * `all_day` false. The days run from the local midnight nearest to `start` to the one nearest
+   * to `end`.
+   */
   all_day: boolean;
   location: string | null;
   organizer: Party | null;
@@ -42,16 +48,16 @@ export interface Event {
 
 export interface Failed {
   account_id: string;
-  error: { kind: string; message: string };
+  error: { kind: string; message: string; cert?: unknown };
 }
 
-export interface Week {
+export interface Span {
   events: Event[];
   /** Mailboxes that did not answer; the meetings of the others are in `events`. */
   failed: Failed[];
 }
 
 /** The meetings of every Exchange mailbox between `from` and `to`, unix seconds. */
-export function weekEvents(ctx: PluginContext, from: number, to: number): Promise<Week> {
-  return ctx.backend<Week>("calendar_events", { from, to });
+export function eventsBetween(ctx: PluginContext, from: number, to: number): Promise<Span> {
+  return ctx.backend<Span>("calendar_events", { from, to });
 }

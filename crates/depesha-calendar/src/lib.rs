@@ -12,6 +12,8 @@ pub struct Event {
     pub account_id: String,
     /// EWS `ItemId`; for a repeated meeting, of this occurrence.
     pub id: String,
+    /// The version of the item `id` names, which an answer to the meeting must refer to.
+    pub change_key: Option<String>,
     pub uid: Option<String>,
     pub title: String,
     pub start: Wall,
