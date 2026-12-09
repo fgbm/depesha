@@ -8,6 +8,7 @@ afterAll(() => {
   else process.env.TZ = TZ;
 });
 
+import { readFileSync } from "node:fs";
 import { flushSync, mount, unmount } from "svelte";
 import { SvelteMap } from "svelte/reactivity";
 import type { PluginContext } from "@depesha/plugin-api";
@@ -187,6 +188,39 @@ describe("the week grid", () => {
   });
 });
 
+// The z-index a browser gives a meeting. jsdom draws no styles and puts an inline style over an
+// `!important` rule, so the last `!important` rule of the grid that matches is read here, with the
+// meeting's custom properties put in; without one, the library's inline value stays.
+function zIndex(el: HTMLElement) {
+  const style = document.createElement("style");
+  style.textContent = /<style>([\s\S]*)<\/style>/.exec(readFileSync("plugins/calendar/Grid.svelte", "utf8"))![1].replace(/:global\(([^)]*)\)/g, "$1");
+  document.head.append(style);
+  const rules = [...style.sheet!.cssRules] as CSSStyleRule[];
+  style.remove();
+  const set = rules.filter((r) => r.style?.getPropertyPriority("z-index") === "important" && el.matches(r.selectorText)).at(-1)?.style.getPropertyValue("z-index") ?? el.style.zIndex;
+  const sum = set.replace(/var\((--\w+)\)/g, (_, name: string) => el.style.getPropertyValue(name)).replace(/^calc\((.*)\)$/, "$1");
+  return sum.split("+").reduce((total, n) => total + Number(n), 0);
+}
+
+describe("an overlap of meetings", () => {
+  it("keeps a focused or chosen first meeting under the shifted ones: its ring may hide under them", async () => {
+    await open({
+      events: [event("Долгая", "2026-12-09T07:00Z", "2026-12-09T09:00Z"), event("Синк", "2026-12-09T07:30Z", "2026-12-09T08:30Z"), event("Обзор", "2026-12-09T08:00Z", "2026-12-09T08:45Z")],
+      failed: [],
+    });
+    const first = meeting("Долгая")!;
+    const shifted = [meeting("Синк")!, meeting("Обзор")!];
+    first.focus();
+    expect(shifted.map((el) => zIndex(el) > zIndex(first))).toEqual([true, true]);
+    press(first, "Enter");
+    flushSync();
+    await vi.advanceTimersByTimeAsync(20);
+    expect(document.activeElement).toBe(target.querySelector("[role=dialog]"));
+    expect(first.classList.contains("sel")).toBe(true);
+    expect(shifted.map((el) => zIndex(el) > zIndex(first))).toEqual([true, true]);
+  });
+});
+
 describe("the grid while it is shown", () => {
   it("paints a meeting anew in a colour or a language changed meanwhile, without asking again", async () => {
     const { backend, colors } = await open({ events: WEEK, failed: [] });
@@ -207,6 +241,16 @@ describe("the grid while it is shown", () => {
     boxes.set("b", { id: "b", email: "boss@example.com", display_name: "", exchange: true });
     await settle();
     expect(asked(backend)).toBe(2);
+  });
+
+  it("leaves the focus where the arrows took it before the mailbox asked again answers", async () => {
+    await open({ events: WEEK, failed: [{ account_id: "a", error: { kind: "network", message: "нет связи" } }] });
+    [...target.querySelectorAll("button")].find((b) => b.textContent === "Повторить")!.click();
+    press(document.activeElement!, "ArrowDown");
+    press(document.activeElement!, "ArrowRight");
+    expect(focusedTitle()).toBe("Ретро");
+    await settle();
+    expect(focusedTitle()).toBe("Ретро");
   });
 });
 

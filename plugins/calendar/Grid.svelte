@@ -43,11 +43,14 @@
   );
   onDestroy(() => loader.stop());
 
-  // A colour or a language changed while the page is shown repaints the meetings it has.
+  // A colour or a language changed while the page is shown repaints the meetings it has. The library
+  // draws each meeting anew for a new object, and the focus on one drops to the body: it goes back.
   $effect(() => {
     if (!span) return;
+    const on = area.contains(document.activeElement) ? document.activeElement?.closest<HTMLElement>(".ec-event")?.dataset.id : undefined;
     showing = shown(span.events, (id) => ctx.mail.accountColor(id), ctx.lang());
     options.events = showing;
+    if (on) void tick().then(() => (!document.activeElement || document.activeElement === document.body) && focusMeeting(on, false));
   });
 
   // An Exchange mailbox added or taken away changes whose meetings the range holds.
@@ -151,8 +154,10 @@
     options.date = date;
   }
 
+  // The user who moved is not taken back by a range that answers later.
   function arrow(key: string, id: string | null) {
     if (!range) return;
+    want = null;
     const list = spots(showing, range);
     const dir: Dir = key === "ArrowUp" || key === "ArrowLeft" ? -1 : 1;
     if (!id) {
@@ -506,10 +511,10 @@
       -2px 2px 6px rgb(0 0 0 / 14%);
   }
 
-  /* The meeting of the open card, and the one the keys are on: a ring of its colour, above every level. */
+  /* The meeting of the open card, and the one the keys are on: a ring of its colour. It keeps its
+     place in an overlap, so the meetings shifted over it may hide a part of the ring. */
   .grid :global(.ec-event.sel),
   .grid :global(.ec-event:focus-visible) {
-    z-index: 100 !important;
     outline: none;
     box-shadow: 0 0 0 2px var(--c);
   }

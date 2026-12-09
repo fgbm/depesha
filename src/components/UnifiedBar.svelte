@@ -54,7 +54,7 @@
     background: var(--paper-2);
     border-bottom: 1px solid var(--line);
     /* The right edge stays clear for the window controls (WindowControls.svelte). */
-    padding: 6px 144px 6px 6px;
+    padding: 6px var(--wincontrols-room) 6px 6px;
   }
 
   .actions {

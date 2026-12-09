@@ -533,9 +533,9 @@
     border-bottom-color: var(--line);
   }
 
-  /* The right edge stays clear for the window controls (WindowControls.svelte). */
+  /* The right edge stays clear for the window controls (WindowControls.svelte); the header's padding gives the last 12 px. */
   header.edge :global(.search) {
-    margin-right: 132px;
+    margin-right: calc(var(--wincontrols-room) - 12px);
   }
 
   .title {
