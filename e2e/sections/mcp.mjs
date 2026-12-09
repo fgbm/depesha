@@ -272,6 +272,9 @@ export async function run() {
       const other = (await d.until("draft found", search, 60000, 1000)).id;
       const question = `Claude Code хочет удалить ваш черновик «${theirs}»`;
       const focused = () => d.exec("return document.activeElement?.closest('.modal.ask') ? document.activeElement.innerText.trim() : ''");
+      // A new question takes no press for its first 400 ms.
+      const ready = () =>
+        d.until("question takes a press", () => d.exec("const b = [...document.querySelectorAll(arguments[0])]; return b.length === 2 && b.every((x) => x.getAttribute('aria-disabled') === 'false')", `${ask} button`), 5000);
 
       const declining = call(token, "delete_drafts", { ids: [other] });
       declining.catch(() => {});
@@ -280,6 +283,7 @@ export async function run() {
       if (title !== question) throw new Error(`вопрос: «${title}»`);
       const focus = await d.until("focus in the question", focused, 5000);
       if (focus !== "Отклонить") throw new Error(`фокус на «${focus}», а не на «Отклонить»`);
+      await ready();
       await screenshot("mcp-question");
       await d.pressKey("\uE007");
       const declined = await declining;
@@ -297,6 +301,7 @@ export async function run() {
       const allowing = call(token, "delete_drafts", { ids: [other] });
       allowing.catch(() => {});
       await d.until("question again", asked, 15000);
+      await ready();
       await d.click(await d.until("«Разрешить»", () => d.xpath("//div[@role='alertdialog']//button[normalize-space(.)='Разрешить']")));
       const allowed = await allowing;
       if (allowed.refused || !moved.test(allowed.text)) throw new Error(`ответ агенту после «Разрешить»: ${allowed.text}`);

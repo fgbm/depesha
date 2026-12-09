@@ -267,7 +267,7 @@ async fn delete_now(
     Ok(trash(app, &state, client, rows, Toast::Drafts).await?)
 }
 
-/// Moves drafts to the Trash; a moved draft is no longer anyone's.
+/// A moved draft is no longer anyone's.
 async fn trash(
     app: &tauri::AppHandle,
     state: &AppState,

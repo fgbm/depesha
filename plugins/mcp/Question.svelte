@@ -6,7 +6,8 @@
 
   let { ctx }: { ctx: PluginContext } = $props();
 
-  // A press aimed at a question that went (timed out, answered) does not answer the one in its place.
+  // A click or key aimed at what stood here a moment ago (a question that went, the app while typing)
+  // does not answer a question the user has not seen yet.
   const HOLD_MS = 400;
 
   // Answered here: the dialog goes at once, before `mcp-changed` brings the state without them.
@@ -31,13 +32,12 @@
   $effect(() => {
     const id = q?.id ?? null;
     if (id === shown) return;
-    const swapped = shown !== null && id !== null;
     if (shown === null) before = document.activeElement as HTMLElement | null;
     shown = id;
     clearTimeout(hold);
-    held = swapped;
-    if (swapped) hold = setTimeout(() => (held = false), HOLD_MS);
+    held = id !== null;
     if (id !== null) {
+      hold = setTimeout(() => (held = false), HOLD_MS);
       void tick().then(() => decline?.focus());
       return;
     }

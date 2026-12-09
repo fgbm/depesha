@@ -225,7 +225,7 @@ impl Tools {
     #[tool(
         title = "Write a draft",
         description = "Leave a draft in the Drafts folder of the user's mailbox: an answer to a letter (reply_to, and reply_all for everyone), a forward of a letter (forward, to, cc) or a new letter (mailbox, to, cc, subject). text is plain text without signature, quote or the forwarded letter: Depesha adds them. You cannot send letters: the user reads the draft and sends it. The answer may have a link that opens the draft in Depesha: give it to the user. To change a draft you wrote, call again with replaces and the draft's id. Replacing a draft you did not write needs the right to others' drafts, and its old version goes to the Trash.",
-        annotations(destructive_hint = false, open_world_hint = false)
+        annotations(destructive_hint = true, open_world_hint = false)
     )]
     async fn write_draft(
         &self,
@@ -385,5 +385,17 @@ mod tests {
             ("delete_drafts", Right::Drafts),
         ];
         assert_eq!(RIGHTS, expected);
+    }
+
+    #[test]
+    fn the_tools_that_may_move_a_draft_to_the_trash_are_destructive() {
+        for name in ["write_draft", "delete_drafts"] {
+            let tool = Tools::tool_router()
+                .list_all()
+                .into_iter()
+                .find(|t| t.name == name)
+                .unwrap();
+            assert_eq!(tool.annotations.and_then(|a| a.destructive_hint), Some(true), "{name}");
+        }
     }
 }

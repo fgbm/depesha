@@ -195,8 +195,9 @@
     margin-top: 0;
   }
 
+  /* The 16 px before «Ящики» is here: WebKit and Blink ignore the top margin of a legend. */
   .shut {
-    margin: 8px 8px 0;
+    margin: 8px 8px 16px;
     line-height: 1.45;
   }
 

@@ -17,12 +17,24 @@ const state = (questions: Asked[]) => ({ status: "running", error: null, port: 2
 // The button that had the focus before the question.
 let outside: HTMLButtonElement;
 
-async function show(...questions: Asked[]) {
+const HOLD = 400;
+const wait = (ms: number) => {
+  vi.advanceTimersByTime(ms);
+  flushSync();
+};
+
+// The question as it comes, its buttons still held.
+async function open(...questions: Asked[]) {
   mcp.view = state(questions);
   const ctx = { ...say, lang: () => "ru", backend, fail, toast } as unknown as PluginContext;
   view = mount(Question, { target: document.body, props: { ctx } });
   flushSync();
   await tick();
+}
+
+async function show(...questions: Asked[]) {
+  await open(...questions);
+  wait(HOLD);
 }
 
 const settle = async () => {
@@ -39,6 +51,7 @@ const answers = () => backend.mock.calls.filter((c) => c[0] === "mcp_answer").ma
 const held = () => [button("Отклонить"), button("Разрешить")].map((b) => b.getAttribute("aria-disabled"));
 
 beforeEach(() => {
+  vi.useFakeTimers();
   backend.mockReset();
   backend.mockResolvedValue(true);
   fail.mockClear();
@@ -54,6 +67,7 @@ afterEach(() => {
   view = null;
   mcp.view = null;
   document.body.innerHTML = "";
+  vi.useRealTimers();
 });
 
 describe("the words of the question", () => {
@@ -202,16 +216,24 @@ describe("answering the question", () => {
   });
 });
 
-describe("a question that takes the place of a gone one", () => {
-  const wait = (ms: number) => {
-    vi.advanceTimersByTime(ms);
-    flushSync();
-  };
+describe("a press meant for what stood there before", () => {
+  it("does not answer a question that has just come", async () => {
+    await open(ask({ id: 11 }));
+    expect(focused()).toBe("Отклонить");
+    expect(held()).toEqual(["true", "true"]);
+    button("Разрешить").click();
+    key("Enter");
+    document.querySelector(".ask-backdrop")!.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+    await settle();
+    expect(answers()).toEqual([]);
+    wait(HOLD);
+    expect(held()).toEqual(["false", "false"]);
+    key("Enter");
+    await settle();
+    expect(answers()).toEqual([{ id: 11, allow: false }]);
+  });
 
-  beforeEach(() => vi.useFakeTimers());
-  afterEach(() => vi.useRealTimers());
-
-  it("takes no press for a moment, and keeps the focus on «Отклонить»", async () => {
+  it("does not answer the question that took the place of a gone one, and keeps the focus on «Отклонить»", async () => {
     await show(ask({ id: 12 }));
     expect(held()).toEqual(["false", "false"]);
     key("Tab");
@@ -225,7 +247,7 @@ describe("a question that takes the place of a gone one", () => {
     key("Enter");
     document.querySelector(".ask-backdrop")!.dispatchEvent(new Event("pointerdown", { bubbles: true }));
     await settle();
-    wait(399);
+    wait(HOLD - 1);
     expect(held()).toEqual(["true", "true"]);
     expect(answers()).toEqual([]);
     wait(1);
@@ -244,7 +266,7 @@ describe("a question that takes the place of a gone one", () => {
     button("Разрешить").click();
     await settle();
     expect(answers()).toHaveLength(1);
-    wait(400);
+    wait(HOLD);
     button("Разрешить").click();
     await settle();
     expect(answers()).toEqual([

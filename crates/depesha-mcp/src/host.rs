@@ -32,6 +32,7 @@ pub trait Host: Send + Sync + 'static {
     ) -> BoxFuture<Result<Changed, NotDone>>;
     /// Takes back an action of this client.
     fn undo(&self, client: &Grant, action: u64) -> BoxFuture<Result<(), String>>;
+    /// Saves a draft as the window writes one; the error is a phrase for the agent.
     fn draft(&self, client: &Grant, letter: NewLetter) -> BoxFuture<Result<Drafted, String>>;
     /// A link the user can open to see this letter in Depesha; `None` when the letter has no Message-ID.
     fn link(&self, row: &MessageRow) -> Option<String>;

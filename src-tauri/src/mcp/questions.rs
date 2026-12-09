@@ -132,15 +132,9 @@ pub(super) async fn ask(
     cancelled: &CancellationToken,
 ) -> Result<Answer, &'static str> {
     let at = chrono::Utc::now().timestamp();
-    let until = at.saturating_add(i64::try_from(QUESTION_WAIT.as_secs()).unwrap_or(i64::MAX));
-    let (id, receiver) = {
-        let mut questions = lock(&state.mcp.questions);
-        // Checked under this lock: a revoke changes the config, then ends the client's questions
-        // under this lock, so it also ends a question added here.
-        if !still_member(state, client) {
-            return Err(REVOKED);
-        }
-        questions.add(client, what, at, until).ok_or(WAITING)?
+    let member = || still_member(state, client);
+    let Some((id, receiver)) = pose(&state.mcp.questions, client, what, at, cancelled, member)? else {
+        return Ok(Answer::Unanswered);
     };
     state.emit_main("mcp-changed", json!({}));
     call_the_user(&state.app);
@@ -149,6 +143,28 @@ pub(super) async fn ask(
         state.emit_main("mcp-changed", json!({}));
     }
     Ok(answer)
+}
+
+/// Adds the question; `None` when the call is already withdrawn, so nobody is asked.
+fn pose(
+    questions: &Mutex<Questions>,
+    client: &Grant,
+    what: Question,
+    at: i64,
+    cancelled: &CancellationToken,
+    member: impl FnOnce() -> bool,
+) -> Result<Option<(u64, oneshot::Receiver<Answer>)>, &'static str> {
+    if cancelled.is_cancelled() {
+        return Ok(None);
+    }
+    let until = at.saturating_add(i64::try_from(QUESTION_WAIT.as_secs()).unwrap_or(i64::MAX));
+    let mut questions = lock(questions);
+    // Checked under this lock: a revoke changes the config, then ends the client's questions
+    // under this lock, so it also ends a question added here.
+    if !member() {
+        return Err(REVOKED);
+    }
+    questions.add(client, what, at, until).ok_or(WAITING).map(Some)
 }
 
 /// The question is gone when this returns.
@@ -319,6 +335,33 @@ mod tests {
                 .add(&agent("c1", "Agent"), deleting(&["b"]), 12, 312)
                 .is_some()
         );
+    }
+
+    #[test]
+    fn a_call_withdrawn_before_the_question_asks_nobody() {
+        let questions = Mutex::new(Questions::default());
+        let gone = CancellationToken::new();
+        gone.cancel();
+        let client = agent("c1", "Agent");
+        let posed = pose(&questions, &client, deleting(&["a"]), 10, &gone, || true);
+        assert!(matches!(posed, Ok(None)));
+        assert!(lock(&questions).listed().is_empty());
+    }
+
+    #[test]
+    fn a_revoked_or_waiting_client_is_refused_and_nothing_is_asked() {
+        let questions = Mutex::new(Questions::default());
+        let live = CancellationToken::new();
+        let client = agent("c1", "Agent");
+        let revoked = pose(&questions, &client, deleting(&["a"]), 10, &live, || false);
+        assert!(matches!(revoked, Err(REVOKED)));
+        assert!(lock(&questions).listed().is_empty());
+        let first = pose(&questions, &client, deleting(&["a"]), 10, &live, || true);
+        assert!(matches!(first, Ok(Some(_))));
+        let second = pose(&questions, &client, deleting(&["b"]), 11, &live, || true);
+        assert!(matches!(second, Err(WAITING)));
+        let listed = lock(&questions).listed();
+        assert_eq!((listed.len(), listed[0].until), (1, 10 + 300));
     }
 
     #[tokio::test]
