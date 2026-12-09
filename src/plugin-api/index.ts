@@ -351,7 +351,7 @@ export interface PluginContext {
     /** Like `reload`, but for backend events in bursts: waits out the burst, then reloads once. */
     scheduleReload(): void;
     showView(id: string): void;
-    /** Shows that plugin page in the main window. */
+    /** From a letter window too: the main window shows it. */
     showPage(id: string): void;
     /** The list shows this plugin view now. */
     viewing(id: string): boolean;

@@ -107,6 +107,13 @@
     row?.focus({ preventScroll: true });
   }
 
+  // The row the focus was on left with the list: a page takes it, as «Контакты» does, and may move it further.
+  function takeFocus(area: HTMLElement) {
+    void tick().then(() => {
+      if (!document.activeElement || document.activeElement === document.body) area.focus({ preventScroll: true });
+    });
+  }
+
   onMount(() => {
     app.init().catch((e) => app.ui.fail(e, t("startup")));
     // Files dropped on the window go to the open composition: attached, or, in an HTML
@@ -273,16 +280,16 @@
     <section class="wide"><PeopleView /></section>
   {:else if app.list.view.kind === "page"}
     {@const page = registry.page(app.list.view.id)}
-    <section class="wide">
-      {#if page}
-        {#key page}
+    {#key page}
+      <section class="wide" tabindex="-1" use:takeFocus>
+        {#if page}
           <svelte:boundary onerror={(e) => console.error(`plugin ${page.owner}: page ${page.item.id} failed:`, e)}>
             <page.item.component {...page.item.props ?? {}} />
-            {#snippet failed()}<p class="failed muted">{t("nav.pageFailed")}</p>{/snippet}
+            {#snippet failed()}<p class="failed muted" role="status">{t("nav.pageFailed", { title: page.item.title() })}</p>{/snippet}
           </svelte:boundary>
-        {/key}
-      {/if}
-    </section>
+        {/if}
+      </section>
+    {/key}
   {:else}
     <div class="gutter" role="separator" aria-orientation="vertical" onpointerdown={(e) => drag("side", e)}></div>
     <!-- Both stay in place in a narrow window, one of them hidden: the list keeps its scroll and selection. -->
@@ -408,6 +415,7 @@
 
   .wide {
     overflow: auto;
+    outline: none;
   }
 
   .failed {

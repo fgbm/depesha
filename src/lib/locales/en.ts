@@ -645,7 +645,7 @@ export const en = {
   "nav.next": "Next letter",
   "nav.nextHint": "Next letter",
   "nav.outbox": "Outbox",
-  "nav.pageFailed": "The plugin page failed to open",
+  "nav.pageFailed": "The page “{title}” failed to open",
   "nav.prev": "Previous letter",
   "nav.prevHint": "Previous letter",
   "nav.unread": "Unread",

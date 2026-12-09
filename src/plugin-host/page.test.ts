@@ -1,5 +1,7 @@
+// @vitest-environment jsdom
+// The host's rule for a page that is not there is an effect: only the browser build of Svelte runs it.
 // A plugin page (`ui.page`) stands in place of the list and the reader: the host keeps it,
-// opens it, offers it in the palette, and takes the window home when its plugin goes.
+// opens it, offers it in the palette, and takes the window home when the page is not there.
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Page, PluginContext } from "../plugin-api";
 
@@ -98,6 +100,23 @@ describe("a plugin switched off while its page is shown", () => {
     switchOff("cal");
     await flush();
     expect(app.list.view).toEqual({ kind: "page", id: "board.all" });
+  });
+});
+
+describe("a page that is not there", () => {
+  it("asked by `showPage` with an unknown id takes the main window to the home list", async () => {
+    ctx("cal").ui.page(week);
+    ctx("cal").mail.showPage("cal.month");
+    await flush();
+    expect(app.list.view).toEqual(app.mailboxes.home());
+  });
+
+  it("asked after its plugin went off, as a letter window's late request, takes the window home", async () => {
+    ctx("cal").ui.page(week);
+    switchOff("cal");
+    await app.selection.setView({ kind: "page", id: "cal.week" });
+    await flush();
+    expect(app.list.view).toEqual(app.mailboxes.home());
   });
 });
 

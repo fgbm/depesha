@@ -4,7 +4,7 @@ Changes of `@depesha/plugin-api`, the contract plugins live by. The exact surfac
 
 ## 0.9.0
 
-- `ctx.ui.page`, the type `Page` and `ctx.mail.showPage`: a built-in plugin puts a component of its own in place of the list and the reader, e.g. a calendar. The page has a sidebar entry after «Contacts» and a palette command. The core contains a throw of its component: the area shows a line, and the rest of the app works. When the user switches the plugin off while its page is on screen, the main window goes to the home list. A plugin that does not call them is unaffected.
+- `ctx.ui.page`, the type `Page` and `ctx.mail.showPage`: a built-in plugin puts a component of its own in place of the list and the reader, e.g. a calendar. The page has a sidebar entry after «Contacts» and a palette command. A throw while the component renders or runs its effects costs only the page. The area shows a line, and the rest of the app works. Its event handlers, timers and async work are not contained. When the user switches the plugin off while its page is on screen, the main window goes to the home list. A plugin that does not call them is unaffected.
 
 ## 0.8.27
 

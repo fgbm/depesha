@@ -1,6 +1,7 @@
 // Turns built-in plugins on and off by the settings and gives each its context. A plugin
 // only sees `PluginContext`; the host keeps the wiring to the app store here.
 
+import { untrack } from "svelte";
 import { listen } from "@tauri-apps/api/event";
 import { BUILTIN } from "../../plugins";
 import type { Command, KeyBinding, KeyCheck, KeyInfo, Plugin, PluginContext, Text } from "../plugin-api";
@@ -255,6 +256,18 @@ class Host {
   /** Plugins whose `activate` threw: not started again until the user switches them off and on. */
   private failed = new Set<string>();
 
+  constructor() {
+    // A page view without its page leaves the main area empty: an unknown id, `showPage` before
+    // `ui.page`, the plugin switched off, a letter window's request that came after that.
+    // untrack: the effect follows only the view and the pages, not what `setView` reads.
+    $effect.root(() => {
+      $effect(() => {
+        const v = app.list.view;
+        if (v.kind === "page" && !registry.page(v.id)) untrack(() => void app.selection.setView(app.mailboxes.home()));
+      });
+    });
+  }
+
   /** A plugin off until the user switches it on: its id is listed in `enabled_plugins` while on. */
   private defaultOff(id: string): boolean {
     return this.plugins.find((p) => p.manifest.id === id)?.manifest.defaultOff === true;
@@ -301,9 +314,6 @@ class Host {
     }
     this.active.delete(id);
     registry.removeOwner(id);
-    // The main area must not stay empty when the page it shows left with the plugin.
-    const v = app.list.view;
-    if (v.kind === "page" && !registry.page(v.id)) void app.selection.setView(app.mailboxes.home());
   }
 
   setEnabled(id: string, on: boolean) {

@@ -17,9 +17,10 @@ vi.mock("./components/Wizard.svelte", () => ({ default: () => {} }));
 vi.mock("./components/Preferences.svelte", () => ({ default: () => {} }));
 vi.mock("./components/Tasks.svelte", () => ({ default: () => {} }));
 
-import { flushSync, mount, unmount, type Component } from "svelte";
+import { flushSync, mount, tick, unmount, type Component } from "svelte";
 import CalendarDays from "@lucide/svelte/icons/calendar-days";
 import App from "./App.svelte";
+import ThrowsInEffect from "./App.page.fixture.svelte";
 import { app } from "./lib/store.svelte";
 import { layout } from "./lib/layout.svelte";
 import { i18n } from "./lib/i18n.svelte";
@@ -103,7 +104,8 @@ describe("a plugin page in the main window", () => {
   it("that fails shows one quiet line, names its plugin in the console, and the sidebar goes on", async () => {
     const logged = vi.spyOn(console, "error").mockImplementation(() => {});
     await show({ ...week, component: broken });
-    expect(document.querySelector("section.wide")!.textContent!.trim()).toBe("Страница плагина не открылась");
+    expect(document.querySelector("section.wide")!.textContent!.trim()).toBe("Страница «Календарь» не открылась");
+    expect(document.querySelector("section.wide [role=status]")).not.toBeNull();
     expect(logged).toHaveBeenCalledWith("plugin cal: page cal.week failed:", expect.any(Error));
     const unread = [...document.querySelectorAll<HTMLButtonElement>("nav.side button.item")].find((b) => b.textContent!.trim() === "Непрочитанные")!;
     unread.click();
@@ -113,6 +115,40 @@ describe("a plugin page in the main window", () => {
     expect(document.querySelector("section.wide")).toBeNull();
     expect(document.querySelector(".pane")).not.toBeNull();
     logged.mockRestore();
+  });
+});
+
+describe("a plugin page that fails late, and the next one", () => {
+  it("that throws in its effect after it rendered shows the same line", async () => {
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    await show({ ...week, component: ThrowsInEffect });
+    await tick();
+    expect(document.querySelector("section.wide .drawn")).toBeNull();
+    expect(document.querySelector("section.wide [role=status]")!.textContent!.trim()).toBe("Страница «Календарь» не открылась");
+    expect(logged).toHaveBeenCalledWith("plugin cal: page cal.week failed:", expect.any(Error));
+    logged.mockRestore();
+  });
+
+  it("is drawn after a broken page: the boundary starts anew", async () => {
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    await show({ ...week, id: "cal.broken", component: broken });
+    expect(document.querySelector("section.wide [role=status]")).not.toBeNull();
+    await show(week);
+    expect(document.querySelector("section.wide svg.week")).not.toBeNull();
+    expect(document.querySelector("section.wide [role=status]")).toBeNull();
+    logged.mockRestore();
+  });
+
+  it("takes the focus when opened from the sidebar: the row it was on is gone", async () => {
+    registry.add("pages", "cal", week);
+    flushSync();
+    const entry = [...document.querySelectorAll<HTMLButtonElement>("nav.side button.item")].find((b) => b.textContent!.trim() === "Календарь")!;
+    entry.click();
+    await flush();
+    flushSync();
+    await tick();
+    expect(app.list.view).toEqual({ kind: "page", id: "cal.week" });
+    expect(document.activeElement).toBe(document.querySelector("section.wide"));
   });
 });
 
