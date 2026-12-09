@@ -75,26 +75,37 @@ impl Object<'_> {
             return;
         };
         let length = length(master);
-        let Some(text) = master.rule.as_deref() else {
-            self.push(master, self.href.to_owned(), first, length, events);
-            return;
-        };
-        let mut dates = vec![first.date()];
-        match rule::parse(text) {
-            Ok(rule) => dates.extend(self.dates(master, &rule, first, length)),
-            Err(part) => tracing::debug!(
-                account = %mailbox_tag(self.account_id),
-                "calendar: a repeat by {part} shows its first occurrence only"
-            ),
-        }
         let gone: HashSet<NaiveDateTime> = master
             .except
             .iter()
             .chain(moved.iter().filter_map(|one| one.recurrence_id.as_ref()))
             .filter_map(|wall| in_clock(wall, master))
             .collect();
-        for date in dates {
-            let at = date.and_time(first.time());
+        if master.rule.is_none() && master.added.is_empty() {
+            if !gone.contains(&first) {
+                self.push(master, self.href.to_owned(), first, length, events);
+            }
+            return;
+        }
+        let mut times = vec![first];
+        if let Some(text) = master.rule.as_deref() {
+            match rule::parse(text) {
+                Ok(rule) => times.extend(
+                    self.dates(master, &rule, first, length)
+                        .into_iter()
+                        .map(|date| date.and_time(first.time())),
+                ),
+                Err(part) => tracing::debug!(
+                    account = %mailbox_tag(self.account_id),
+                    "calendar: a repeat by {part} shows its first occurrence only"
+                ),
+            }
+        }
+        // `RDATE` adds to the rule's occurrences and is not counted by its `COUNT` and `UNTIL`.
+        times.extend(master.added.iter().filter_map(|wall| in_clock(wall, master)));
+        times.sort_unstable();
+        times.dedup();
+        for at in times {
             if !gone.contains(&at) {
                 self.push(master, format!("{}#{}", self.href, key(at, base)), at, length, events);
             }

@@ -197,7 +197,7 @@ impl Rule {
                     dates.push(date);
                 }
             }
-            period += 1;
+            period = period.saturating_add(1);
         }
         (dates, End::Guard)
     }

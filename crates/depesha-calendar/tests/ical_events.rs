@@ -310,6 +310,11 @@ fn the_yearly_examples_of_rfc_5545() {
         rfc("19970519", "FREQ=YEARLY;BYDAY=20MO", &[], 2000),
         ["19970519", "19980518", "19990517"]
     );
+    // With no month named, the ordinal counts within the year: its last Monday.
+    assert_eq!(
+        rfc("19971229", "FREQ=YEARLY;BYDAY=-1MO", &[], 2000),
+        ["19971229", "19981228", "19991227"]
+    );
     assert_eq!(
         rfc("19970313", "FREQ=YEARLY;BYMONTH=3;BYDAY=TH", &[], 2000),
         [
@@ -857,4 +862,193 @@ fn a_reminder_of_the_meeting_lends_it_neither_an_attendee_nor_a_length() {
     assert_eq!(one.title, "Своё");
     // No `DTEND` and no `DURATION` of its own: the meeting has no length.
     assert_eq!((one.end.hour, one.end.minute), (9, 0));
+}
+
+#[test]
+fn the_days_rdate_lists_join_the_repeat_beyond_its_count_and_until() {
+    let master = |rule: &str| {
+        let rule = format!("RRULE:{rule}");
+        let text = object(
+            MOSCOW,
+            &[&[
+                "UID:u1",
+                "DTSTART;TZID=Russian Standard Time:20261102T100000",
+                "DTEND;TZID=Russian Standard Time:20261102T110000",
+                rule.as_str(),
+                // A day of the rule listed again is one occurrence.
+                "RDATE;TZID=Russian Standard Time:20261104T100000,20261118T150000,20261109T100000",
+                "RDATE:20261125T070000Z",
+                "RDATE;TZID=Russian Standard Time:20261120T100000",
+                "EXDATE;TZID=Russian Standard Time:20261120T100000",
+            ]],
+        );
+        events(&text, utc(2026, 11, 1), utc(2026, 12, 1))
+    };
+    let found = master("FREQ=WEEKLY;COUNT=2");
+    assert_eq!(
+        starts(&found),
+        [
+            "20261102 10:00",
+            "20261104 10:00",
+            "20261109 10:00",
+            "20261118 15:00",
+            "20261125 10:00"
+        ]
+    );
+    assert_eq!(ids(&found)[3], format!("{HREF}#20261118T150000"));
+    assert_eq!(ids(&found)[4], format!("{HREF}#20261125T100000"));
+    assert_eq!((found[3].end.hour, found[3].start.offset), (16, Some(3 * 3600)));
+    assert_eq!(
+        days(&master("FREQ=WEEKLY;UNTIL=20261110T000000Z")),
+        ["20261102", "20261104", "20261109", "20261118", "20261125"]
+    );
+
+    // Days alone, with no rule, make a repeat as well.
+    let dates = object(
+        "",
+        &[&[
+            "UID:u1",
+            "DTSTART;VALUE=DATE:20261102",
+            "RDATE;VALUE=DATE:20261105,20261107",
+        ]],
+    );
+    let found = events(&dates, utc(2026, 11, 1), utc(2026, 12, 1));
+    assert_eq!(days(&found), ["20261102", "20261105", "20261107"]);
+    assert_eq!(ids(&found)[1], format!("{HREF}#20261105"));
+    assert!(found.iter().all(|e| e.all_day && e.end.day == e.start.day + 1));
+}
+
+#[test]
+fn a_single_meeting_replaced_by_its_moved_occurrence_shows_once() {
+    let text = object(
+        BERLIN,
+        &[
+            &[
+                "UID:u1",
+                "SUMMARY:Обед",
+                "DTSTART;TZID=Europe/Berlin:20261103T130000",
+                "DTEND;TZID=Europe/Berlin:20261103T140000",
+            ],
+            &[
+                "UID:u1",
+                "SUMMARY:Обед",
+                "RECURRENCE-ID;TZID=Europe/Berlin:20261103T130000",
+                "DTSTART;TZID=Europe/Berlin:20261103T150000",
+                "DTEND;TZID=Europe/Berlin:20261103T160000",
+            ],
+        ],
+    );
+    let found = events(&text, utc(2026, 11, 1), utc(2026, 11, 8));
+    assert_eq!(starts(&found), ["20261103 15:00"]);
+    assert_eq!(ids(&found), [format!("{HREF}#20261103T130000")]);
+}
+
+#[test]
+fn count_counts_the_occurrences_an_exdate_then_removes() {
+    let text = object(
+        MOSCOW,
+        &[&[
+            "UID:u1",
+            "DTSTART;TZID=Russian Standard Time:20261102T100000",
+            "RRULE:FREQ=DAILY;COUNT=5",
+            "EXDATE;TZID=Russian Standard Time:20261104T100000",
+        ]],
+    );
+    assert_eq!(
+        days(&events(&text, utc(2026, 11, 1), utc(2026, 12, 1))),
+        ["20261102", "20261103", "20261105", "20261106"]
+    );
+}
+
+#[test]
+fn the_length_is_dtend_before_duration_and_never_runs_backwards() {
+    let end = |lines: &[&str]| {
+        let mut all = vec!["UID:u1", "DTSTART:20261102T090000Z"];
+        all.extend(lines);
+        let found = events(&object("", &[&all]), utc(2026, 11, 1), utc(2026, 11, 3));
+        found.first().map(|e| (e.end.hour, e.end.minute))
+    };
+    assert_eq!(end(&["DTEND:20261102T100000Z", "DURATION:PT3H"]), Some((10, 0)));
+    assert_eq!(end(&["DURATION:PT1H30M"]), Some((10, 30)));
+    // A negative length is no length: the meeting stays, ending as it starts.
+    assert_eq!(end(&["DURATION:-PT1H"]), Some((9, 0)));
+    assert_eq!(end(&["DTEND:20261102T080000Z"]), Some((9, 0)));
+    assert_eq!(end(&["DURATION:soon"]), Some((9, 0)));
+}
+
+#[test]
+fn a_whole_day_repeat_ends_on_the_date_of_until() {
+    let text = object(
+        "",
+        &[&[
+            "UID:u1",
+            "DTSTART;VALUE=DATE:20261102",
+            "RRULE:FREQ=DAILY;UNTIL=20261105",
+        ]],
+    );
+    assert_eq!(
+        days(&events(&text, utc(2026, 11, 1), utc(2026, 12, 1))),
+        ["20261102", "20261103", "20261104", "20261105"]
+    );
+}
+
+#[test]
+fn a_moved_occurrence_named_in_utc_is_found_across_the_change_to_summer_time() {
+    // At 03:30 on 29 March 2026 Berlin is already on summer time: 01:30 UTC. Read with the winter
+    // offset of the guess, the same instant would be 02:30.
+    let text = object(
+        BERLIN,
+        &[
+            &[
+                "UID:u1",
+                "DTSTART;TZID=Europe/Berlin:20260327T033000",
+                "RRULE:FREQ=DAILY;COUNT=4",
+            ],
+            &[
+                "UID:u1",
+                "RECURRENCE-ID:20260329T013000Z",
+                "DTSTART;TZID=Europe/Berlin:20260329T100000",
+            ],
+        ],
+    );
+    let found = events(&text, utc(2026, 3, 26), utc(2026, 4, 1));
+    assert_eq!(
+        starts(&found),
+        ["20260327 03:30", "20260328 03:30", "20260329 10:00", "20260330 03:30"]
+    );
+    assert_eq!(found[2].id, format!("{HREF}#20260329T033000"));
+}
+
+#[test]
+fn a_window_takes_what_starts_at_its_start_and_not_what_starts_at_its_end() {
+    let shown = |lines: &[&str], from, to| {
+        let mut all = vec!["UID:u1"];
+        all.extend(lines);
+        events(&object("", &[&all]), from, to).len()
+    };
+    let instant = ["DTSTART:20261102T000000Z"];
+    assert_eq!(shown(&instant, utc(2026, 11, 2), utc(2026, 11, 3)), 1);
+    assert_eq!(shown(&instant, utc(2026, 11, 1), utc(2026, 11, 2)), 0);
+    let before = ["DTSTART:20261101T230000Z", "DTEND:20261102T000000Z"];
+    assert_eq!(shown(&before, utc(2026, 11, 2), utc(2026, 11, 3)), 0);
+    assert_eq!(shown(&before, utc(2026, 11, 1), utc(2026, 11, 2)), 1);
+}
+
+#[test]
+fn a_huge_interval_leaves_the_first_occurrence_alone() {
+    for freq in ["DAILY", "WEEKLY", "MONTHLY", "YEARLY"] {
+        for interval in ["4294967295", "2000000000"] {
+            let rule = format!("RRULE:FREQ={freq};INTERVAL={interval}");
+            let text = object(
+                MOSCOW,
+                &[&[
+                    "UID:u1",
+                    "DTSTART;TZID=Russian Standard Time:20261102T100000",
+                    rule.as_str(),
+                ]],
+            );
+            let found = events(&text, utc(2026, 11, 1), utc(9999, 1, 1));
+            assert_eq!(days(&found), ["20261102"], "{rule}");
+        }
+    }
 }

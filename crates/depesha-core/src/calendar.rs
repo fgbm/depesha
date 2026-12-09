@@ -264,6 +264,8 @@ pub struct Entry {
     pub recurrence_id: Option<Wall>,
     /// `EXDATE`: the occurrences the repeat leaves out.
     pub except: Vec<Wall>,
+    /// `RDATE`: occurrences beyond those of the rule.
+    pub added: Vec<Wall>,
     /// `DURATION` as the file writes it, for a meeting without `DTEND`.
     pub duration: Option<String>,
     zone: Option<Zone>,
@@ -914,21 +916,23 @@ fn entry_of(props: &[Line<'_>], zones: &[Zone]) -> Option<Entry> {
             .map(|line| line.value.trim().to_owned())
             .filter(|value| !value.is_empty())
     };
-    // One `EXDATE` line may list several times, all in the zone of its `TZID`.
-    let except = props
-        .iter()
-        .filter(|line| line.name.eq_ignore_ascii_case("EXDATE"))
-        .flat_map(|line| {
-            line.value.split(',').filter_map(|value| {
-                let one = Line {
-                    name: line.name,
-                    params: line.params.clone(),
-                    value,
-                };
-                wall(&one, zones)
+    // One `EXDATE` or `RDATE` line may list several times, all in the zone of its `TZID`.
+    let listed = |name: &str| -> Vec<Wall> {
+        props
+            .iter()
+            .filter(|line| line.name.eq_ignore_ascii_case(name))
+            .flat_map(|line| {
+                line.value.split(',').filter_map(|value| {
+                    let one = Line {
+                        name: line.name,
+                        params: line.params.clone(),
+                        value,
+                    };
+                    wall(&one, zones)
+                })
             })
-        })
-        .collect();
+            .collect()
+    };
     let zone = get("DTSTART")
         .and_then(|line| line.param("TZID"))
         .map(unescape)
@@ -938,7 +942,8 @@ fn entry_of(props: &[Line<'_>], zones: &[Zone]) -> Option<Entry> {
         meeting,
         rule: raw("RRULE"),
         recurrence_id: get("RECURRENCE-ID").and_then(|line| wall(line, zones)),
-        except,
+        except: listed("EXDATE"),
+        added: listed("RDATE"),
         duration: raw("DURATION"),
         zone,
     })

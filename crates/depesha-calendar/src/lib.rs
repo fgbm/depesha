@@ -9,7 +9,8 @@ pub use ical::events_in;
 use depesha_core::calendar::{Party, Wall};
 use serde::Serialize;
 
-/// A meeting of a mailbox's calendar in the window asked for.
+/// A meeting of a mailbox's calendar in the window asked for. Exchange gives its walls in UTC; a
+/// CalDAV meeting keeps its own wall clock, with `offset` from its `VTIMEZONE` or `None` when unknown.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub struct Event {
