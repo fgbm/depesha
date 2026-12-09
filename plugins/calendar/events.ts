@@ -1,0 +1,57 @@
+import type { PluginContext } from "@depesha/plugin-api";
+
+// The types mirror depesha_calendar::Event and src-tauri/src/calendar.rs, and Wall and Party
+// mirror depesha_core::calendar: the plugin API does not carry them.
+
+export interface Wall {
+  year: number;
+  month: number;
+  day: number;
+  hour: number;
+  minute: number;
+  all_day: boolean;
+  /** IANA name; `UTC` for Exchange's instants. */
+  zone: string | null;
+  /** Seconds east of UTC. */
+  offset: number | null;
+}
+
+export interface Party {
+  /** Empty when no name is known: show the address. */
+  name: string;
+  email: string;
+}
+
+export type Mine = "organizer" | "unanswered" | "accepted" | "tentative" | "declined" | "unknown";
+
+export interface Event {
+  account_id: string;
+  /** EWS `ItemId`; for a repeated meeting, of this occurrence. */
+  id: string;
+  uid: string | null;
+  title: string;
+  start: Wall;
+  end: Wall;
+  /** Its `start` and `end` are the UTC instants of the mailbox's midnights: take the local date. */
+  all_day: boolean;
+  location: string | null;
+  organizer: Party | null;
+  mine: Mine;
+  cancelled: boolean;
+}
+
+export interface Failed {
+  account_id: string;
+  error: { kind: string; message: string };
+}
+
+export interface Week {
+  events: Event[];
+  /** Mailboxes that did not answer; the meetings of the others are in `events`. */
+  failed: Failed[];
+}
+
+/** The meetings of every Exchange mailbox between `from` and `to`, unix seconds. */
+export function weekEvents(ctx: PluginContext, from: number, to: number): Promise<Week> {
+  return ctx.backend<Week>("calendar_events", { from, to });
+}

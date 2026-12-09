@@ -159,6 +159,7 @@ const COMMANDS: &[&str] = &[
     "mcp_sent",
     "mcp_keys",
     "mcp_answer",
+    "calendar_events",
 ];
 
 #[allow(

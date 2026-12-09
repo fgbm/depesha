@@ -100,6 +100,8 @@ pub struct AppState {
     pub signatures: depesha_core::dkim::Verifier,
     /// The agent server and its journal.
     pub mcp: crate::mcp::Service,
+    /// The calendar's sessions with the Exchange mailboxes.
+    pub calendar: crate::calendar::Service,
 }
 
 /// The newest `message_open` sequence per window (its label), for cancelling a body load

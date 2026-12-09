@@ -357,7 +357,8 @@ fn no_answer() -> Error {
     Error::Said(Say::EwsEmptyAnswer)
 }
 
-pub(crate) fn parse(text: &str) -> Result<Document<'_>> {
+/// An answer's XML; text that is not XML is a protocol error.
+pub fn parse(text: &str) -> Result<Document<'_>> {
     Document::parse(text).map_err(|e| Error::Protocol(format!("EWS XML: {e}")))
 }
 
@@ -408,7 +409,7 @@ fn back_off(n: Node) -> Option<std::time::Duration> {
 }
 
 /// Every `*ResponseMessage` of the answer, an error for those that failed.
-pub(crate) fn responses<'a, 'i>(doc: &'a Document<'i>) -> Vec<Result<Node<'a, 'i>>> {
+pub fn responses<'a, 'i>(doc: &'a Document<'i>) -> Vec<Result<Node<'a, 'i>>> {
     doc.descendants()
         .filter(|n| n.is_element() && n.tag_name().name().ends_with("ResponseMessage"))
         .map(|n| match n.attribute("ResponseClass") {
@@ -423,28 +424,32 @@ pub(crate) fn responses<'a, 'i>(doc: &'a Document<'i>) -> Vec<Result<Node<'a, 'i
 }
 
 /// The only response message, or its error.
-pub(crate) fn single<'a, 'i>(doc: &'a Document<'i>) -> Result<Node<'a, 'i>> {
+pub fn single<'a, 'i>(doc: &'a Document<'i>) -> Result<Node<'a, 'i>> {
     responses(doc).into_iter().next().ok_or_else(no_answer)?
 }
 
-pub(crate) fn child<'a, 'i>(n: Node<'a, 'i>, name: &str) -> Option<Node<'a, 'i>> {
+/// The first child element of this local name, whatever its namespace prefix.
+pub fn child<'a, 'i>(n: Node<'a, 'i>, name: &str) -> Option<Node<'a, 'i>> {
     n.children().find(|c| c.is_element() && c.tag_name().name() == name)
 }
 
-pub(crate) fn children<'a, 'i: 'a>(n: Node<'a, 'i>, name: &'a str) -> impl Iterator<Item = Node<'a, 'i>> + 'a {
+pub fn children<'a, 'i: 'a>(n: Node<'a, 'i>, name: &'a str) -> impl Iterator<Item = Node<'a, 'i>> + 'a {
     n.children()
         .filter(move |c| c.is_element() && c.tag_name().name() == name)
 }
 
-pub(crate) fn desc<'a, 'i>(n: Node<'a, 'i>, name: &str) -> Option<Node<'a, 'i>> {
+/// The first element of this local name at any depth below `n`.
+pub fn desc<'a, 'i>(n: Node<'a, 'i>, name: &str) -> Option<Node<'a, 'i>> {
     n.descendants().find(|c| c.is_element() && c.tag_name().name() == name)
 }
 
-pub(crate) fn text<'a>(n: Node<'a, '_>, name: &str) -> Option<&'a str> {
+/// The text of the child element of this local name.
+pub fn text<'a>(n: Node<'a, '_>, name: &str) -> Option<&'a str> {
     child(n, name).and_then(|c| c.text())
 }
 
-pub(crate) fn escape(s: &str) -> String {
+/// Text safe in XML content and attribute values.
+pub fn escape(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for ch in s.chars() {
         match ch {

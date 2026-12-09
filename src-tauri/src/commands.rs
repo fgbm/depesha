@@ -2575,6 +2575,12 @@ pub fn mcp_answer(state: St<'_>, id: u64, allow: bool) -> bool {
     crate::mcp::answer(&state, id, allow)
 }
 
+/// `from` and `to` are unix seconds.
+#[tauri::command]
+pub async fn calendar_events(state: St<'_>, from: i64, to: i64) -> CmdResult<crate::calendar::Week> {
+    crate::calendar::events(&state, from, to).await
+}
+
 /// Does what follows a change of the settings: the language, the autostart, the event and the
 /// offline window. The settings themselves are already saved (under the lock).
 pub(crate) fn apply_side_effects(state: &AppState, before: Settings, settings: Settings) {

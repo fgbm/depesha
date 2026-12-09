@@ -1,0 +1,36 @@
+//! The calendar of Depesha: meetings are not mail, so they live outside the mail core.
+
+pub mod ews;
+
+use depesha_core::calendar::{Party, Wall};
+use serde::Serialize;
+
+/// A meeting of a mailbox's calendar in the window asked for.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub struct Event {
+    pub account_id: String,
+    /// EWS `ItemId`; for a repeated meeting, of this occurrence.
+    pub id: String,
+    pub uid: Option<String>,
+    pub title: String,
+    pub start: Wall,
+    pub end: Wall,
+    pub all_day: bool,
+    pub location: Option<String>,
+    pub organizer: Option<Party>,
+    pub mine: Mine,
+    pub cancelled: bool,
+}
+
+/// What the mailbox's owner is to the meeting: its organizer, or what they answered the invitation with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Mine {
+    Organizer,
+    Unanswered,
+    Accepted,
+    Tentative,
+    Declined,
+    Unknown,
+}

@@ -1,4 +1,5 @@
 mod background;
+mod calendar;
 mod commands;
 mod config;
 mod desktop_notify;
@@ -236,6 +237,7 @@ pub fn run() {
                 connect_timeout_streak: Default::default(),
                 signatures: Default::default(),
                 mcp: Default::default(),
+                calendar: Default::default(),
             });
             app.manage(state.clone());
             state.apply_language();
@@ -492,6 +494,7 @@ pub fn run() {
             commands::mcp_sent,
             commands::mcp_keys,
             commands::mcp_answer,
+            commands::calendar_events,
         ])
         .build(context())
         .expect("error while running Depesha")
@@ -659,6 +662,7 @@ mod tests {
             "mcp_sent",
             "mcp_keys",
             "mcp_answer",
+            "calendar_events",
         ] {
             assert!(commands.contains(denied), "{denied} is not a command");
             assert!(!message.contains(denied), "a letter's window may call {denied}");

@@ -171,6 +171,7 @@
     "allow-mcp-drafted",
     "allow-mcp-sent",
     "allow-mcp-keys",
-    "allow-mcp-answer"
+    "allow-mcp-answer",
+    "allow-calendar-events"
   ]
 }
