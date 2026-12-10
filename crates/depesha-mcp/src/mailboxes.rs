@@ -13,8 +13,8 @@ use crate::{
     settings::{NOTHING_CHANGED, either},
 };
 
-const LABEL_MOST: usize = 60;
-const NAME_MOST: usize = 100;
+pub(crate) const LABEL_MOST: usize = 60;
+pub(crate) const NAME_MOST: usize = 100;
 // As `large_mb` of the settings allows: 10 TiB.
 const LIMIT_MOST: u64 = 10_485_760;
 const FORMATS: [&str; 3] = ["plain", "html", "markdown"];
@@ -26,7 +26,6 @@ letter_view, waiting, trust_by_address, quota_warn and quota_limit_mb.";
 const NO_WAITING_PART: &str = "waiting needs park, folder or stop_to_archive.";
 const NO_WAITING_FOLDER: &str = "waiting.folder must be a folder of this mailbox without a role, by its name from \
 list_mailboxes, or empty for the default one.";
-const ONLY_IN_DEPESHA: &str = "(changed only in Depesha)";
 
 #[derive(Deserialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
@@ -77,13 +76,17 @@ fn refused(why: &str) -> String {
     format!("{why} {NOTHING_CHANGED}")
 }
 
-// One line without invisible characters, of up to `most` characters.
-fn one_line(wanted: &str, name: &str, most: usize) -> Result<String, String> {
+// One line without invisible characters, of up to `most` characters; the error is the bare reason.
+pub(crate) fn bounded(wanted: &str, name: &str, most: usize) -> Result<String, String> {
     let line = visible::line(wanted);
     if line.chars().count() > most {
-        return Err(refused(&format!("{name} must be at most {most} characters.")));
+        return Err(format!("{name} must be at most {most} characters."));
     }
     Ok(line)
+}
+
+fn one_line(wanted: &str, name: &str, most: usize) -> Result<String, String> {
+    bounded(wanted, name, most).map_err(|why| refused(&why))
 }
 
 // `#rrggbb` in lowercase, or "" for `none`.
@@ -181,7 +184,7 @@ fn or_app(value: &str) -> String {
     }
 }
 
-fn own_lines(own: &MailboxOwn, attachments_dir: &str) -> String {
+fn own_lines(own: &MailboxOwn) -> String {
     let color = if own.color.is_empty() {
         "none".to_owned()
     } else {
@@ -268,11 +271,6 @@ fn own_lines(own: &MailboxOwn, attachments_dir: &str) -> String {
     for (name, value, what, allowed) in lines {
         out.push_str(&format!("{name}: {value} — {what}; allowed: {allowed}\n"));
     }
-    out.push_str(&format!(
-        "attachments_dir: {} {ONLY_IN_DEPESHA} — where attachments are saved without asking; empty follows the \
-         settings\n",
-        quoted(attachments_dir)
-    ));
     out
 }
 
@@ -299,7 +297,11 @@ fn link_lines(view: &MailboxView) -> String {
         Some(false) => "not saved",
         None => "unknown, the keyring could not be read",
     };
-    let mut out = format!("Connection {ONLY_IN_DEPESHA}:\n");
+    let changed_by = match view.link {
+        MailboxLink::Browser { .. } => "changed only in Depesha",
+        MailboxLink::Password { .. } | MailboxLink::Exchange { .. } => "change_mailbox_sign_in changes it",
+    };
+    let mut out = format!("Connection ({changed_by}):\n");
     let (kind, servers, secret) = match &view.link {
         MailboxLink::Password { imap, smtp } => (
             "IMAP and SMTP with a password".to_owned(),
@@ -345,7 +347,7 @@ fn shown(view: &MailboxView) -> String {
     format!(
         "Mailbox {}.\n\n{}\n{}\n{}",
         letters::field(&view.address),
-        own_lines(&view.own, &view.attachments_dir),
+        own_lines(&view.own),
         link_lines(view),
         state_line(view)
     )
@@ -494,7 +496,6 @@ mod tests {
                 quota_warn: true,
                 ..MailboxOwn::default()
             },
-            attachments_dir: String::new(),
             link: MailboxLink::Password {
                 imap: ServerConfig::new("imap.example.org", 993, Security::Tls),
                 smtp: ServerConfig::new("smtp.example.org", 587, Security::StartTls),
@@ -533,10 +534,8 @@ mod tests {
              quota_warn: true — warn when the mailbox fills up, at the levels of the settings; allowed: true or \
              false\n\
              quota_limit_mb: 0 — megabytes the warnings count from; 0 takes the server's quota; allowed: a whole \
-             number from 0 to 10485760\n\
-             attachments_dir: \"\" (changed only in Depesha) — where attachments are saved without asking; empty \
-             follows the settings\n\n\
-             Connection (changed only in Depesha):\n\
+             number from 0 to 10485760\n\n\
+             Connection (change_mailbox_sign_in changes it):\n\
              kind: IMAP and SMTP with a password\naddress: a@example.org\nlogin: a\n\
              IMAP: imap.example.org:993 tls\nSMTP: smtp.example.org:587 starttls\npassword: saved\n\n\
              State: online"
@@ -556,7 +555,7 @@ mod tests {
         browser.error = Some("The sign-in\u{202E} has expired".into());
         let text = shown(&browser);
         assert!(
-            text.contains("kind: sign-in through the browser with Google\n"),
+            text.contains("\nConnection (changed only in Depesha):\nkind: sign-in through the browser with Google\n"),
             "{text}"
         );
         assert!(text.contains("\nsign-in: not saved\n"), "{text}");
@@ -575,7 +574,8 @@ mod tests {
         let text = shown(&exchange);
         assert!(
             text.contains(
-                "kind: Exchange with a password\naddress: a@example.org\nlogin: a\n\
+                "Connection (change_mailbox_sign_in changes it):\nkind: Exchange with a password\naddress: \
+                 a@example.org\nlogin: a\n\
                  Exchange: https://mail.example.org/EWS/Exchange.asmx\npassword: unknown, the keyring could not be \
                  read\n"
             ),

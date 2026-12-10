@@ -19,10 +19,11 @@ use depesha_core::{
     store::{LetterId, MessageRow, NewMessage, Reader, Store},
 };
 use depesha_mcp::{
-    BoxFuture, Call, CancellationToken, Change, Changed, Client, Drafted, Grant, Host, Mailbox, MailboxChange,
-    MailboxDone, MailboxLink, MailboxOwn, MailboxSignatures, MailboxState, MailboxView, NewLetter, NotDone, Right,
-    RuleChange, RuleDone, RuleView, Sender, Sent, Server, SettingsChange, SettingsDone, SettingsView, SignatureChange,
-    SignatureDone, SignatureView, SignatureWrite, builtin_plugins, hash, no_signature,
+    BoxFuture, Call, CancellationToken, Change, Changed, Client, Drafted, Grant, Host, Mailbox, MailboxAdded,
+    MailboxChange, MailboxDone, MailboxLink, MailboxOwn, MailboxSignatures, MailboxState, MailboxView, NewLetter,
+    NewMailbox, NewServers, NotDone, Right, RuleChange, RuleDone, RuleView, Sender, Sent, Server, SettingsChange,
+    SettingsDone, SettingsView, SignInChange, SignatureChange, SignatureDone, SignatureView, SignatureWrite,
+    builtin_plugins, hash, no_signature,
 };
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
@@ -102,6 +103,14 @@ pub struct Fake {
     pub mailbox_changes: Mutex<Vec<(String, MailboxChange)>>,
     /// The answer of `change_mailbox`; `None`: every field given changed, as action 8.
     pub mailbox_done: Mutex<Option<Result<MailboxDone, String>>>,
+    /// What `add_mailbox` was asked: the client, the mailbox.
+    pub mailbox_adds: Mutex<Vec<(String, NewMailbox)>>,
+    /// The answer of `add_mailbox`; `None`: added as `new-1`.
+    pub mailbox_added: Mutex<Option<Result<MailboxAdded, String>>>,
+    /// What `change_sign_in` was asked: the client, the change.
+    pub sign_ins: Mutex<Vec<(String, SignInChange)>>,
+    /// The answer of `change_sign_in`; `None`: changed.
+    pub signed_in: Mutex<Option<Result<(), String>>>,
     _dir: tempfile::TempDir,
 }
 
@@ -118,7 +127,6 @@ pub fn mailbox_view(id: &str) -> MailboxView {
     let mut view = MailboxView {
         address: format!("{id}@example.org"),
         own,
-        attachments_dir: String::new(),
         link: MailboxLink::Password {
             imap: ServerConfig::new("imap.example.org", 993, Security::Tls),
             smtp: ServerConfig::new("smtp.example.org", 465, Security::Tls),
@@ -329,6 +337,10 @@ impl Fake {
             mailbox_reads: Mutex::new(Vec::new()),
             mailbox_changes: Mutex::new(Vec::new()),
             mailbox_done: Mutex::new(None),
+            mailbox_adds: Mutex::new(Vec::new()),
+            mailbox_added: Mutex::new(None),
+            sign_ins: Mutex::new(Vec::new()),
+            signed_in: Mutex::new(None),
             _dir: dir,
         })
     }
@@ -636,6 +648,22 @@ impl Host for Fake {
             .lock()
             .unwrap()
             .push((client.client_id.clone(), change));
+        Box::pin(async move { answer })
+    }
+    fn add_mailbox(&self, client: &Grant, new: NewMailbox) -> BoxFuture<Result<MailboxAdded, String>> {
+        let answer = self.mailbox_added.lock().unwrap().clone().unwrap_or_else(|| {
+            Ok(MailboxAdded {
+                account_id: "new-1".into(),
+                address: new.email.clone(),
+                exchange: matches!(new.servers, NewServers::Exchange { .. }),
+            })
+        });
+        self.mailbox_adds.lock().unwrap().push((client.client_id.clone(), new));
+        Box::pin(async move { answer })
+    }
+    fn change_sign_in(&self, client: &Grant, change: SignInChange) -> BoxFuture<Result<(), String>> {
+        let answer = self.signed_in.lock().unwrap().clone().unwrap_or(Ok(()));
+        self.sign_ins.lock().unwrap().push((client.client_id.clone(), change));
         Box::pin(async move { answer })
     }
     fn sender(&self, row: &MessageRow, _raw: &[u8]) -> Sender {

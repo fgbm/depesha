@@ -298,6 +298,17 @@ pub fn account_patch_own(state: St<'_>, id: String, patch: OwnPatch) -> CmdResul
 #[tauri::command]
 pub async fn account_save(
     state: St<'_>,
+    account: Account,
+    password: Option<String>,
+    grant: Option<String>,
+) -> CmdResult<Account> {
+    save_login(state.inner(), account, password, grant).await
+}
+
+// Saves a mailbox with its login as its page does, and starts its worker anew; an empty id makes a new mailbox.
+// An agent's new mailbox and its changed sign-in go through here too.
+pub(crate) async fn save_login(
+    state: &Arc<AppState>,
     mut account: Account,
     password: Option<String>,
     grant: Option<String>,
@@ -332,7 +343,7 @@ pub async fn account_save(
     }
     let stored = state.accounts().into_iter().find(|a| a.id == account.id);
     let before = stored.as_ref().map(|a| a.attachments_dir.clone()).unwrap_or_default();
-    check_save_folder(&state, &before, &account.attachments_dir)?;
+    check_save_folder(state, &before, &account.attachments_dir)?;
     // The addresses the mailbox has on its server are the server's word, which the page never
     // carries: kept as they are, unless the login changed to what may be another mailbox, whose
     // addresses the mailbox's worker asks for with its first pass (0.8.13, ступень 4).
@@ -358,7 +369,7 @@ pub async fn account_save(
         }
     }
     state.save_account(account.clone())?;
-    let worker = worker::spawn(state.inner().clone(), account.clone());
+    let worker = worker::spawn(state.clone(), account.clone());
     state.set_worker(&account.id, Some(worker));
     Ok(account)
 }

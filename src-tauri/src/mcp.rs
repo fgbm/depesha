@@ -10,9 +10,10 @@ use depesha_core::domain::FolderRole;
 use depesha_core::store::{MessageRow, Reader};
 use depesha_core::{Error, ErrorKind, message};
 use depesha_mcp::{
-    BoxFuture, Call, CancellationToken, Change, Changed, Client, Drafted, Grant, Host, Mailbox, MailboxChange,
-    MailboxDone, MailboxView, NewLetter, NotDone, Outcome, PLUGIN, Right, RuleChange, RuleDone, Sender, Sent, SentTo,
-    Server, SetNote, SettingsChange, SettingsDone, SettingsView, SignatureDone, SignatureWrite,
+    BoxFuture, Call, CancellationToken, Change, Changed, Client, Drafted, Grant, Host, Mailbox, MailboxAdded,
+    MailboxChange, MailboxDone, MailboxView, NewLetter, NewMailbox, NotDone, Outcome, PLUGIN, Right, RuleChange,
+    RuleDone, Sender, Sent, SentTo, Server, SetNote, SettingsChange, SettingsDone, SettingsView, SignInChange,
+    SignatureDone, SignatureWrite,
 };
 use serde::Serialize;
 use tauri::{AppHandle, Manager};
@@ -31,6 +32,7 @@ mod questions;
 mod rules;
 mod sending;
 mod settings;
+mod sign_in;
 mod signatures;
 
 pub use drafts::DraftCopy;
@@ -52,6 +54,7 @@ pub struct Service {
     sends: sending::Sends,
     ask_last: std::sync::atomic::AtomicU64,
     questions: Mutex<questions::Questions>,
+    tries: Mutex<sign_in::Tries>,
 }
 
 struct Running {
@@ -431,6 +434,14 @@ impl Host for AppHost {
 
     fn change_mailbox(&self, client: &Grant, change: MailboxChange) -> BoxFuture<Result<MailboxDone, String>> {
         Box::pin(mailboxes::change(self.app.clone(), client.clone(), change))
+    }
+
+    fn add_mailbox(&self, client: &Grant, new: NewMailbox) -> BoxFuture<Result<MailboxAdded, String>> {
+        Box::pin(sign_in::add_mailbox(self.app.clone(), client.clone(), new))
+    }
+
+    fn change_sign_in(&self, client: &Grant, change: SignInChange) -> BoxFuture<Result<(), String>> {
+        Box::pin(sign_in::change_sign_in(self.app.clone(), client.clone(), change))
     }
 
     fn sender(&self, row: &MessageRow, raw: &[u8]) -> Sender {
@@ -883,6 +894,35 @@ mod tests {
                 "what": "mailbox", "mailbox": "a@example.org", "fields": ["label", "waiting"],
                 "action": 7, "client": "Agent"
             })
+        );
+    }
+
+    #[test]
+    fn an_added_mailbox_and_a_sign_in_are_journaled_by_their_address_and_field_names() {
+        let mut added = entry(5);
+        added.tool = "add_mailbox".into();
+        added.mailbox = Some("new-1".into());
+        added.set = Some(SetNote::MailboxAdded {
+            mailbox: "new@example.org".into(),
+        });
+        assert_eq!(
+            serde_json::to_value(&added).unwrap(),
+            serde_json::json!({
+                "id": 0, "at": 5, "client": "c", "tool": "add_mailbox", "mailbox": "new-1", "letters": 0,
+                "outcome": "done", "undo": null, "to": null,
+                "set": { "what": "mailbox_added", "mailbox": "new@example.org" }
+            })
+        );
+        let mut signed = entry(5);
+        signed.tool = "change_mailbox_sign_in".into();
+        signed.mailbox = Some("a".into());
+        signed.set = Some(SetNote::MailboxSignIn {
+            mailbox: "a@example.org".into(),
+            fields: vec!["password".into(), "username".into()],
+        });
+        assert_eq!(
+            serde_json::to_value(&signed).unwrap()["set"],
+            serde_json::json!({ "what": "mailbox_sign_in", "mailbox": "a@example.org", "fields": ["password", "username"] })
         );
     }
 

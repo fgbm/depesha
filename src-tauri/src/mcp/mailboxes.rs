@@ -20,7 +20,7 @@ use crate::error::CmdError;
 use crate::state::{AccountState, AccountStatus, AppState, lock};
 
 const NO_RIGHT: &str = "The mailboxes need their own right. Nothing was changed.";
-const NO_MAILBOX: &str = "No such mailbox, or you may not see it. Call list_mailboxes.";
+pub(super) const NO_MAILBOX: &str = "No such mailbox, or you may not see it. Call list_mailboxes.";
 const NOT_SAVED: &str = "The mailbox could not be saved. Nothing was changed.";
 // The own fields by the names of the tool's arguments and of `OwnPatch`, in the order of the arguments.
 const FIELDS: [&str; 10] = [
@@ -236,7 +236,6 @@ fn view_of(account: &Account, secret_saved: Option<bool>, status: Option<&Accoun
             quota_warn: account.quota_warn,
             quota_limit_mb: account.quota_limit_mb,
         },
-        attachments_dir: account.attachments_dir.clone(),
         link: link_of(account),
         login: account.username.clone(),
         secret_saved,

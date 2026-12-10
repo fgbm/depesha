@@ -1,11 +1,12 @@
-use std::{future::Future, pin::Pin, sync::Arc, time::Duration};
+use std::{borrow::Cow, fmt, future::Future, pin::Pin, sync::Arc, time::Duration};
 
 use depesha_core::{
     account::{OAuthProvider, ServerConfig, Waiting},
     domain::Addr,
     store::{MessageRow, Reader},
 };
-use serde::Serialize;
+use rmcp::schemars::{JsonSchema, Schema, SchemaGenerator};
+use serde::{Deserialize, Deserializer, Serialize, de};
 use serde_json::{Map, Value};
 use tokio_util::sync::CancellationToken;
 
@@ -74,6 +75,123 @@ pub trait Host: Send + Sync + 'static {
     fn read_mailbox(&self, client: &Grant, account_id: String) -> BoxFuture<Result<MailboxView, String>>;
     /// Sets the own fields of a mailbox the server has checked, all of them or none, and answers which really changed.
     fn change_mailbox(&self, client: &Grant, change: MailboxChange) -> BoxFuture<Result<MailboxDone, String>>;
+    /// Adds a mailbox that signs in with a password, only after its server lets it in, and gives it to the client;
+    /// the error is a phrase for the agent.
+    fn add_mailbox(&self, client: &Grant, new: NewMailbox) -> BoxFuture<Result<MailboxAdded, String>>;
+    /// Changes how a mailbox of the client signs in, only after its server lets it in; the error is a phrase for the
+    /// agent.
+    fn change_sign_in(&self, client: &Grant, change: SignInChange) -> BoxFuture<Result<(), String>>;
+}
+
+/// A password an agent typed: it has no `Serialize` and no `Display`, and its `Debug` hides it.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Password(String);
+
+impl Password {
+    pub fn new(text: impl Into<String>) -> Self {
+        Self(text.into())
+    }
+
+    /// The text itself, only for the keyring and the login.
+    pub fn reveal(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Debug for Password {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Password(hidden)")
+    }
+}
+
+// A plain string to the agent: the words above are not for it.
+impl JsonSchema for Password {
+    fn inline_schema() -> bool {
+        true
+    }
+
+    fn schema_name() -> Cow<'static, str> {
+        "Password".into()
+    }
+
+    fn json_schema(generator: &mut SchemaGenerator) -> Schema {
+        String::json_schema(generator)
+    }
+}
+
+// Through `Value`: an error of serde would quote a number or a list given as the password.
+impl<'de> Deserialize<'de> for Password {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        match Value::deserialize(deserializer)? {
+            Value::String(text) => Ok(Self(text)),
+            _ => Err(de::Error::custom("password must be text")),
+        }
+    }
+}
+
+/// A mailbox an agent adds, with its values checked; the host finds what is left out.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NewMailbox {
+    pub email: String,
+    pub password: Password,
+    /// One line of up to 100 characters; empty takes the address.
+    pub display_name: String,
+    /// One line of up to 60 characters; empty shows the address.
+    pub label: String,
+    /// `None` takes what the detection of the servers gives, else the address.
+    pub username: Option<String>,
+    pub servers: NewServers,
+}
+
+/// Where a new mailbox finds its servers.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NewServers {
+    /// By its address, as the window finds them.
+    Found,
+    /// IMAP and SMTP as the agent gave them, each with encryption.
+    Given { imap: ServerConfig, smtp: ServerConfig },
+    /// Exchange Web Services, found from this host or URL, or by the address when `None`.
+    Exchange { server: Option<String> },
+}
+
+/// A mailbox that was added; the client has it at once.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MailboxAdded {
+    pub account_id: String,
+    pub address: String,
+    pub exchange: bool,
+}
+
+/// A new sign-in for a mailbox of the client, with its values checked; `None` keeps a part as it is.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SignInChange {
+    pub account_id: String,
+    /// Left out, Depesha tries the one in the keyring.
+    pub password: Option<Password>,
+    pub username: Option<String>,
+    /// With encryption.
+    pub imap: Option<ServerConfig>,
+    /// With encryption.
+    pub smtp: Option<ServerConfig>,
+    /// A host or URL an Exchange mailbox finds its server from again.
+    pub exchange_server: Option<String>,
+}
+
+impl SignInChange {
+    /// The names of the arguments given, in the order of the tool's arguments; never a value.
+    pub fn fields(&self) -> Vec<String> {
+        [
+            ("password", self.password.is_some()),
+            ("username", self.username.is_some()),
+            ("imap", self.imap.is_some()),
+            ("smtp", self.smtp.is_some()),
+            ("exchange_server", self.exchange_server.is_some()),
+        ]
+        .into_iter()
+        .filter(|(_, given)| *given)
+        .map(|(name, _)| name.to_owned())
+        .collect()
+    }
 }
 
 /// What an agent with `Right::Mailboxes` may see of one of its mailboxes: no password and no token.
@@ -81,8 +199,6 @@ pub trait Host: Send + Sync + 'static {
 pub struct MailboxView {
     pub address: String,
     pub own: MailboxOwn,
-    /// Where attachments are saved without asking, which only the user changes; empty follows the settings.
-    pub attachments_dir: String,
     pub link: MailboxLink,
     pub login: String,
     /// Whether the keyring holds the password or the sign-in token; `None` when the keyring could not be read.
@@ -322,6 +438,16 @@ pub enum SetNote {
         /// An email, not an id: the journal shows it as it is.
         mailbox: String,
         /// The names of the arguments whose value changed.
+        fields: Vec<String>,
+    },
+    MailboxAdded {
+        /// An email, not an id: the journal shows it as it is.
+        mailbox: String,
+    },
+    MailboxSignIn {
+        /// An email, not an id: the journal shows it as it is.
+        mailbox: String,
+        /// The names of the arguments given; a password is named, never shown.
         fields: Vec<String>,
     },
 }
