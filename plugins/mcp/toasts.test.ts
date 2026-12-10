@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { PluginContext } from "@depesha/plugin-api";
 import { sayIn } from "./fixtures";
 import { i18n } from "../../src/lib/i18n.svelte";
-import { follow, undo, type Moved } from "./toasts";
+import { follow, undo, type Changed, type Moved } from "./toasts";
 
 // As the core gives them: a folder with a role keeps the server's name in `display_name`.
 const FOLDERS = [
@@ -120,6 +120,60 @@ describe("the toast about letters deleted permanently", () => {
 
   it("speaks English", () => {
     expect([1, 2].map((n) => erased(n, "en")[0])).toEqual(["Codex deleted 1 letter permanently", "Codex deleted 2 letters permanently"]);
+  });
+});
+
+describe("the toast about a change of the settings", () => {
+  const told = (c: Changed, lang: "ru" | "en" = "ru") => {
+    follow(ctxOf(lang));
+    handlers["mcp-set"]!(c);
+    return toast.mock.calls.at(-1)!;
+  };
+  const settings = (keys: string[], plugins: { id: string; on: boolean }[] = [], action: number | null = 3): Changed => ({ action, client: "Codex", what: "settings", settings: keys, plugins });
+  const signature = (change: "added" | "changed" | "deleted"): Changed => ({ action: 3, client: "Codex", what: "signature", mailbox: "ivan@example.com", name: "Работа", change });
+
+  it("names one setting, or several with the plugins switched", () => {
+    expect(told(settings(["threads"]))[0]).toBe("Codex изменил настройку: «Собирать переписку в цепочки»");
+    expect(told(settings(["threads", "dnd_until"], [{ id: "typography", on: true }]))[0]).toBe(
+      "Codex изменил настройки: «Собирать переписку в цепочки», «Не беспокоить», плагин «Типографика» включён",
+    );
+    expect(told(settings([], [{ id: "snooze", on: false }]))[0]).toBe("Codex изменил настройку: плагин «Отложить» выключен");
+  });
+
+  it("shows a setting or plugin without a name as its key or id", () => {
+    expect(told(settings(["no_such"]))[0]).toBe("Codex изменил настройку: «no_such»");
+    expect(told(settings([], [{ id: "nope", on: true }]))[0]).toBe("Codex изменил настройку: плагин «nope» включён");
+  });
+
+  it("names the signature and how it changed", () => {
+    expect((["added", "changed", "deleted"] as const).map((c) => told(signature(c))[0])).toEqual([
+      "Codex добавил подпись «Работа»",
+      "Codex изменил подпись «Работа»",
+      "Codex удалил подпись «Работа»",
+    ]);
+  });
+
+  it("names the contact whose rule changed", () => {
+    expect(told({ action: 3, client: "Codex", what: "rule", email: "anna@example.org" })[0]).toBe("Codex изменил правило контакта anna@example.org");
+  });
+
+  it("speaks English", () => {
+    expect(told(settings(["threads"], [{ id: "typography", on: true }]), "en")[0]).toBe("Codex changed settings: “Group mail into conversations”, plugin “Typography” switched on");
+    expect(told(signature("deleted"), "en")[0]).toBe("Codex deleted the signature “Работа”");
+  });
+
+  it("takes the change back with «Отменить», and has no button without an action", async () => {
+    const [, options] = told(settings(["threads"], [], 11));
+    expect(options.action.label).toBe("Отменить");
+    options.action.run();
+    await vi.waitFor(() => expect(backend).toHaveBeenCalledWith("mcp_undo", { id: 11 }));
+    expect(told(settings(["threads"], [], null))[1]).toBeUndefined();
+  });
+
+  it("is not made in the window of a letter", () => {
+    main = false;
+    follow(ctxOf());
+    expect(handlers["mcp-set"]).toBeUndefined();
   });
 });
 

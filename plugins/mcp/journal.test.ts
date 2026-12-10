@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { ago, mailboxName, result, what, type Entry } from "./journal";
 import { say, sayIn } from "./fixtures";
 
-const entry = (tool: string, letters = 0): Entry => ({ id: 1, at: 0, client: "Codex", tool, mailbox: "a", letters, outcome: "done", undo: null, to: null });
+const entry = (tool: string, letters = 0): Entry => ({ id: 1, at: 0, client: "Codex", tool, mailbox: "a", letters, outcome: "done", undo: null, to: null, set: null });
 
 describe("what an agent did", () => {
   it("names each tool in words", () => {
@@ -112,6 +112,54 @@ describe("what an agent did with a letter to send", () => {
       "sent a letter",
       "wanted to send a letter",
       "tried to send a letter",
+    ]);
+  });
+});
+
+describe("what an agent did with the settings", () => {
+  const changed = (tool: string, set: Entry["set"], lang = say) => what({ ...entry(tool), set }, lang);
+  const settings = (keys: string[], plugins: { id: string; on: boolean }[] = []): Entry["set"] => ({ what: "settings", settings: keys, plugins });
+  const signature = (change: "added" | "changed" | "deleted"): Entry["set"] => ({ what: "signature", mailbox: "ivan@example.com", name: "Работа", change });
+
+  it("says it read them", () => {
+    expect([what(entry("read_settings"), say), what(entry("read_settings"), sayIn("en") as unknown as typeof say)]).toEqual(["прочитал настройки", "read the settings"]);
+  });
+
+  it("names the settings and plugins it changed", () => {
+    expect(changed("change_settings", settings(["threads"]))).toBe("изменил настройку: «Собирать переписку в цепочки»");
+    expect(changed("change_settings", settings(["threads", "dnd_until"], [{ id: "typography", on: true }]))).toBe(
+      "изменил настройки: «Собирать переписку в цепочки», «Не беспокоить», плагин «Типографика» включён",
+    );
+    expect(changed("change_settings", settings([], [{ id: "snooze", on: false }]))).toBe("изменил настройку: плагин «Отложить» выключен");
+    expect(changed("change_settings", settings(["no_such"], [{ id: "nope", on: true }]))).toBe("изменил настройки: «no_such», плагин «nope» включён");
+  });
+
+  it("words a change of the settings that did not happen", () => {
+    expect([changed("change_settings", null), changed("change_settings", null, sayIn("en") as unknown as typeof say)]).toEqual(["менял настройки", "tried to change settings"]);
+  });
+
+  it("names the signature it added, changed or deleted", () => {
+    expect([changed("write_signature", signature("added")), changed("write_signature", signature("changed")), changed("delete_signature", signature("deleted"))]).toEqual([
+      "добавил подпись «Работа»",
+      "изменил подпись «Работа»",
+      "удалил подпись «Работа»",
+    ]);
+    expect([changed("write_signature", null), changed("delete_signature", null)]).toEqual(["менял подпись", "удалял подпись"]);
+  });
+
+  it("names the contact whose rule it changed", () => {
+    expect([changed("set_contact_rule", { what: "rule", email: "anna@example.org" }), changed("set_contact_rule", null)]).toEqual([
+      "изменил правило контакта anna@example.org",
+      "менял правило контакта",
+    ]);
+  });
+
+  it("speaks English", () => {
+    const en = sayIn("en") as unknown as typeof say;
+    expect(changed("change_settings", settings(["threads"], [{ id: "typography", on: false }]), en)).toBe("changed settings: “Group mail into conversations”, plugin “Typography” switched off");
+    expect([changed("write_signature", signature("added"), en), changed("set_contact_rule", { what: "rule", email: "anna@example.org" }, en)]).toEqual([
+      "added the signature “Работа”",
+      "changed the contact rule for anna@example.org",
     ]);
   });
 });

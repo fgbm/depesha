@@ -2,24 +2,27 @@ import type { PluginContext, Text } from "@depesha/plugin-api";
 import type { Entry } from "./journal";
 import { S } from "./strings";
 
-export type Right = "read" | "order" | "drafts" | "others_drafts" | "send" | "delete_forever";
+export type Right = "read" | "order" | "drafts" | "others_drafts" | "send" | "delete_forever" | "settings";
 
 // The order of the form; the backend lists a client's rights in the same order.
 // A `danger` group stands after the «Опасное» line; a group is on only with the one it `needs`.
-export const RIGHTS: { id: Right; name: Text; note: Text; danger?: boolean; needs?: Right }[] = [
+// `inList` names a group inside a list where a lowered first letter would spoil a proper noun.
+export const RIGHTS: { id: Right; name: Text; note: Text; danger?: boolean; needs?: Right; inList?: Text }[] = [
   { id: "read", name: S.rightRead, note: S.rightReadNote },
   { id: "order", name: S.rightOrder, note: S.rightOrderNote },
   { id: "drafts", name: S.rightDrafts, note: S.rightDraftsNote },
   { id: "others_drafts", name: S.rightOthersDrafts, note: S.rightOthersDraftsNote, danger: true, needs: "drafts" },
   { id: "send", name: S.rightSend, note: S.rightSendNote, danger: true, needs: "drafts" },
   { id: "delete_forever", name: S.rightForever, note: S.rightForeverNote, danger: true },
+  { id: "settings", name: S.rightSettings, note: S.rightSettingsNote, danger: true, inList: S.rightSettingsInList },
 ];
 
 // Only the first letter goes down: a group name may hold a proper noun.
 export function rightNames(ctx: PluginContext, rights: readonly Right[]): { id: Right; name: string; danger: boolean }[] {
   return RIGHTS.filter((g) => rights.includes(g.id)).map((g, i) => {
     const name = ctx.t(g.name);
-    return { id: g.id, name: i === 0 ? name : name.charAt(0).toLocaleLowerCase(ctx.lang()) + name.slice(1), danger: g.danger === true };
+    const listed = g.inList ? ctx.t(g.inList) : name.charAt(0).toLocaleLowerCase(ctx.lang()) + name.slice(1);
+    return { id: g.id, name: i === 0 ? name : listed, danger: g.danger === true };
   });
 }
 

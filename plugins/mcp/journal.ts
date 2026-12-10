@@ -1,6 +1,12 @@
 import type { PluginContext, Text } from "@depesha/plugin-api";
 import { S } from "./strings";
 
+// What a call changed apart from the mail; `mailbox` of a signature is its address.
+export type SetNote =
+  | { what: "settings"; settings: string[]; plugins: { id: string; on: boolean }[] }
+  | { what: "signature"; mailbox: string; name: string; change: "added" | "changed" | "deleted" }
+  | { what: "rule"; email: string };
+
 export interface Entry {
   id: number;
   at: number;
@@ -13,9 +19,49 @@ export interface Entry {
   undo: number | null;
   // A sent letter's first recipient and how many others; null for anything else.
   to: { first: string; more: number } | null;
+  // Null for a refused call, a call that changed nothing, or a read.
+  set: SetNote | null;
 }
 
-type Say = Pick<PluginContext, "t" | "plural">;
+type Say = Pick<PluginContext, "t" | "plural" | "settingName" | "pluginName">;
+
+// A toast puts the agent's name in front with `{client}`; the journal has it in a column of its own.
+export interface SetWords {
+  one: Text;
+  many: Text;
+  added: Text;
+  changed: Text;
+  deleted: Text;
+  rule: Text;
+}
+
+const DID_SET: SetWords = { one: S.didSetOne, many: S.didSetMany, added: S.didSigAdded, changed: S.didSigChanged, deleted: S.didSigDeleted, rule: S.didRule };
+
+/** A change of the settings, a signature or a contact rule in words; a setting or plugin without a name stays as its key or id. */
+export function setText(set: SetNote, ctx: Say, words: SetWords, params: Record<string, string> = {}): string {
+  switch (set.what) {
+    case "settings": {
+      const items = [
+        ...set.settings.map((key) => ctx.t(S.setItem, { name: ctx.settingName(key) ?? key })),
+        ...set.plugins.map((p) => ctx.t(p.on ? S.pluginOn : S.pluginOff, { name: ctx.pluginName(p.id) ?? p.id })),
+      ];
+      return ctx.t(items.length === 1 ? words.one : words.many, { ...params, items: items.join(", ") });
+    }
+    case "signature":
+      return ctx.t(words[set.change], { ...params, name: set.name });
+    case "rule":
+      return ctx.t(words.rule, { ...params, email: set.email });
+  }
+}
+
+// What a tool apart from the mail says of a call that changed nothing: a read, a refusal or a no-op.
+const UNCHANGED: Partial<Record<string, Text>> = {
+  read_settings: S.didReadSettings,
+  change_settings: S.didSetNone,
+  write_signature: S.didSigNone,
+  delete_signature: S.didSigDeleteNone,
+  set_contact_rule: S.didRuleNone,
+};
 
 const did = (o: Entry["outcome"]) => o === "done" || o === "allowed";
 const wanted = (o: Entry["outcome"]) => o === "declined" || o === "unanswered";
@@ -35,6 +81,9 @@ function erased(entry: Entry, ctx: Say): string {
 
 /** What an agent did, in words; a tool this list does not know stays as its own name. */
 export function what(entry: Entry, ctx: Say): string {
+  if (entry.set) return setText(entry.set, ctx, DID_SET);
+  const unchanged = UNCHANGED[entry.tool];
+  if (unchanged) return ctx.t(unchanged);
   switch (entry.tool) {
     case "list_mailboxes":
       return ctx.t(S.didMailboxes);

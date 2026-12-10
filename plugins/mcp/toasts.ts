@@ -1,4 +1,5 @@
 import { roleLabel, type PluginContext } from "@depesha/plugin-api";
+import { setText, type SetNote, type SetWords } from "./journal";
 import { refresh } from "./state.svelte";
 import { S } from "./strings";
 
@@ -20,6 +21,11 @@ export interface Erased {
   client: string;
   letters: number;
 }
+
+// What `mcp-set` carries; sent only when something changed.
+export type Changed = SetNote & { action: number | null; client: string };
+
+const TOLD: SetWords = { one: S.setOne, many: S.setMany, added: S.sigAdded, changed: S.sigChanged, deleted: S.sigDeleted, rule: S.ruleSet };
 
 const WHERE = { archive: S.toArchive, inbox: S.toInbox, trash: S.toTrash, spam: S.toSpam } as const;
 
@@ -63,13 +69,18 @@ export async function undo(ctx: PluginContext, id: number): Promise<void> {
   await refresh(ctx).catch(() => {});
 }
 
-/** Tells the user what an agent moved, with a way back, and what it erased. Main window only. */
+const undoable = (ctx: PluginContext, action: number | null) => (action === null ? undefined : { action: { label: ctx.t(S.undo), run: () => void undo(ctx, action) } });
+
+/** Tells the user what an agent moved, erased or changed in the settings, with a way back where there is one. Main window only. */
 export function follow(ctx: PluginContext) {
   if (!ctx.mail.main()) return;
   ctx.onBackend("mcp-moved", (payload) => {
     const m = payload as Moved;
-    const { action } = m;
-    ctx.toast(movedText(ctx, m), action === null ? undefined : { action: { label: ctx.t(S.undo), run: () => void undo(ctx, action) } });
+    ctx.toast(movedText(ctx, m), undoable(ctx, m.action));
+  });
+  ctx.onBackend("mcp-set", (payload) => {
+    const c = payload as Changed;
+    ctx.toast(setText(c, ctx, TOLD, { client: c.client }), undoable(ctx, c.action));
   });
   // No «Отменить»: the letters are gone from the server.
   ctx.onBackend("mcp-erased", (payload) => {

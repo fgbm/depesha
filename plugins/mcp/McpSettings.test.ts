@@ -116,7 +116,7 @@ describe("the page of the agents", () => {
 });
 
 describe("the journal", () => {
-  const row = (undo: number | null, id = 1) => ({ id, at: 1, client: "Claude Code", tool: "move_letters", mailbox: "a", letters: 12, outcome: "done" as const, undo, to: null });
+  const row = (undo: number | null, id = 1) => ({ id, at: 1, client: "Claude Code", tool: "move_letters", mailbox: "a", letters: 12, outcome: "done" as const, undo, to: null, set: null });
   const undoButtons = () => [...document.querySelectorAll<HTMLButtonElement>("[data-undo]")];
 
   it("has the button only for a call that can be taken back", () => {
@@ -202,9 +202,9 @@ describe("the rights of an agent", () => {
 
   it("lists them in English with only the first one capitalised", () => {
     const ctx = { ...sayIn("en") } as unknown as PluginContext;
-    const names = rightNames(ctx, ["read", "order", "drafts", "others_drafts", "send", "delete_forever"]);
-    expect(names.map((r) => r.name).join(", ")).toBe("Read, tidy up, drafts, others’ drafts, sending, permanent deletion");
-    expect(names.filter((r) => r.danger).map((r) => r.id)).toEqual(["others_drafts", "send", "delete_forever"]);
+    const names = rightNames(ctx, ["read", "order", "drafts", "others_drafts", "send", "delete_forever", "settings"]);
+    expect(names.map((r) => r.name).join(", ")).toBe("Read, tidy up, drafts, others’ drafts, sending, permanent deletion, Depesha settings");
+    expect(names.filter((r) => r.danger).map((r) => r.id)).toEqual(["others_drafts", "send", "delete_forever", "settings"]);
   });
 });
 
@@ -218,7 +218,7 @@ describe("the dangerous rights", () => {
     const group = document.querySelector<HTMLElement>('[role="group"][aria-labelledby="mcp-danger"]')!;
     expect(group.querySelector(".dz")?.textContent).toBe("Опасное");
     expect(group.querySelector(".dzt")?.textContent).toMatch(/^Письма пишут посторонние.*«С вопросом» — Депеша спросит вас в окне, агент ждёт ответа\.$/);
-    expect([...group.querySelectorAll('[role="switch"]')].map((b) => b.getAttribute("value"))).toEqual(["others_drafts", "send", "delete_forever"]);
+    expect([...group.querySelectorAll('[role="switch"]')].map((b) => b.getAttribute("value"))).toEqual(["others_drafts", "send", "delete_forever", "settings"]);
     expect(right("others_drafts").getAttribute("aria-checked")).toBe("false");
     expect(document.getElementById("mcp-right-others_drafts")?.textContent).toBe("Править и удалять любые черновики, в том числе ваши. Удаление — с вопросом.");
     expect(document.getElementById("mcp-right-drafts")?.textContent).toBe("Писать ответы, пересылки и новые письма; править и удалять свои черновики.");
@@ -268,11 +268,11 @@ describe("the dangerous rights", () => {
 describe("the right to delete letters permanently", () => {
   const right = (id: Right) => document.querySelector<HTMLButtonElement>(`button[role="switch"][value="${id}"]`)!;
 
-  it("stands last among the dangerous ones, switched off, and needs no other group", async () => {
+  it("stands after «Отправка» among the dangerous ones, switched off, and needs no other group", async () => {
     open({ ...base, clients: [] });
     button("Подключить агента").click();
     flushSync();
-    expect([...document.querySelectorAll('[role="switch"]')].map((b) => b.getAttribute("value"))).toEqual(["read", "order", "drafts", "others_drafts", "send", "delete_forever"]);
+    expect([...document.querySelectorAll('[role="switch"]')].map((b) => b.getAttribute("value"))).toEqual(["read", "order", "drafts", "others_drafts", "send", "delete_forever", "settings"]);
     expect([right("delete_forever").getAttribute("aria-label"), right("delete_forever").getAttribute("aria-checked")]).toEqual(["Удаление насовсем", "false"]);
     expect(document.getElementById("mcp-right-delete_forever")?.textContent).toBe("Стирать письма без возврата. Каждый раз — с вопросом.");
     right("delete_forever").click();
@@ -283,6 +283,41 @@ describe("the right to delete letters permanently", () => {
     await settle();
     expect(backend).toHaveBeenCalledWith("mcp_connect", { name: "Claude Code", rights: ["read", "delete_forever"], accounts: ["a"] });
     expect(document.querySelector("p.first .wn")?.textContent).toBe("удаление насовсем");
+  });
+});
+
+describe("the right to the settings", () => {
+  const right = (id: Right) => document.querySelector<HTMLButtonElement>(`button[role="switch"][value="${id}"]`)!;
+
+  it("stands last among the dangerous ones, switched off, with its note", () => {
+    open({ ...base, clients: [] });
+    button("Подключить агента").click();
+    flushSync();
+    const group = document.querySelector<HTMLElement>('[role="group"][aria-labelledby="mcp-danger"]')!;
+    expect([...group.querySelectorAll('[role="switch"]')].at(-1)).toBe(right("settings"));
+    expect([right("settings").getAttribute("aria-label"), right("settings").getAttribute("aria-checked")]).toEqual(["Настройки Депеши", "false"]);
+    expect(document.getElementById("mcp-right-settings")?.textContent).toBe("Настройки, правила, подписи и плагины, кроме «ИИ-агентов».");
+  });
+
+  it("needs no other group, and the summary keeps «Депеши» capitalised", async () => {
+    open({ ...base, clients: [] });
+    button("Подключить агента").click();
+    flushSync();
+    right("settings").click();
+    document.querySelector<HTMLInputElement>('input[name="mcp-box"]')!.click();
+    flushSync();
+    expect(document.querySelectorAll('[role="switch"][aria-checked="true"]')).toHaveLength(2);
+    button("Подключить").click();
+    await settle();
+    expect(backend).toHaveBeenCalledWith("mcp_connect", { name: "Claude Code", rights: ["read", "settings"], accounts: ["a"] });
+    expect(document.querySelector("p.first")?.textContent).toBe("Чтение, настройки Депеши · Работа");
+    expect(document.querySelector("p.first .wn")?.textContent).toBe("настройки Депеши");
+  });
+
+  it("is in the warning colour in the row of an agent", () => {
+    open({ ...base, clients: [{ ...CLIENT, rights: ["read", "settings"], accounts: ["a"] }] });
+    expect(document.querySelector(".ag small")?.textContent).toBe("Чтение, настройки Депеши · Работа");
+    expect([...document.querySelectorAll(".ag small .wn")].map((e) => e.textContent)).toEqual(["настройки Депеши"]);
   });
 });
 
