@@ -121,13 +121,16 @@ fn ask_after(failures: u32) -> i64 {
 }
 
 // The main window in front shows it as a toast; otherwise the system does, and a click brings
-// the window up.
+// the window up. Either offers to join the call when the meeting has a link to one.
 fn tell(state: &AppState, m: &Meeting, now: i64) {
     let (title, body) = (heading(m, now), when(m, &chrono::Local));
     if crate::background::main_in_front(&state.app) {
-        state.emit_main("calendar-reminder", json!({ "title": title, "body": body }));
+        state.emit_main(
+            "calendar-reminder",
+            json!({ "title": title, "body": body, "link": m.link }),
+        );
     } else {
-        state.notifier.notify(&state.app, &title, &body, None);
+        state.notifier.remind(&state.app, &title, &body, m.link.as_deref());
     }
 }
 
@@ -160,6 +163,8 @@ struct Meeting {
     end: i64,
     // The href of its CalDAV calendar or the id of its EWS folder.
     calendar: Option<String>,
+    // The way into its call (`depesha_calendar::Event::link`).
+    link: Option<String>,
 }
 
 // With the start: a meeting moved to another time, or another time of a repeated one, is told
@@ -262,6 +267,7 @@ fn meeting(e: Event) -> Option<Meeting> {
         title: e.title,
         location: e.location,
         calendar: e.calendar,
+        link: e.link,
     })
 }
 
@@ -521,6 +527,7 @@ mod tests {
             start,
             end: start + 3600,
             calendar: None,
+            link: None,
         }
     }
 
@@ -566,6 +573,18 @@ mod tests {
         assert_eq!(instant(&wall(16, false)), Some(at(16, 0)));
         let m = meeting(event("a", "m", 16)).unwrap();
         assert_eq!((m.start, m.end, m.title.as_str()), (at(16, 0), at(17, 0), "Meeting m"));
+    }
+
+    #[test]
+    fn the_reminder_of_a_meeting_with_a_call_carries_its_link() {
+        let call = Event {
+            link: Some("https://telemost.yandex.ru/j/123".into()),
+            ..event("a", "call", 16)
+        };
+        let mut plan = plan_of(vec![call, event("a", "room", 16)]);
+        let told = due(&mut plan, at(15, 50), 10 * MINUTE);
+        let links: Vec<Option<&str>> = told.iter().map(|m| m.link.as_deref()).collect();
+        assert_eq!(links, [Some("https://telemost.yandex.ru/j/123"), None]);
     }
 
     #[test]

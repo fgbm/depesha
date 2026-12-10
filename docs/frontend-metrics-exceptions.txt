@@ -124,3 +124,5 @@ component	src/components/Viewer.svelte	257	Esc, уже взятый слоем �
 function	plugins/calendar/Grid.test.ts::fakeContext	43	рабочее время меняется под сеткой, как в ядре: workTime читается из SvelteMap, а не отдаёт постоянный ответ (затенение и начальная позиция сетки, 0.9.1); keyTitle: подсказка кнопки «Рабочие часы» называет клавишу Ctrl+0, как ядро (0.9.1)
 function	plugins/calendar/card.test.ts::event	18	поля link и description встречи календаря: фикстура называет каждое поле, которое бэкенд присылает всегда (0.9.0)
 function	plugins/calendar/map.test.ts::event	18	поля link и description встречи календаря: фикстура называет каждое поле, которое бэкенд присылает всегда (0.9.0)
+function	plugins/calendar/remind.ts::followReminders	10	напоминание о встрече со ссылкой на звонок предлагает «Подключиться» вместо «Открыть», и «Подключиться» системного уведомления спрашивает о ссылке через тот же openLink (0.9.0, 4.1 А)
+function	plugins/calendar/remind.test.ts::follow	15	фикстура контекста ловит openLink: «Подключиться» напоминания и уведомления открывает ссылку звонка после вопроса (0.9.0, 4.1 А)

@@ -9,6 +9,8 @@ export const LEADS = [5, 10, 15, 30];
 interface Reminder {
   title: string;
   body: string;
+  // The way into the meeting's call, a web link.
+  link: string | null;
 }
 
 // As long as the toast of a letter without an answer: the two reminders look and last the same.
@@ -16,7 +18,11 @@ const SHOWN_MS = 15_000;
 
 export function followReminders(ctx: PluginContext) {
   ctx.onBackend("calendar-reminder", (payload) => {
-    const r = payload as Reminder;
-    ctx.toast(`${r.title} — ${r.body}`, { action: { label: ctx.t(SHELL.open), run: () => ctx.mail.showPage("calendar") }, ms: SHOWN_MS });
+    const { title, body, link } = payload as Reminder;
+    // One action, as the card has: a meeting with a call is joined, any other opens the calendar.
+    const action = link ? { label: ctx.t(SHELL.join), run: () => ctx.openLink(link) } : { label: ctx.t(SHELL.open), run: () => ctx.mail.showPage("calendar") };
+    ctx.toast(`${title} — ${body}`, { action, ms: SHOWN_MS });
   });
+  // «Join» of a system notification: the backend has brought the window up, the link is asked about here.
+  ctx.onBackend("calendar-join", (payload) => ctx.openLink((payload as { link: string }).link));
 }

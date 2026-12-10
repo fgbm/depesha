@@ -11,6 +11,7 @@ export const SHELL = {
   calendars: { en: "Mailbox calendars", ru: "Календари ящиков" },
   reminders: { en: "Meeting reminders", ru: "Напоминания о встречах" },
   open: { en: "Open", ru: "Открыть" },
+  join: { en: "Join the meeting", ru: "Подключиться" },
   workHours: { en: "Working hours", ru: "Рабочие часы" },
   menu: { en: "Calendars", ru: "Календари" },
 };

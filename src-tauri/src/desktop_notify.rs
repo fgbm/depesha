@@ -425,6 +425,8 @@ struct Note {
     /// For new mail: the mailbox or `*`, and its letters; none for other notifications.
     mail: Option<Live>,
     target: Option<Target>,
+    // The web link of a meeting's call, which the «Join» button opens.
+    call: Option<String>,
     #[cfg(target_os = "linux")]
     handle: Option<notify_rust::NotificationHandle>,
 }
@@ -524,6 +526,7 @@ impl Notifier {
             &shown.title,
             &shown.body,
             Some(shown.target),
+            None,
             Placing {
                 mail: Some(mail),
                 replaces,
@@ -538,7 +541,17 @@ impl Notifier {
             return;
         }
         let mut notes = lock(&self.notes);
-        show(app, &mut notes, title, body, target, Placing::default());
+        show(app, &mut notes, title, body, target, None, Placing::default());
+    }
+
+    /// A meeting soon: a click shows the window, and a web link of its call adds «Join».
+    pub fn remind(&self, app: &AppHandle, title: &str, body: &str, call: Option<&str>) {
+        if crate::background::main_in_front(app) || quiet(title) {
+            return;
+        }
+        let call = call.filter(|link| web_link(link));
+        let mut notes = lock(&self.notes);
+        show(app, &mut notes, title, body, None, call, Placing::default());
     }
 
     /// The app quits: its notifications go with it, a click on them could do nothing.
@@ -563,6 +576,29 @@ fn clicked(app: &AppHandle, target: Option<Target>) {
     };
     let open = resolve_target(&state, &target);
     state.emit_main("notification-open", serde_json::to_value(open).unwrap_or_default());
+}
+
+// «Join» of a notification: the window comes forward, and the calendar plugin asks about the
+// link and opens it, as its own «Join» does.
+fn open_call(app: &AppHandle, link: &str) {
+    crate::background::show_main(app);
+    if !web_link(link) {
+        tracing::warn!("a notification's call link was refused: not a web link");
+        return;
+    }
+    if let Some(state) = app.try_state::<Arc<AppState>>() {
+        state.emit_main("calendar-join", serde_json::json!({ "link": link }));
+    }
+}
+
+// Only web links leave a notification, as `commands::open_link` allows.
+fn web_link(link: &str) -> bool {
+    url::Url::parse(link).is_ok_and(|u| matches!(u.scheme(), "http" | "https"))
+}
+
+#[cfg_attr(target_os = "macos", allow(dead_code, reason = "macOS shows a plain notification"))]
+fn join_label() -> &'static str {
+    pick("Join the meeting", "Подключиться")
 }
 
 /// The target as the cache has it now (see [`resolve`]).
@@ -594,6 +630,7 @@ pub fn open_url(app: &AppHandle, url: &str) {
         None => {}
         Some(Route::Window) => crate::background::show_main(app),
         Some(Route::Target(target)) => clicked(app, Some(target)),
+        Some(Route::Join(link)) => open_call(app, &link),
     }
 }
 
@@ -602,7 +639,8 @@ pub fn open_url(app: &AppHandle, url: &str) {
 /// main window asks for it once it listens, so the event is not lost to the page loading.
 pub fn open_from_url(state: &AppState, url: &str) -> Option<Open> {
     match parse_signed_url(url)? {
-        Route::Window => None,
+        // No plugin listens yet to ask about a call's link: the window comes up without it.
+        Route::Window | Route::Join(_) => None,
         Route::Target(target) => Some(resolve_target(state, &target)),
     }
 }
@@ -626,6 +664,7 @@ fn parse_signed_url(url: &str) -> Option<Route> {
 fn signed_text(route: &Route) -> String {
     match route {
         Route::Window => "open".to_owned(),
+        Route::Join(link) => format!("join\n{link}"),
         Route::Target(t) if t.outbox => "outbox".to_owned(),
         Route::Target(t) => match (&t.account_id, t.id) {
             (Some(account), Some(id)) => {
@@ -680,6 +719,8 @@ pub enum Route {
     Window,
     /// Turn the main window to this.
     Target(Target),
+    /// Bring the main window forward and ask to open this web link of a meeting's call.
+    Join(String),
 }
 
 /// Reads a `depesha://` URL. Strict on purpose: this is an entry from outside, so only the
@@ -692,6 +733,7 @@ pub enum Route {
 /// * `depesha://inbox/<account>?ids=<id,id,…>` — one mailbox's summary;
 /// * `depesha://inbox?ids=<id,id,…>` — all inboxes;
 /// * `depesha://outbox` — the Outbox;
+/// * `depesha://join?url=<link>` — a meeting's call, a web link only;
 /// * `depesha://open` — the window, nothing else.
 pub fn parse_url(url: &str) -> Option<Route> {
     if url.len() > URL_MAX {
@@ -750,6 +792,13 @@ pub fn parse_url(url: &str) -> Option<Route> {
                 from_email: String::new(),
                 outbox: false,
             }))
+        }
+        "join" => {
+            if parts.next().is_some() {
+                return None;
+            }
+            let link = query(&u, "url")?;
+            web_link(&link).then_some(Route::Join(link))
         }
         _ => None,
     }
@@ -875,7 +924,15 @@ fn marks_up() -> bool {
 }
 
 #[cfg(target_os = "linux")]
-fn show(app: &AppHandle, notes: &mut Vec<Note>, title: &str, body: &str, target: Option<Target>, placing: Placing) {
+fn show(
+    app: &AppHandle,
+    notes: &mut Vec<Note>,
+    title: &str,
+    body: &str,
+    target: Option<Target>,
+    call: Option<&str>,
+    placing: Placing,
+) {
     let Placing {
         mail,
         replaces,
@@ -893,6 +950,9 @@ fn show(app: &AppHandle, notes: &mut Vec<Note>, title: &str, body: &str, target:
         // The click on the notification itself; servers draw no button for `default`.
         .action("default", pick("Open", "Открыть"))
         .hint(notify_rust::Hint::DesktopEntry(app.package_info().name.clone()));
+    if call.is_some() {
+        n.action("join", join_label());
+    }
     let old = replaces.map(|i| notes[i].id);
     if let Some(id) = old {
         n.id(id);
@@ -909,6 +969,7 @@ fn show(app: &AppHandle, notes: &mut Vec<Note>, title: &str, body: &str, target:
         id,
         mail,
         target,
+        call: call.map(str::to_owned),
         handle: Some(handle),
     };
     // Replaced in place: the listener of that id hears the click on the new content.
@@ -925,8 +986,14 @@ fn show(app: &AppHandle, notes: &mut Vec<Note>, title: &str, body: &str, target:
                         let mut notes = lock(&state.notifier.notes);
                         notes.iter().position(|n| n.id == id).map(|i| notes.remove(i))
                     };
-                    if let notify_rust::ActionResponse::Custom("default") = response {
-                        clicked(&app, note.and_then(|n| n.target));
+                    match response {
+                        notify_rust::ActionResponse::Custom("default") => clicked(&app, note.and_then(|n| n.target)),
+                        notify_rust::ActionResponse::Custom("join") => {
+                            if let Some(link) = note.and_then(|n| n.call) {
+                                open_call(&app, &link);
+                            }
+                        }
+                        _ => {}
                     }
                 }),
             );
@@ -948,12 +1015,28 @@ fn show(app: &AppHandle, notes: &mut Vec<Note>, title: &str, body: &str, target:
 }
 
 #[cfg(windows)]
-fn show(app: &AppHandle, _notes: &mut Vec<Note>, title: &str, body: &str, target: Option<Target>, _placing: Placing) {
-    windows_toast::show(app, title, body, target);
+fn show(
+    app: &AppHandle,
+    _notes: &mut Vec<Note>,
+    title: &str,
+    body: &str,
+    target: Option<Target>,
+    call: Option<&str>,
+    _placing: Placing,
+) {
+    windows_toast::show(app, title, body, target, call);
 }
 
 #[cfg(target_os = "macos")]
-fn show(_app: &AppHandle, _notes: &mut Vec<Note>, title: &str, body: &str, _target: Option<Target>, _placing: Placing) {
+fn show(
+    _app: &AppHandle,
+    _notes: &mut Vec<Note>,
+    title: &str,
+    body: &str,
+    _target: Option<Target>,
+    _call: Option<&str>,
+    _placing: Placing,
+) {
     // macOS is not supported: a plain notification, without a click back.
     if let Err(e) = notify_rust::Notification::new().summary(title).body(body).show() {
         tracing::debug!("notification failed: {e}");
@@ -1031,9 +1114,20 @@ fn launch_url(target: Option<&Target>) -> String {
     signed_url(&body, &Route::Target(route))
 }
 
+// The signed URL the «Join» button of a toast opens. None for a link that is not a web one, or
+// one over the limit of `launch`: the toast then goes without the button rather than not at all.
+#[cfg_attr(not(windows), allow(dead_code, reason = "only the Windows build uses it"))]
+fn join_url(link: &str) -> Option<String> {
+    if !web_link(link) {
+        return None;
+    }
+    let url = signed_url(&format!("join?url={}", enc(link)), &Route::Join(link.to_owned()));
+    (url.len() <= LAUNCH_MAX).then_some(url)
+}
+
 #[cfg(windows)]
 mod windows_toast {
-    use super::{Target, launch_url};
+    use super::{Target, join_label, join_url, launch_url};
     use tauri::AppHandle;
     use tauri_winrt_notification::Toast;
     use windows::Data::Xml::Dom::XmlDocument;
@@ -1056,7 +1150,8 @@ mod windows_toast {
 
     /// The toast XML, built through the DOM so the sender and the subject go in as text
     /// (`SetInnerText`) and never as markup: a subject cannot forge a tag or an attribute.
-    pub(super) fn xml(title: &str, body: &str, launch: &str) -> windows::core::Result<XmlDocument> {
+    /// `join`, a signed `depesha://join` URL, adds the one button, «Join».
+    pub(super) fn xml(title: &str, body: &str, launch: &str, join: Option<&str>) -> windows::core::Result<XmlDocument> {
         let doc = XmlDocument::new()?;
         let toast = doc.CreateElement(&HSTRING::from("toast"))?;
         toast.SetAttribute(&HSTRING::from("launch"), &HSTRING::from(launch))?;
@@ -1077,12 +1172,22 @@ mod windows_toast {
             element.SetInnerText(&HSTRING::from(text))?;
             binding.AppendChild(&element)?;
         }
+        if let Some(join) = join {
+            let actions = doc.CreateElement(&HSTRING::from("actions"))?;
+            toast.AppendChild(&actions)?;
+            let action = doc.CreateElement(&HSTRING::from("action"))?;
+            action.SetAttribute(&HSTRING::from("content"), &HSTRING::from(join_label()))?;
+            action.SetAttribute(&HSTRING::from("arguments"), &HSTRING::from(join))?;
+            action.SetAttribute(&HSTRING::from("activationType"), &HSTRING::from("protocol"))?;
+            actions.AppendChild(&action)?;
+        }
         Ok(doc)
     }
 
-    pub fn show(app: &AppHandle, title: &str, body: &str, target: Option<Target>) {
+    pub fn show(app: &AppHandle, title: &str, body: &str, target: Option<Target>, call: Option<&str>) {
         let launch = launch_url(target.as_ref());
-        let doc = match xml(title, body, &launch) {
+        let join = call.and_then(join_url);
+        let doc = match xml(title, body, &launch, join.as_deref()) {
             Ok(doc) => doc,
             Err(e) => {
                 tracing::debug!("notification failed: {e}");
@@ -1799,11 +1904,90 @@ mod tests {
         assert!(url.starts_with("depesha://open"), "{url}");
     }
 
+    const CALL: &str = "https://teams.microsoft.com/l/meetup-join/19%3ameeting%40thread.v2/0?context=%7b%7d&x=1";
+
+    #[test]
+    fn a_join_url_opens_the_link_of_the_call() {
+        crate::install_secret::init_with([1u8; 32]);
+        let url = join_url(CALL).unwrap();
+        assert!(url.starts_with("depesha://join?url=https%3A%2F%2Fteams."), "{url}");
+        assert!(url.contains("&sig="), "{url}");
+        assert_eq!(parse_url(&url), Some(Route::Join(CALL.into())));
+        assert_eq!(parse_signed_url(&url), Some(Route::Join(CALL.into())));
+        let plain = "http://zoom.us/j/1";
+        assert_eq!(
+            parse_signed_url(&join_url(plain).unwrap()),
+            Some(Route::Join(plain.into()))
+        );
+    }
+
+    #[test]
+    fn a_tampered_or_foreign_call_link_is_refused() {
+        crate::install_secret::init_with([1u8; 32]);
+        // Not a web link: no button, and no route either.
+        for link in [
+            "javascript:alert(1)",
+            "mailto:a@x",
+            "file:///etc/passwd",
+            "depesha://open",
+            "zoom.us/j/1",
+            "",
+        ] {
+            assert_eq!(join_url(link), None, "{link}");
+            assert_eq!(parse_url(&format!("depesha://join?url={}", enc(link))), None, "{link}");
+        }
+        for url in [
+            "depesha://join",
+            "depesha://join?url=",
+            "depesha://join?url=%zz",
+            "depesha://join/extra?url=https%3A%2F%2Fx",
+        ] {
+            assert_eq!(parse_url(url), None, "{url}");
+        }
+        // Another link under the signature, or none, only brings the window forward.
+        let url = join_url(CALL).unwrap();
+        assert_eq!(parse_signed_url(&url.replace("teams.", "evil.")), Some(Route::Window));
+        assert_eq!(
+            parse_signed_url("depesha://join?url=https%3A%2F%2Fevil"),
+            Some(Route::Window)
+        );
+        // Too long for a toast: the toast goes without the button rather than not at all.
+        assert_eq!(join_url(&format!("https://x/{}", "a".repeat(LAUNCH_MAX))), None);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_toast_xml_offers_join_for_a_call_only() {
+        crate::install_secret::init_with([1u8; 32]);
+        let join = join_url(CALL).unwrap();
+        let doc =
+            super::windows_toast::xml("Через 10 минут: Созвон", "16:00–17:00", "depesha://open", Some(&join)).unwrap();
+        let xml = doc.GetXml().unwrap().to_string();
+        assert_eq!(xml.matches("<actions>").count(), 1, "{xml}");
+        assert_eq!(xml.matches("<action ").count(), 1, "{xml}");
+        assert!(xml.contains("launch=\"depesha://open\""), "{xml}");
+        let at = xml.find("arguments=\"").unwrap() + "arguments=\"".len();
+        let arguments = xml[at..].split('"').next().unwrap().replace("&amp;", "&");
+        assert_eq!(parse_signed_url(&arguments), Some(Route::Join(CALL.into())), "{xml}");
+        let action = &xml[xml.find("<action ").unwrap()..];
+        assert!(
+            action
+                .split("/>")
+                .next()
+                .unwrap()
+                .contains("activationType=\"protocol\""),
+            "{xml}"
+        );
+        let plain = super::windows_toast::xml("x", "y", "depesha://open", None).unwrap();
+        assert!(!plain.GetXml().unwrap().to_string().contains("<actions"));
+    }
+
     /// The toast XML carries the launch and holds a subject as text, never as markup.
     #[cfg(windows)]
     #[test]
     fn the_toast_xml_escapes_the_text() {
-        let doc = super::windows_toast::xml("Иван <b>", "Счёт & <a href=\"x\">", "depesha://message/a/7").unwrap();
+        let doc =
+            super::windows_toast::xml("Иван <b>", "Счёт & <a href=\"x\">", "depesha://message/a/7", None).unwrap();
         let xml = doc.GetXml().unwrap().to_string();
         assert!(xml.contains("activationType=\"protocol\""), "{xml}");
         assert!(xml.contains("launch=\"depesha://message/a/7\""), "{xml}");
