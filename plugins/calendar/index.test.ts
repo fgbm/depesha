@@ -2,7 +2,7 @@
 // The plugin follows the calendars in an effect: only the browser build of Svelte runs it.
 import { afterEach, describe, expect, it } from "vitest";
 import { flushSync } from "svelte";
-import type { KeyBinding, Meeting, MeetingAt, Page, PluginContext, PluginManifest, Rendered } from "@depesha/plugin-api";
+import type { KeyBinding, Meeting, MeetingAt, MeetingCardAt, Notice, Page, PluginContext, PluginManifest, Rendered } from "@depesha/plugin-api";
 import plugin from "./index";
 import CalendarPage from "./CalendarPage.svelte";
 import CalendarsShell from "./CalendarsShell.svelte";
@@ -31,7 +31,7 @@ function fakeContext(ui: Record<string, unknown>, first: Status[] = []) {
   const heard = new Map<string, (payload: unknown) => void>();
   const ctx = {
     t: (text: { ru: string }) => text.ru,
-    ui: { page: () => {}, meetingNote: () => {}, settingsSection: () => {}, keybinding: () => {}, ...ui },
+    ui: { page: () => {}, meetingNote: () => {}, meetingAction: () => {}, settingsSection: () => {}, keybinding: () => {}, ...ui },
     onBackend: (event: string, run: (payload: unknown) => void) => heard.set(event, run),
     backend: async () => statuses,
     fail: () => {},
@@ -95,6 +95,17 @@ describe("the calendar plugin", () => {
     expect(sections[1]).toMatchObject({ component: RemindShell, props: { ctx } });
     expect(sections[1].title()).toBe("Напоминания о встречах");
     expect([...heard.keys()]).toContain("calendar-reminder");
+  });
+});
+
+describe("the button of a cancelled meeting's card", () => {
+  it("is added once, and asks nothing while no mailbox can remove a meeting", async () => {
+    const actions: ((card: MeetingCardAt) => Rendered | null)[] = [];
+    const { ctx } = fakeContext({ meetingAction: (a: (card: MeetingCardAt) => Rendered | null) => actions.push(a) }, [yandex("needs_password")]);
+    await activate(ctx);
+    expect(actions).toHaveLength(1);
+    const notice = { cancelled: true, events: [{ uid: "u", cancelled: true } as Meeting] } as Notice;
+    expect(actions[0]({ notice, row: { account_id: "y", message_id: "" } })).toBeNull();
   });
 });
 

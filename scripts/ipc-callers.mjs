@@ -10,9 +10,7 @@ const ROOT = join(fileURLToPath(import.meta.url), "..", "..");
 const HANDLER = "src-tauri/src/lib.rs";
 
 /** Commands with no caller in the places above, each as `name: "why it stays"`. */
-export const EXCEPTIONS = {
-  calendar_remove: "the backend lands before the calendar plugin's removal of a cancelled meeting, which calls it",
-};
+export const EXCEPTIONS = {};
 
 /** Commands in the `generate_handler![ ... ]` list: `{ name, e2e }`, `e2e` for those behind `#[cfg(feature = "e2e")]`. */
 export function handlerCommands(source) {

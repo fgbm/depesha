@@ -1,5 +1,5 @@
 import type { MeetingAt, PluginContext } from "@depesha/plugin-api";
-import type { Event } from "./events";
+import { same, type Event } from "./events";
 import { instant } from "./map";
 
 // The note's strings load with the note, not with the app or the page.
@@ -21,13 +21,6 @@ interface Timed {
   event: Event;
   start: number;
   end: number;
-}
-
-// The calendar holds the card's own meeting too. A meeting without a UID on either side is known by
-// its time and name.
-function same(t: Timed, at: MeetingAt): boolean {
-  if (t.event.uid && at.meeting.uid) return t.event.uid === at.meeting.uid;
-  return t.start === at.start && t.end === at.end && t.event.title.trim() === at.meeting.title.trim();
 }
 
 // A meeting that only touches the card's start or end does not clash with it. A declined or cancelled

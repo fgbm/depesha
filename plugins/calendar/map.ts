@@ -1,5 +1,5 @@
 import { instant as wallInstant, type Clock, type Lang, type WorkTime } from "@depesha/plugin-api";
-import type { CalendarOf, Event, Wall } from "./events";
+import { shownId, type CalendarOf, type Event, type Wall } from "./events";
 
 // An event as EventCalendar takes it (`EventInput`). `sub` is the muted second line: the time and the
 // place, or only the start after the title of a meeting too short for two lines. `level` is the step a
@@ -107,8 +107,6 @@ export function allDaySpan(e: Event): { start: number; end: number } {
   const start = nearestMidnight(instant(e.start));
   return { start, end: Math.max(nearestMidnight(instant(e.end)), midnight(start, 1)) };
 }
-
-export const shownId = (e: Event) => `${e.account_id}:${e.id}`;
 
 // The part of a meeting in the day it starts on, where it is grouped and measured.
 const dayEnd = (t: Timed) => Math.min(t.end, midnight(t.start, 1));

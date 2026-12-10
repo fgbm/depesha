@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { startFakeEws } from "../fake-ews.mjs";
 import { d, root, helper, screenshot, step, openFolder, openBySubject, reloadWindow, textOf, invoke, idOf, press, setSelect, closeSettings, section, stamp } from "../kit.mjs";
 
-const [ENTER, ESC, UP, DOWN, LEFT, RIGHT] = ["\uE007", "\uE00C", "\uE013", "\uE015", "\uE012", "\uE014"];
+const [ENTER, ESC, UP, DOWN, LEFT, RIGHT, DELETE] = ["\uE007", "\uE00C", "\uE013", "\uE015", "\uE012", "\uE014", "\uE017"];
 
 const EXCHANGE = "calendar@corp.example-1";
 const LABEL = "Работа";
@@ -40,6 +40,10 @@ export async function run() {
   const project = { id: "AAMkCalP", subject: "Обзор проекта", start: at(3, 16), end: at(3, 17), location: "Переговорная 1", organizer: PETR, response: "Accept" };
   const old = { id: "AAMkCalD", subject: "Старая планёрка", start: at(3, 12), end: at(3, 13), organizer: PETR, response: "Accept" };
   const [P, D] = [project, old].map((m) => `${EXCHANGE}:${m.id}`);
+  // A meeting called off, on Wednesday in the first half hour of the call: whenever it is still to
+  // come, so is the call, which the grid puts first. The page lands and the arrows go as without it.
+  const off = { id: "AAMkCalZ", subject: "Рабочая группа", start: at(2, 10), end: new Date(at(2, 10).getTime() + 30 * 60 * 1000), organizer: PETR, response: "Accept", cancelled: true };
+  const Z = `${EXCHANGE}:${off.id}`;
   // The invitation is three weeks ahead, out of the weeks the grid shows, at 12:00 Moscow time
   // (imap_helper.py writes its `.ics` in +03:00). Its own UID keeps it apart from the stand's
   // invitations, and from the meeting it overlaps: the line takes a meeting of the same UID for
@@ -119,7 +123,7 @@ export async function run() {
   try {
     await step("10.11", "«Календарь» есть только с ящиком Exchange; на поддельном Exchange неделя со встречами всех его календарей: названия и время; календаря из «Удалённых» нет", async () => {
       if (await entry()) throw new Error("запись «Календарь» есть без ящика Exchange");
-      ews = await startFakeEws({ meetings: [...week, overlap], calendars: [{ name: PROJECTS, meetings: [project] }], deleted: [{ name: "Старые встречи", meetings: [old] }] });
+      ews = await startFakeEws({ meetings: [...week, off, overlap], calendars: [{ name: PROJECTS, meetings: [project] }], deleted: [{ name: "Старые встречи", meetings: [old] }] });
       found = (await invoke("settings_get")).plugin_settings?.calendar;
       // A toast of a meeting near the run's clock would cover the page; step 10.11.6 switches the reminders itself.
       await calendarSettings({ ...found, remind: false });
@@ -379,6 +383,30 @@ export async function run() {
       } finally {
         await hiddenAsFound();
       }
+    });
+
+    await step("10.11.7.2", "отменённая встреча: Delete убирает её из сетки сразу, с тостом «Встреча удалена из календаря» и «Отменить», фокус на следующей встрече; когда тост ушёл, Exchange её удалил, и после перезагрузки её в сетке нет", async () => {
+      const toast = () => d.exec("const t = [...document.querySelectorAll('.toasts .toast')].find((x) => x.innerText.includes(arguments[0])); return t ? t.querySelector('.act')?.innerText.trim() ?? '' : null", "Встреча удалена из календаря");
+      await openPage();
+      const text = await d.until(`meeting «${off.subject}»`, () => meetingText(Z), 20000);
+      if (!text.includes(off.subject)) throw new Error(`отменённая встреча: ${JSON.stringify(text)}`);
+      await d.exec("[...document.querySelectorAll('.week .ec-event')].find((e) => e.dataset.id === arguments[0]).focus()", Z);
+      await d.pressKey(DELETE);
+      await d.until("the meeting gone from the grid", async () => (await meetingText(Z)) === null, 5000);
+      const undo = await d.until("the toast", toast, 5000);
+      if (undo !== "Отменить") throw new Error(`кнопка тоста: «${undo}»`);
+      await d.until("the focus on the next meeting", async () => (await focused()) === P, 5000).catch(async () => {
+        throw new Error(`после Delete фокус не на следующей встрече ${P}: ${await focused()}`);
+      });
+      await screenshot("calendar-removed", { toasts: true });
+      if (ews.removed.length) throw new Error(`Exchange удалил до конца тоста: ${ews.removed}`);
+      await d.until("the toast gone", async () => (await toast()) === null, 20000);
+      await d.until("removed on Exchange", async () => ews.removed.includes(off.id), 20000);
+      // A reload forgets what the window took out: the grid shows what Exchange holds.
+      await reloadWindow();
+      await openPage();
+      await d.until("the week back", async () => (await meetingText(A)) !== null, 20000);
+      if ((await meetingText(Z)) !== null) throw new Error("удалённая встреча снова в сетке");
     });
 
     await step("10.11.8", "ящик Exchange убран: записи «Календарь» нет, настройки календаря такие, какими раздел их нашёл", async () => {

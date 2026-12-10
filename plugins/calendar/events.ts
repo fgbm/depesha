@@ -1,4 +1,4 @@
-import type { Answer, PluginContext } from "@depesha/plugin-api";
+import type { Answer, Meeting, PluginContext } from "@depesha/plugin-api";
 
 // The types mirror depesha_calendar::Event and src-tauri/src/calendar.rs, and Wall and Party
 // mirror depesha_core::calendar: the plugin API does not carry them.
@@ -28,7 +28,10 @@ export interface Event {
   account_id: string;
   /** EWS `ItemId`; for a repeated meeting, of this occurrence. */
   id: string;
-  /** The version of the item `id` names, which an answer to the meeting must refer to. */
+  /**
+   * The version of the item `id` names: Exchange's `ChangeKey`, which an answer to the meeting must
+   * refer to, or the ETag of a CalDAV object, which its removal must match.
+   */
   change_key: string | null;
   uid: string | null;
   title: string;
@@ -95,6 +98,15 @@ export interface Status {
   state: State;
 }
 
+export const shownId = (e: Event) => `${e.account_id}:${e.id}`;
+
+// The calendar holds the meeting of a card too. A meeting without a UID on either side is known by
+// its time and name. Times in unix seconds.
+export function same(t: { event: Event; start: number; end: number }, at: { meeting: Meeting; start: number; end: number }): boolean {
+  if (t.event.uid && at.meeting.uid) return t.event.uid === at.meeting.uid;
+  return t.start === at.start && t.end === at.end && t.event.title.trim() === at.meeting.title.trim();
+}
+
 /** The meetings between `from` and `to`, unix seconds, of every mailbox whose calendar is connected. */
 export function eventsBetween(ctx: PluginContext, from: number, to: number): Promise<Span> {
   return ctx.backend<Span>("calendar_events", { from, to });
@@ -130,6 +142,12 @@ export function oauthCancel(ctx: PluginContext): Promise<void> {
 // the meeting through it. Null when the cache holds none.
 export function meetingLetter(ctx: PluginContext, accountId: string, uid: string): Promise<MeetingLetter | null> {
   return ctx.backend<MeetingLetter | null>("meeting_letter", { accountId, uid });
+}
+
+// Takes a meeting off its calendar on the server. A CalDAV server refuses one changed since the
+// plugin read it; allowed in a window of one letter too.
+export function calendarRemove(ctx: PluginContext, e: Event): Promise<void> {
+  return ctx.backend<void>("calendar_remove", { accountId: e.account_id, id: e.id, changeKey: e.change_key });
 }
 
 const hearing = new WeakMap<PluginContext, Map<string, Set<() => void>>>();

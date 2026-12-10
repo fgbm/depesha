@@ -8,6 +8,7 @@ import { vi, type Mock } from "vitest";
 import type { api as realApi } from "./api";
 import type { AppStore } from "./store.svelte";
 import type { Answer, MessageRow, OpenedMessage, Settings } from "./types";
+import type { MeetingCardAt, Rendered } from "../plugin-api";
 
 type Api = typeof realApi;
 type Handler = (e: { payload: unknown }) => void;
@@ -75,6 +76,14 @@ export async function answerMenu(target: HTMLElement): Promise<() => void> {
     stopTracking();
     delete document.documentElement.dataset.input;
   };
+}
+
+// A control a plugin's provider puts in a meeting's card, as `ctx.ui.meetingAction` does, for a
+// plugin's test that draws the card without the host. Returns the way to take it away.
+export async function meetingAction(provider: (card: MeetingCardAt) => Rendered | null): Promise<() => void> {
+  const { registry } = await import("../plugin-host/registry.svelte");
+  registry.add("meetingActions", "test", provider);
+  return () => registry.removeOwner("test");
 }
 
 export const settings = (): Settings => ({

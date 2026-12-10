@@ -5,15 +5,17 @@
   import { rangeTitle, showsToday, stepFrom, type GridView, type Range } from "./bar";
   import CalendarsMenu from "./CalendarsMenu.svelte";
   import { beside, noticeOf } from "./card";
-  import { eventsBetween, meetingLetter, onAnswered, type Event, type Span } from "./events";
+  import { eventsBetween, meetingLetter, onAnswered, shownId, type Event, type Span } from "./events";
   import { hiddenOf } from "./hidden";
   import { toggleWorkHours, WORK_HOURS_KEY, workHoursOn } from "./hours";
   import { letterLabel, lettersAsked, lettersKey, onChanged, pillLabel, pillsIn, VIEW, type Letter } from "./letters";
   import { latest } from "./loader";
-  import { fittedSlot, SLOT, shown, shownId, shownPills, workSpan, type Shown } from "./map";
+  import { fittedSlot, SLOT, shown, shownPills, workSpan, type Shown } from "./map";
   import { across, entering, pageDate, spots, upcoming, vertical, type Dir } from "./nav";
   import { gridShown } from "./page";
   import Quiet from "./Quiet.svelte";
+  import { gone, isGone, removable } from "./removable";
+  import { onRemoved, removeMeeting } from "./remove";
   import { SHELL } from "./shell";
   import { ready } from "./status.svelte";
   import { S } from "./strings";
@@ -94,6 +96,7 @@
   $effect(() => onChanged(ctx, () => letters.soon()));
   // The meeting follows the answer once the mailbox has it; a burst of answers asks once.
   $effect(() => onAnswered(ctx, () => loader.soon()));
+  $effect(() => onRemoved(() => loader.soon()));
 
   // A plugin switched on brings its letters; one switched off takes them away at once, in `pills`.
   $effect(() => {
@@ -103,16 +106,26 @@
   // A meeting or a pill: the keys and the focus go through both.
   const ENTRY = ".ec-event, .mailp";
 
-  const meetings = $derived(shown(span?.events ?? [], (id) => ctx.mail.accountColor(id), ctx.lang(), span?.calendars ?? [], slot));
+  const meetings = $derived(
+    shown(
+      (span?.events ?? []).filter((e) => !isGone(e)),
+      (id) => ctx.mail.accountColor(id),
+      ctx.lang(),
+      span?.calendars ?? [],
+      slot,
+    ),
+  );
 
   // The list of a pill gone with letters asked again closes, and so does the card of a meeting gone
-  // from the grid, as one declined and sent. The focus in it stays on the page. Before the card
-  // leaves the DOM, which would drop the focus to the body.
+  // from the grid, as one declined and sent. The focus in it stays on the page, on the next meeting
+  // for one taken out of the calendar. Before the card leaves the DOM, which would drop the focus to
+  // the body.
   $effect.pre(() => {
     if (!card || ("notice" in card ? meetings.some((m) => m.id === card?.id) : cardPill)) return;
+    const id = card.id;
     const inside = untrack(() => !!cardEl?.contains(document.activeElement));
     card = null;
-    if (inside) area.focus({ preventScroll: true });
+    if (inside) untrack(() => (gone.has(id) ? focusAfter(id) : area.focus({ preventScroll: true })));
   });
 
   // A colour or a language changed while the page is shown repaints the meetings it has. The library
@@ -259,15 +272,18 @@
     }
   }
 
-  // The core's key «Answer the invitation» answers a meeting through its invitation letter, in the
-  // core's menu under the meeting. A meeting with no letter to answer takes the press too and does
+  // The core's keys on a meeting as on a letter. «Answer the invitation» answers it through its
+  // invitation letter, in the core's menu under the meeting; «Delete» takes a cancelled one out of the
+  // calendar. A meeting with no letter to answer, or not one to remove, takes the press too and does
   // nothing, as such a letter does in the reader. A field of the page keeps its letters.
-  function answerKey(e: KeyboardEvent, target: HTMLElement): boolean {
-    const id = !typing(target) && ctx.isKey(e, "core.meeting-answer") ? meetingOf(target) : undefined;
+  function meetingKey(e: KeyboardEvent, target: HTMLElement): boolean {
+    const answer = !typing(target) && ctx.isKey(e, "core.meeting-answer");
+    const id = answer || (!typing(target) && ctx.isKey(e, "core.delete")) ? meetingOf(target) : undefined;
     if (!id) return false;
     e.preventDefault();
     e.stopPropagation();
-    void askAnswer(id);
+    if (answer) void askAnswer(id);
+    else removeFromGrid(id);
     return true;
   }
 
@@ -284,6 +300,23 @@
     // Set after the call: a menu it replaces calls its own `onclose`, which clears the flag.
     openAnswerMenu({ letter, at: anchorOf((entryEl(id) ?? area).getBoundingClientRect()), onclose: () => backFromMenu(id, fromCard) });
     asking = fromCard;
+  }
+
+  function removeFromGrid(id: string) {
+    const m = byId.get(id);
+    if (!m?.cancelled || !removable(m.account_id)) return;
+    focusAfter(id);
+    removeMeeting(ctx, m);
+  }
+
+  // As after a deleted letter: the next meeting, or the one before at the end, else the grid. Read
+  // while the grid still shows the meeting.
+  function focusAfter(id: string) {
+    const list = range ? spots(showing, range).filter((s) => !s.letter) : [];
+    const at = list.findIndex((s) => s.id === id);
+    const next = at < 0 ? undefined : (list[at + 1] ?? list[at - 1]);
+    if (next) focusEntry(next.id);
+    else area.focus({ preventScroll: true });
   }
 
   async function answerable(accountId: string, uid: string) {
@@ -431,7 +464,7 @@
     const target = e.target as HTMLElement;
     const entry = target.closest<HTMLElement>(ENTRY);
     if ((e.key === "Enter" || e.key === " ") && entry) return enter(e, entry);
-    if (answerKey(e, target)) return;
+    if (meetingKey(e, target)) return;
     if (e.altKey || e.ctrlKey || e.metaKey || !range) return;
     if (e.key === "Tab" && cardEl?.contains(target)) {
       tab(target, e.shiftKey);

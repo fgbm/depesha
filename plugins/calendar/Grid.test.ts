@@ -17,7 +17,7 @@ import { flushSync, mount, unmount } from "svelte";
 import { SvelteMap, SvelteSet } from "svelte/reactivity";
 import type { FollowupInfo, ListQuery, MessageRow, PluginContext, WorkTime } from "@depesha/plugin-api";
 import { i18n } from "../../src/lib/i18n.svelte";
-import { answered, answerMenu, row } from "../../src/lib/testing";
+import { answered, answerMenu, meetingAction, row } from "../../src/lib/testing";
 import { beside } from "./card";
 import Grid from "./Grid.svelte";
 import { workHoursKey } from "./hours";
@@ -25,6 +25,7 @@ import Page from "./Page.svelte";
 import type { CalendarOf, Event, Failed, MeetingLetter, Span, Status, Wall } from "./events";
 import { shade } from "./map";
 import { calendarsKey } from "./page";
+import { removeAction } from "./removable";
 import { followStatus } from "./status.svelte";
 
 // The observers of sizes, kept so a test can tell the page its width changed.
@@ -77,21 +78,34 @@ function listed(rows: MessageRow[], query: ListQuery) {
 // The invitation letter of a meeting, as the backend finds it by the meeting's UID.
 type LetterOf = (uid: string) => Promise<MeetingLetter | null>;
 
+// The server's answer to the removal of a meeting from its calendar.
+type RemoveOf = (args: { accountId: string; id: string; changeKey: string | null }) => Promise<void>;
+
+// An offer to undo, as `ctx.mail.offerUndo` was given it.
+interface Offer {
+  text: string;
+  run: () => Promise<void>;
+  done?: () => void;
+}
+
 // The backend answers with the meetings that start in the range asked, as Exchange does, with the
 // letters of a list, with the calendars of the mailboxes and with the invitation letter of a meeting.
+// A meeting removed is gone from the calendar unless `remove` says otherwise.
 // The colours, the mailboxes, the settings, the working time, the language and the plugins switched on change under the
 // grid as the core's do. The mailboxes' calendars are told as `first` holds them, else as one Exchange connected.
-function fakeContext(given: Given, rows: MessageRow[] = [], letter: LetterOf = async () => null, first?: Status[]) {
+function fakeContext(given: Given, rows: MessageRow[] = [], letter: LetterOf = async () => null, first?: Status[], remove?: RemoveOf) {
   const span: Span = { calendars: [], ...given };
   let statuses: Status[] = first ?? [{ account_id: "a", kind: "exchange", state: "ready" }];
   const inRange = (e: Event, from: number, to: number) => {
     const at = Date.UTC(e.start.year, e.start.month - 1, e.start.day, e.start.hour, e.start.minute) / 1000;
     return from <= at && at < to;
   };
+  const removed = async ({ id }: { id: string }) => void (span.events = span.events.filter((e) => e.id !== id));
   const backend = vi.fn(async (command: string, args?: { from: number; to: number; query?: ListQuery; uid?: string }) => {
     if (command === "messages") return listed(rows, args!.query!);
     if (command === "calendar_status") return statuses;
     if (command === "meeting_letter") return letter(args!.uid!);
+    if (command === "calendar_remove") return (remove ?? removed)(args as unknown as Parameters<RemoveOf>[0]);
     return { ...span, events: span.events.filter((e) => args && inRange(e, args.from, args.to)) };
   });
   const colors = new SvelteMap([["a", "#3f7cc4"]]);
@@ -102,6 +116,7 @@ function fakeContext(given: Given, rows: MessageRow[] = [], letter: LetterOf = a
   const heard = new Map<string, ((payload: unknown) => void)[]>();
   const tell = (event: string, payload: unknown = null) => heard.get(event)?.forEach((run) => run(payload));
   const opened = vi.fn(async (_id: number, _view?: string) => {});
+  const offers: Offer[] = [];
   const ctx = {
     lang: () => i18n.lang,
     t: (text: { ru: string }, params: Record<string, string> = {}) => text.ru.replace(/\{(\w+)\}/g, (m, k) => params[k] ?? m),
@@ -109,12 +124,12 @@ function fakeContext(given: Given, rows: MessageRow[] = [], letter: LetterOf = a
     workTime: () => work.get("now")!,
     keyTitle: (text: string, id: string) => `${text}${{ "calendar.work-hours": " (Ctrl+0)", "calendar.calendars": " (v)" }[id] ?? ""}`,
     // As the core reads keys: a modifier makes another key.
-    isKey: (e: KeyboardEvent, command: string) => command === "core.meeting-answer" && e.key === "y" && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey,
+    isKey: (e: KeyboardEvent, command: string) => !e.ctrlKey && !e.metaKey && !e.altKey && ((command === "core.meeting-answer" && e.key === "y" && !e.shiftKey) || (command === "core.delete" && (e.key === "Delete" || e.key === "#"))),
     backend,
     onBackend: (event: string, run: (payload: unknown) => void) => heard.set(event, [...(heard.get(event) ?? []), run]),
     fail: vi.fn(),
     plugins: { enabled: (id: string) => plugins.has(id) },
-    mail: { accountColor: (id: string) => colors.get(id) ?? "", accounts: () => [...boxes.values()], open: opened },
+    mail: { accountColor: (id: string) => colors.get(id) ?? "", accounts: () => [...boxes.values()], open: opened, offerUndo: (text: string, run: () => Promise<void>, done?: () => void) => offers.push({ text, run, done }) },
     settings: { get: <T>(key: string, fallback: T) => (kept.has(key) ? (kept.get(key) as T) : fallback), set: (key: string, value: unknown) => kept.set(key, value) },
     ui: { openSettings: vi.fn() },
   } as unknown as PluginContext;
@@ -122,7 +137,7 @@ function fakeContext(given: Given, rows: MessageRow[] = [], letter: LetterOf = a
     statuses = next;
     tell("calendar-changed");
   };
-  return { ctx, backend, colors, work, boxes, plugins, opened, kept, calendars, tell, changed: () => tell("counters-changed") };
+  return { ctx, backend, colors, work, boxes, plugins, opened, kept, offers, calendars, tell, changed: () => tell("counters-changed") };
 }
 
 let target: HTMLElement;
@@ -144,10 +159,13 @@ afterEach(() => {
 });
 
 // `width` opens the whole page, which picks the view by the width it measures.
-async function open(span: Given, { focused = false, width = 0, rows = [] as MessageRow[], letter = undefined as LetterOf | undefined, statuses = undefined as Status[] | undefined } = {}) {
+async function open(
+  span: Given,
+  { focused = false, width = 0, rows = [] as MessageRow[], letter = undefined as LetterOf | undefined, statuses = undefined as Status[] | undefined, remove = undefined as RemoveOf | undefined } = {},
+) {
   vi.useFakeTimers({ now: new Date(2026, 11, 9, 12, 0), toFake: ["setTimeout", "clearTimeout", "Date", "requestAnimationFrame"] });
   i18n.lang = "ru";
-  const made = fakeContext(span, rows, letter, statuses);
+  const made = fakeContext(span, rows, letter, statuses, remove);
   // The plugin follows the calendars of the mailboxes from its start, before the page opens.
   stopStatus = followStatus(made.ctx);
   flushSync();
@@ -1800,5 +1818,123 @@ describe("the width of a card", () => {
     const card = ruleOf(".card");
     expect(card.style.getPropertyValue("width")).toBe("298px");
     expect(card.style.getPropertyValue("max-width")).toBe("calc(100vw - 16px)");
+  });
+});
+
+// A meeting called off on Wednesday between two others (screen 5 of 04-week-of-use.html).
+const OFF = event("Отмена", "2026-12-09T09:00Z", "2026-12-09T10:00Z", { cancelled: true, uid: "off@corp.example", change_key: "ck-off" });
+const AROUND = [WEEK[0], OFF, WEEK[1]];
+const removals = (backend: ReturnType<typeof fakeContext>["backend"]) => backend.mock.calls.filter(([c]) => c === "calendar_remove").map(([, a]) => a);
+const weekAsks = (backend: ReturnType<typeof fakeContext>["backend"]) => backend.mock.calls.filter(([c, a]) => c === "calendar_events" && a!.to - a!.from === 7 * 86400).length;
+
+// The grid with the calendar's button in a cancelled meeting's card, as the plugin adds it. The
+// meetings removed are the plugin's for the window: the offers are taken back after each test.
+function withRemoval() {
+  let stop: (() => void) | undefined;
+  let made: ReturnType<typeof fakeContext> | undefined;
+  afterEach(async () => {
+    stop?.();
+    await Promise.all(made?.offers.map((o) => o.run()) ?? []);
+  });
+  return async (span: Given, o: Parameters<typeof open>[1] = {}) => {
+    made = await open(span, o);
+    stop = await meetingAction(removeAction(made.ctx));
+    return made;
+  };
+}
+
+async function removeByKey(key: "Delete" | "#") {
+  const off = meeting("Отмена")!;
+  off.focus();
+  off.dispatchEvent(new KeyboardEvent("keydown", { key, shiftKey: key === "#", bubbles: true, cancelable: true }));
+  await settle();
+}
+
+describe("removing a cancelled meeting from the calendar", () => {
+  const openWith = withRemoval();
+
+  it("offers «Удалить из календаря» in its card once the calendar holds it; pressed, the meeting leaves the grid with an offer to undo, and the focus goes on", async () => {
+    const { backend, offers } = await openWith({ events: AROUND, failed: [] });
+    await openMeeting("Отмена");
+    await settle();
+    await vi.dynamicImportSettled();
+    flushSync();
+    const lookup = backend.mock.calls.filter(([c]) => c === "calendar_events").at(-1)?.[1];
+    expect(lookup).toEqual({ from: Date.UTC(2026, 11, 9, 9) / 1000, to: Date.UTC(2026, 11, 9, 10) / 1000 });
+    const remove = cardButtons().find((b) => b.textContent?.trim() === "Удалить из календаря")!;
+    remove.focus();
+    remove.click();
+    await settle();
+    expect(meeting("Отмена")).toBeUndefined();
+    expect(dialog()).toBeNull();
+    expect(offers.map((o) => o.text)).toEqual(["Встреча удалена из календаря"]);
+    expect(focusedTitle()).toBe("Созвон");
+    expect(removals(backend)).toEqual([]);
+  });
+
+  it("removes it on the server with its id and version once the offer runs out, and asks the week again", async () => {
+    const { backend, offers } = await openWith({ events: AROUND, failed: [] });
+    await removeByKey("Delete");
+    const before = weekAsks(backend);
+    offers[0].done?.();
+    await settle();
+    expect(removals(backend)).toEqual([{ accountId: "a", id: "Отмена", changeKey: "ck-off" }]);
+    expect(weekAsks(backend)).toBe(before + 1);
+    expect(meeting("Отмена")).toBeUndefined();
+    expect(meeting("Созвон")).toBeDefined();
+  });
+});
+
+describe("removing a cancelled meeting: undo and a refusal", () => {
+  const openWith = withRemoval();
+
+  it("brings it back on undo, and the server is not asked", async () => {
+    const { backend, offers } = await openWith({ events: AROUND, failed: [] });
+    await removeByKey("Delete");
+    expect(meeting("Отмена")).toBeUndefined();
+    await offers[0].run();
+    await settle();
+    expect(meeting("Отмена")).toBeDefined();
+    expect(removals(backend)).toEqual([]);
+  });
+
+  it("brings it back with the server's word when the server refuses, and asks the week again", async () => {
+    const refusal = { kind: "conflict", message: "встреча изменилась на сервере, календарь обновится" };
+    const { backend, offers, ctx } = await openWith({ events: AROUND, failed: [] }, { remove: () => Promise.reject(refusal) });
+    await removeByKey("Delete");
+    const before = weekAsks(backend);
+    offers[0].done?.();
+    await settle();
+    expect(removals(backend)).toHaveLength(1);
+    expect(meeting("Отмена")).toBeDefined();
+    expect(ctx.fail).toHaveBeenCalledWith(refusal);
+    expect(weekAsks(backend)).toBe(before + 1);
+  });
+});
+
+describe("removing a cancelled meeting: the keys", () => {
+  const openWith = withRemoval();
+
+  it("take it out on Delete and # as the button does; on another meeting they do nothing and stay in the page", async () => {
+    const { backend, offers } = await openWith({ events: AROUND, failed: [] });
+    await removeByKey("Delete");
+    expect(meeting("Отмена")).toBeUndefined();
+    expect(focusedTitle()).toBe("Созвон");
+    await offers[0].run();
+    await settle();
+    await removeByKey("#");
+    expect(meeting("Отмена")).toBeUndefined();
+    expect(offers).toHaveLength(2);
+    await offers[1].run();
+    await settle();
+    for (const key of ["Delete", "#"]) {
+      meeting("Созвон")!.focus();
+      meeting("Созвон")!.dispatchEvent(new KeyboardEvent("keydown", { key, shiftKey: key === "#", bubbles: true, cancelable: true }));
+      await settle();
+    }
+    expect(meeting("Созвон")).toBeDefined();
+    expect(offers).toHaveLength(2);
+    expect(removals(backend)).toEqual([]);
+    expect(heard).toEqual([]);
   });
 });

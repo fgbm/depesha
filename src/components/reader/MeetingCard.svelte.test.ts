@@ -725,7 +725,7 @@ describe("the calendar's line about another meeting at that time", () => {
       mail: { accounts: () => [{ id: "a" }] },
       backend: (command: string) => (command === "calendar_status" ? Promise.resolve(ready) : backend()),
       onBackend: () => {},
-      ui: { page: () => {}, settingsSection: () => {}, keybinding: () => {}, meetingNote: (p: (m: MeetingAt) => Rendered | null) => registry.add("meetingNotes", "calendar", p) },
+      ui: { page: () => {}, settingsSection: () => {}, keybinding: () => {}, meetingAction: () => {}, meetingNote: (p: (m: MeetingAt) => Rendered | null) => registry.add("meetingNotes", "calendar", p) },
     } as unknown as PluginContext;
     stop = calendar.activate(ctx);
   }

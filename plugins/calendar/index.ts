@@ -5,6 +5,7 @@ import CalendarsShell from "./CalendarsShell.svelte";
 import OverlapShell from "./OverlapShell.svelte";
 import { workHoursKey } from "./hours";
 import { calendarsKey } from "./page";
+import { removeAction } from "./removable";
 import { followReminders } from "./remind";
 import RemindShell from "./RemindShell.svelte";
 import { SHELL } from "./shell";
@@ -28,6 +29,7 @@ export default {
     // that is over needs no warning.
     const coming = (end: number) => end > Date.now() / 1000;
     ctx.ui.meetingNote((at) => (connected() && !at.meeting.all_day && at.end > at.start && coming(at.end) ? { component: OverlapShell, props: { ctx, at } } : null));
+    ctx.ui.meetingAction(removeAction(ctx));
     // The group of the mailboxes stands first: ctx.ui.openSettings(), which the quiet line's «Connect» calls, lights the plugin's first group.
     ctx.ui.settingsSection({ title: () => ctx.t(SHELL.calendars), component: CalendarsShell, props: { ctx } });
     // The backend reminds of a meeting (decision 6.1 А); the toast is for the main window in front.
