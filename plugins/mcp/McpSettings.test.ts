@@ -296,7 +296,7 @@ describe("the right to the settings", () => {
     const group = document.querySelector<HTMLElement>('[role="group"][aria-labelledby="mcp-danger"]')!;
     expect([...group.querySelectorAll('[role="switch"]')].at(-1)).toBe(right("settings"));
     expect([right("settings").getAttribute("aria-label"), right("settings").getAttribute("aria-checked")]).toEqual(["Настройки Депеши", "false"]);
-    expect(document.getElementById("mcp-right-settings")?.textContent).toBe("Настройки, правила, подписи и плагины, кроме «ИИ-агентов».");
+    expect(document.getElementById("mcp-right-settings")?.textContent).toBe("Настройки, правила, подписи и плагины, кроме «ИИ-агентов». Правила контактов общие для всех ящиков.");
   });
 
   it("needs no other group, and the summary keeps «Депеши» capitalised", async () => {

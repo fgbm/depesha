@@ -209,8 +209,8 @@ export const S = {
   rightSettings: { en: "Depesha settings", ru: "Настройки Депеши" },
   rightSettingsInList: { en: "Depesha settings", ru: "настройки Депеши" },
   rightSettingsNote: {
-    en: "Settings, rules, signatures and plugins, except “AI agents”.",
-    ru: "Настройки, правила, подписи и плагины, кроме «ИИ-агентов».",
+    en: "Settings, rules, signatures and plugins, except “AI agents”. Contact rules are shared by all mailboxes.",
+    ru: "Настройки, правила, подписи и плагины, кроме «ИИ-агентов». Правила контактов общие для всех ящиков.",
   },
   closed: {
     en: "Always closed: the agent does not see “Spam” and “Trash”, does not read saved passwords and tokens, and does not change the rights of agents.",
