@@ -14,7 +14,7 @@ use crate::{Event, Mine};
 // Exactly: `IPF.Appointment.Birthday` and the like are calendars of other kinds.
 const CALENDAR_CLASS: &str = "IPF.Appointment";
 
-const FIELDS: [&str; 9] = [
+const FIELDS: [&str; 10] = [
     "item:Subject",
     "calendar:Start",
     "calendar:End",
@@ -23,8 +23,13 @@ const FIELDS: [&str; 9] = [
     "calendar:Organizer",
     "calendar:MyResponseType",
     "calendar:IsCancelled",
+    "calendar:AppointmentState",
     "calendar:UID",
 ];
+
+// The cancelled bit of `AppointmentState`, a bit set (MS-OXOCAL `asfCanceled`). Exchange may set
+// it on a meeting whose `IsCancelled` stays false.
+const CANCELLED: u32 = 4;
 
 /// The calendar folders of the mailbox: the default one first, then the others in the server's
 /// order, without those in Deleted Items. `href` holds the folder's EWS id.
@@ -153,7 +158,10 @@ fn event(it: Node<'_, '_>, account_id: &str, calendar: &str) -> Option<Event> {
         location: filled(it, "Location"),
         organizer: child(it, "Organizer").and_then(party),
         mine: mine(text(it, "MyResponseType").unwrap_or_default()),
-        cancelled: text(it, "IsCancelled").is_some_and(boolean),
+        cancelled: text(it, "IsCancelled").is_some_and(boolean)
+            || text(it, "AppointmentState")
+                .and_then(|s| s.trim().parse::<u32>().ok())
+                .is_some_and(|state| state & CANCELLED != 0),
         calendar: Some(calendar.to_owned()),
     })
 }

@@ -322,6 +322,7 @@ async fn asks_the_calendar_for_exactly_the_window_in_utc() {
             "calendar:Organizer",
             "calendar:MyResponseType",
             "calendar:IsCancelled",
+            "calendar:AppointmentState",
             "calendar:UID",
         ]
     );
@@ -393,6 +394,45 @@ async fn a_cancelled_meeting_is_marked() {
     assert_eq!(events.len(), 1);
     assert!(events[0].cancelled);
     assert_eq!(events[0].title, "Отменено: Обзор");
+}
+
+/// Exchange may leave `IsCancelled` false on a meeting its organizer cancelled while its
+/// `AppointmentState` has the cancelled bit (4).
+#[tokio::test]
+async fn a_meeting_is_cancelled_by_either_flag() {
+    let items = [
+        (
+            "AAMk4",
+            "<t:IsCancelled>false</t:IsCancelled><t:AppointmentState>7</t:AppointmentState>",
+        ),
+        (
+            "AAMk5",
+            "<t:IsCancelled>false</t:IsCancelled><t:AppointmentState>3</t:AppointmentState>",
+        ),
+        ("AAMk6", "<t:IsCancelled>true</t:IsCancelled>"),
+    ]
+    .map(|(id, flags)| {
+        meeting(
+            id,
+            "2026-12-10T12:00:00Z",
+            "2026-12-10T13:00:00Z",
+            &format!("<t:Subject>Canceled: Обзор</t:Subject>{flags}"),
+        )
+    })
+    .concat();
+    let cancelled: Vec<(String, bool)> = events_of(&items)
+        .await
+        .into_iter()
+        .map(|e| (e.id, e.cancelled))
+        .collect();
+    assert_eq!(
+        cancelled,
+        [
+            ("AAMk4".to_owned(), true),
+            ("AAMk5".to_owned(), false),
+            ("AAMk6".to_owned(), true)
+        ]
+    );
 }
 
 #[tokio::test]
