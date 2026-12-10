@@ -468,6 +468,7 @@ nav.flagged
 nav.next
 nav.nextHint
 nav.outbox
+nav.pageFailed
 nav.people
 nav.prev
 nav.prevHint

@@ -15,6 +15,7 @@ data-feature
 data-folder
 data-g
 data-group
+data-input
 data-item
 data-key
 data-kind
