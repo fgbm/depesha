@@ -1175,7 +1175,7 @@ async fn open_message(
         };
     }
     if let Some(notice) = view.calendar.as_mut() {
-        notice.answerable = row.message_id.is_some() && notice.can_answer(account.is_ews(), &mailboxes);
+        notice.answerable = answerable(notice, row.message_id.as_deref(), &account);
         notice.answer = match &row.message_id {
             Some(mid) => state.store.meeting_answer(&row.account_id, mid)?,
             None => None,
@@ -1258,6 +1258,36 @@ fn previous_meeting(
 /// How many earlier letters of a conversation the card reads looking for the version it
 /// updates.
 const PREVIOUS_LETTERS: u32 = 20;
+
+/// Whether the mailbox can answer the letter's invitation. The letter's card and the calendar ask
+/// the same question: the answer is queued by the letter's Message-ID.
+fn answerable(notice: &Notice, message_id: Option<&str>, account: &Account) -> bool {
+    message_id.is_some() && notice.can_answer(account.is_ews(), &account.own_addresses())
+}
+
+/// The letter that brought the calendar's meeting `uid` to the mailbox, with what its card would
+/// offer; none when the cache holds no such letter.
+fn meeting_letter_of(
+    store: &depesha_core::store::Store,
+    account: &Account,
+    uid: &str,
+) -> CmdResult<Option<MeetingLetter>> {
+    let Some((id, message_id)) = store.meeting_letter(&account.id, uid)? else {
+        return Ok(None);
+    };
+    let Some(notice) = store
+        .body(id)?
+        .as_deref()
+        .and_then(depesha_core::calendar::from_message)
+    else {
+        return Ok(None);
+    };
+    Ok(Some(MeetingLetter {
+        answerable: answerable(&notice, Some(&message_id), account),
+        answer: store.meeting_answer(&account.id, &message_id)?,
+        message_id,
+    }))
+}
 
 /// When Exchange received a letter, as the check over its original headers takes it (0.8.13,
 /// ступень 4). The letter's own `Date` is no answer: the sender wrote it, and a letter of another
@@ -1516,6 +1546,22 @@ pub async fn meeting_answer(state: St<'_>, account_id: String, message_id: Strin
     );
     state.meeting_notify.notify_one();
     Ok(delay)
+}
+
+/// The invitation letter of a meeting of the calendar: the grid answers the meeting through it.
+#[derive(Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct MeetingLetter {
+    message_id: String,
+    answerable: bool,
+    answer: Option<Answer>,
+}
+
+/// The letter that brought the meeting `uid` of the calendar; none when the cache has none, and
+/// the grid then offers no answer.
+#[tauri::command]
+pub async fn meeting_letter(state: St<'_>, account_id: String, uid: String) -> CmdResult<Option<MeetingLetter>> {
+    meeting_letter_of(&state.store, &state.account(&account_id)?, &uid)
 }
 
 /// The answers that did not go, for the main window to tell of; each is given once.
@@ -4931,6 +4977,47 @@ mod tests {
         let notice = depesha_core::calendar::from_message(&store.body(now.id).unwrap().unwrap()).unwrap();
         assert!(previous_meeting(&store, &now, &notice).is_none());
     }
+
+    /// The calendar finds the invitation letter of a meeting by its `UID` and asks of it what the
+    /// letter's card asks: an IMAP mailbox cannot answer, an Exchange one answers an invitation
+    /// from someone else, and the answer that stands comes along.
+    #[test]
+    fn the_calendar_asks_the_letter_of_a_meeting_what_its_card_asks() {
+        let store = depesha_core::store::Store::open_in_memory().unwrap();
+        let invite = invitation(0, 15, "Зал").replace("SUMMARY:", "ORGANIZER:mailto:boss@example.org\r\nSUMMARY:");
+        invited_letter(&store, 1, 1_000, &invite);
+        let imap = mailbox();
+        let mut exchange = mailbox();
+        exchange.ews = Some(depesha_core::account::EwsConfig {
+            url: "https://x.test/EWS/Exchange.asmx".into(),
+            trusted_cert: None,
+        });
+        assert_eq!(
+            meeting_letter_of(&store, &imap, "meeting@example.org").unwrap(),
+            Some(MeetingLetter {
+                message_id: "<m1@example.org>".into(),
+                answerable: false,
+                answer: None,
+            })
+        );
+        store
+            .queue_meeting_answer("a", "<m1@example.org>", Answer::Tentative, 10)
+            .unwrap();
+        assert_eq!(
+            meeting_letter_of(&store, &exchange, "meeting@example.org").unwrap(),
+            Some(MeetingLetter {
+                message_id: "<m1@example.org>".into(),
+                answerable: true,
+                answer: Some(Answer::Tentative),
+            })
+        );
+        let mut organizer = exchange.clone();
+        organizer.email = "boss@example.org".into();
+        let own = meeting_letter_of(&store, &organizer, "meeting@example.org").unwrap();
+        assert_eq!(own.map(|l| l.answerable), Some(false), "an organizer does not answer");
+        assert_eq!(meeting_letter_of(&store, &exchange, "other@example.org").unwrap(), None);
+    }
+
     /// The word a picture stands for in the plain part of the letter that goes out is the
     /// one of the language of the interface.
     #[test]

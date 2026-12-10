@@ -23,6 +23,7 @@ const COMMANDS: &[&str] = &[
     "meeting_answer",
     "meeting_answer_cancel",
     "meeting_answers_unsent",
+    "meeting_letter",
     "set_label",
     "labels",
     "label_save",

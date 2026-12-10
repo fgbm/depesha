@@ -301,6 +301,7 @@ pub fn run() {
                 tauri::async_runtime::spawn(calendar_remind::run(state.clone()));
                 tauri::async_runtime::spawn(updater::run(state.clone()));
                 tauri::async_runtime::spawn(read_importance_of_cached(state.clone()));
+                tauri::async_runtime::spawn(index_meetings_of_cached(state.clone()));
                 mcp::sync(&handle);
                 outbox::run(state).await;
             });
@@ -354,6 +355,7 @@ pub fn run() {
             commands::meeting_answer,
             commands::meeting_answer_cancel,
             commands::meeting_answers_unsent,
+            commands::meeting_letter,
             commands::set_label,
             commands::labels,
             commands::label_counts,
@@ -557,6 +559,43 @@ async fn read_importance_of_cached(state: std::sync::Arc<state::AppState>) {
     }
 }
 
+/// Indexes the meetings of the letters whose bodies were cached before the index, a batch at a
+/// time with a pause between, as the importance above. A failure is retried at the next start: the
+/// cache keeps where the backfill stopped.
+async fn index_meetings_of_cached(state: std::sync::Arc<state::AppState>) {
+    const BATCH: u32 = 200;
+    let mut indexed = 0;
+    loop {
+        let st = state.clone();
+        let round = tauri::async_runtime::spawn_blocking(move || st.store.backfill_meeting_uids(BATCH)).await;
+        match round {
+            Ok(Ok((n, done))) => {
+                indexed += n;
+                if done {
+                    tracing::debug!(indexed, "meetings of cached letters: indexed");
+                    return;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+            }
+            Ok(Err(e)) => {
+                tracing::debug!(
+                    indexed,
+                    kind = e.kind().as_str(),
+                    "meetings of cached letters: stopped, the next start goes on"
+                );
+                return;
+            }
+            Err(_) => {
+                tracing::debug!(
+                    indexed,
+                    "meetings of cached letters: a round panicked, the next start goes on"
+                );
+                return;
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeSet;
@@ -657,6 +696,7 @@ mod tests {
             "app_quit",
             "outbox_missed",
             "meeting_answers_unsent",
+            "meeting_letter",
             "label_rename",
             "label_strip",
             "draft_cache_list",

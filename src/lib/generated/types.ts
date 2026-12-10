@@ -631,6 +631,8 @@ cancelled: boolean, start: Wall, end: Wall | null, all_day: boolean, location: s
  */
 link: string | null, organizer: Party | null, attendees: Array<Attendee>, repeat: Repeat | null, description: string | null, };
 
+export type MeetingLetter = { message_id: string, answerable: boolean, answer: Answer | null, };
+
 export type MessageRow = { id: number, account_id: string, folder: string, uid: number, message_id: string | null, in_reply_to: string | null, references: Array<string>, subject: string, from: Addr | null, to: Array<Addr>, cc: Array<Addr>, reply_to: Array<Addr>, date: number, size: number, flags: Flags, 
 /**
  * The message's own keywords (labels) on the server, by their keyword names.

@@ -1,0 +1,382 @@
+//! The meeting a cached letter invites to or cancels, by the meeting's `UID`: the calendar answers
+//! a meeting through the letter that brought it. The table is made at open, as `snippets` is, so
+//! `user_version` does not move and an older Depesha still opens the cache.
+//!
+//! A row goes with its letter: the foreign key cascades.
+
+use rusqlite::{Connection, OptionalExtension, params};
+
+use crate::Result;
+use crate::calendar::Method;
+
+pub(super) const SCHEMA: &str = "
+CREATE TABLE IF NOT EXISTS meeting_uids (
+    message_id INTEGER PRIMARY KEY REFERENCES messages (id) ON DELETE CASCADE,
+    uid        TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS meeting_uids_by_uid ON meeting_uids (uid);";
+
+pub(super) fn schema(conn: &Connection) -> Result<()> {
+    conn.execute_batch(SCHEMA)?;
+    Ok(())
+}
+
+/// What a letter with a calendar has in its bytes, in any case: the types and the file name
+/// `calendar::calendar_part` knows a calendar by. A letter with none of them is not parsed.
+const MARKS: [&str; 3] = ["text/calendar", "application/ics", ".ics"];
+
+fn may_hold_calendar(raw: &[u8]) -> bool {
+    MARKS
+        .iter()
+        .any(|mark| raw.windows(mark.len()).any(|w| w.eq_ignore_ascii_case(mark.as_bytes())))
+}
+
+/// The `UID` of the meeting the letter invites to or cancels. A reply carries the same `UID` and
+/// is left out: the reader's own answer in Sent would otherwise stand for the meeting.
+pub(super) fn uid_of(raw: &[u8]) -> Option<String> {
+    if !may_hold_calendar(raw) {
+        return None;
+    }
+    let notice = crate::calendar::from_message(raw)?;
+    if !matches!(notice.method, Method::Request | Method::Cancel) {
+        return None;
+    }
+    notice.events.first()?.uid.clone()
+}
+
+/// Keeps the meeting of a letter, or drops the row of a letter with none. A letter gone meanwhile
+/// gets no row.
+pub(super) fn save(conn: &Connection, id: i64, uid: Option<&str>) -> Result<()> {
+    match uid {
+        Some(uid) => conn.execute(
+            "INSERT OR REPLACE INTO meeting_uids (message_id, uid)
+             SELECT ?1, ?2 WHERE EXISTS (SELECT 1 FROM messages WHERE id = ?1)",
+            params![id, uid],
+        )?,
+        None => conn.execute("DELETE FROM meeting_uids WHERE message_id = ?1", [id])?,
+    };
+    Ok(())
+}
+
+/// The letter of the mailbox that brought the meeting, as `(id, Message-ID)`: the newest such
+/// letter, and of its copies the one in the inbox. An answered invitation may be put away while an
+/// older version stays in the inbox, so the date goes first. A letter in Sent or Drafts is the
+/// reader's own forward, and one without a Message-ID cannot be answered through the queue.
+pub(super) fn letter(conn: &Connection, account_id: &str, uid: &str) -> Result<Option<(i64, String)>> {
+    Ok(conn
+        .query_row(
+            "SELECT m.id, m.message_id FROM meeting_uids u JOIN messages m ON m.id = u.message_id
+             WHERE u.uid = ?2 AND m.account_id = ?1 AND m.message_id IS NOT NULL
+               AND m.folder NOT IN
+                   (SELECT name FROM folders WHERE account_id = ?1 AND role IN ('sent', 'drafts'))
+             ORDER BY MAX(m.date) OVER (PARTITION BY m.message_id) DESC, m.message_id,
+                      m.folder IN (SELECT name FROM folders WHERE account_id = ?1 AND role = 'inbox') DESC,
+                      m.id DESC
+             LIMIT 1",
+            params![account_id, uid],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?)
+}
+
+/// Where the backfill of the bodies cached before the table stopped, by body id; none when it is
+/// done. The mark is a row of `backfills`, not `user_version`.
+pub(super) fn backfill_cursor(conn: &Connection) -> Result<Option<i64>> {
+    let (cursor, done): (i64, bool) = conn
+        .query_row(
+            "SELECT cursor, done FROM backfills WHERE name = 'meeting_uids'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?
+        .unwrap_or((0, false));
+    Ok((!done).then_some(cursor))
+}
+
+/// The next `limit` bodies after `cursor`, with the bytes of only those that may hold a calendar.
+pub(super) fn backfill_round(conn: &Connection, cursor: i64, limit: u32) -> Result<Vec<(i64, Option<Vec<u8>>)>> {
+    // `LIKE` ignores the case of ASCII letters, as `may_hold_calendar` does.
+    let marks = MARKS
+        .map(|mark| format!("CAST(raw AS TEXT) LIKE '%{mark}%'"))
+        .join(" OR ");
+    let mut stmt = conn.prepare(&format!(
+        "SELECT message_id, CASE WHEN {marks} THEN raw END FROM bodies
+         WHERE message_id > ?1 ORDER BY message_id LIMIT ?2"
+    ))?;
+    let rows = stmt.query_map(params![cursor, limit], |r| Ok((r.get(0)?, r.get(1)?)))?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+pub(super) fn backfill_mark(conn: &Connection, cursor: i64, done: bool) -> Result<()> {
+    conn.execute(
+        "INSERT OR REPLACE INTO backfills (name, cursor, done) VALUES ('meeting_uids', ?1, ?2)",
+        params![cursor, done],
+    )?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use rusqlite::params;
+
+    use crate::domain::{Flags, Folder, FolderRole};
+    use crate::message::Summary;
+    use crate::store::{NewMessage, Store};
+
+    fn folder(name: &str, role: FolderRole) -> Folder {
+        Folder {
+            name: name.into(),
+            display_name: name.into(),
+            delimiter: Some("/".into()),
+            role: Some(role),
+            selectable: true,
+            hidden: false,
+        }
+    }
+
+    fn folders(store: &Store, account: &str) {
+        store
+            .replace_folders(
+                account,
+                &[
+                    folder("INBOX", FolderRole::Inbox),
+                    folder("Archive", FolderRole::Archive),
+                    folder("Sent", FolderRole::Sent),
+                ],
+            )
+            .unwrap();
+    }
+
+    /// A letter of `account` in `folder`, without its body.
+    fn letter(store: &Store, account: &str, folder: &str, uid: u32, message_id: &str, date: i64) -> i64 {
+        let summary = Summary {
+            message_id: Some(message_id.to_owned()),
+            subject: "Встреча".into(),
+            date: Some(date),
+            ..Default::default()
+        };
+        store
+            .insert_message(
+                account,
+                folder,
+                &NewMessage {
+                    uid,
+                    summary: &summary,
+                    fallback_date: date,
+                    size: 1,
+                    flags: Flags::default(),
+                    keywords: Vec::new(),
+                },
+            )
+            .unwrap()
+    }
+
+    /// A letter whose calendar is one of its alternative forms, as Exchange sends an invitation.
+    fn calendar_letter(method: &str, uid: &str) -> Vec<u8> {
+        format!(
+            "From: boss@example.org\r\nTo: me@example.org\r\nSubject: Встреча\r\nMIME-Version: 1.0\r\n\
+             Content-Type: multipart/alternative; boundary=\"b\"\r\n\r\n--b\r\n\
+             Content-Type: text/plain; charset=utf-8\r\n\r\nПриходите.\r\n--b\r\n\
+             Content-Type: text/calendar; charset=utf-8; method={method}\r\n\r\n\
+             BEGIN:VCALENDAR\r\nVERSION:2.0\r\nMETHOD:{method}\r\nBEGIN:VEVENT\r\nUID:{uid}\r\n\
+             SUMMARY:Встреча\r\nDTSTART:20261210T090000Z\r\nDTEND:20261210T100000Z\r\nEND:VEVENT\r\n\
+             END:VCALENDAR\r\n--b--\r\n"
+        )
+        .into_bytes()
+    }
+
+    fn plain_letter() -> Vec<u8> {
+        b"From: a@example.org\r\nTo: b@example.org\r\nSubject: Hi\r\n\r\nNo meeting here.\r\n".to_vec()
+    }
+
+    fn indexed(store: &Store, id: i64) -> Option<String> {
+        store
+            .conn()
+            .query_row("SELECT uid FROM meeting_uids WHERE message_id = ?1", [id], |r| r.get(0))
+            .ok()
+    }
+
+    /// A body put into the cache as a version before the index did: no row is made for it.
+    fn old_body(store: &Store, id: i64, raw: &[u8]) {
+        store
+            .conn()
+            .execute("INSERT INTO bodies (message_id, raw) VALUES (?1, ?2)", params![id, raw])
+            .unwrap();
+    }
+
+    #[test]
+    fn a_body_with_an_invitation_is_indexed() {
+        let store = Store::open_in_memory().unwrap();
+        folders(&store, "a");
+        let id = letter(&store, "a", "INBOX", 1, "m1@x", 1_000);
+        store.save_body(id, &calendar_letter("REQUEST", "meet@x"), "").unwrap();
+        assert_eq!(indexed(&store, id).as_deref(), Some("meet@x"));
+    }
+
+    #[test]
+    fn a_body_without_one_is_not_indexed() {
+        let store = Store::open_in_memory().unwrap();
+        folders(&store, "a");
+        let id = letter(&store, "a", "INBOX", 1, "m1@x", 1_000);
+        store.save_body(id, &plain_letter(), "No meeting here.").unwrap();
+        assert_eq!(indexed(&store, id), None);
+    }
+
+    /// The reader's own answer carries the meeting's `UID` too, and lands in Sent after the
+    /// invitation: it must not stand for the meeting.
+    #[test]
+    fn an_answer_to_an_invitation_is_not_indexed_but_a_cancellation_is() {
+        let store = Store::open_in_memory().unwrap();
+        folders(&store, "a");
+        let reply = letter(&store, "a", "Sent", 1, "r@x", 2_000);
+        store.save_body(reply, &calendar_letter("REPLY", "meet@x"), "").unwrap();
+        assert_eq!(indexed(&store, reply), None);
+        let cancel = letter(&store, "a", "INBOX", 2, "c@x", 3_000);
+        store
+            .save_body(cancel, &calendar_letter("CANCEL", "meet@x"), "")
+            .unwrap();
+        assert_eq!(indexed(&store, cancel).as_deref(), Some("meet@x"));
+    }
+
+    #[test]
+    fn saving_a_body_again_replaces_the_row() {
+        let store = Store::open_in_memory().unwrap();
+        folders(&store, "a");
+        let id = letter(&store, "a", "INBOX", 1, "m1@x", 1_000);
+        store.save_body(id, &calendar_letter("REQUEST", "one@x"), "").unwrap();
+        store.save_body(id, &calendar_letter("REQUEST", "two@x"), "").unwrap();
+        assert_eq!(indexed(&store, id).as_deref(), Some("two@x"));
+        store.save_body(id, &plain_letter(), "").unwrap();
+        assert_eq!(indexed(&store, id), None, "a body with no meeting drops the row");
+    }
+
+    #[test]
+    fn a_deleted_letter_takes_its_row() {
+        let store = Store::open_in_memory().unwrap();
+        folders(&store, "a");
+        let id = letter(&store, "a", "INBOX", 1, "m1@x", 1_000);
+        store.save_body(id, &calendar_letter("REQUEST", "meet@x"), "").unwrap();
+        assert_eq!(indexed(&store, id).as_deref(), Some("meet@x"));
+        store.remove_uids("a", "INBOX", &[1]).unwrap();
+        let left: i64 = store
+            .conn()
+            .query_row("SELECT COUNT(*) FROM meeting_uids", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(left, 0, "no orphan row is left");
+    }
+
+    /// Bodies cached before the index get it from the backfill, a round at a time; once done, the
+    /// mark stops it, and a body saved the old way after that is not read.
+    #[test]
+    fn bodies_cached_before_the_index_get_it_once() {
+        let store = Store::open_in_memory().unwrap();
+        folders(&store, "a");
+        let first = letter(&store, "a", "INBOX", 1, "m1@x", 1_000);
+        let plain = letter(&store, "a", "INBOX", 2, "m2@x", 2_000);
+        let second = letter(&store, "a", "Archive", 3, "m3@x", 3_000);
+        old_body(&store, first, &calendar_letter("REQUEST", "one@x"));
+        old_body(&store, plain, &plain_letter());
+        old_body(&store, second, &calendar_letter("REQUEST", "two@x"));
+        assert_eq!(store.backfill_meeting_uids(2).unwrap(), (1, false));
+        assert_eq!(store.backfill_meeting_uids(2).unwrap(), (1, true));
+        assert_eq!(indexed(&store, first).as_deref(), Some("one@x"));
+        assert_eq!(indexed(&store, second).as_deref(), Some("two@x"));
+        assert_eq!(indexed(&store, plain), None);
+
+        let late = letter(&store, "a", "INBOX", 4, "m4@x", 4_000);
+        old_body(&store, late, &calendar_letter("REQUEST", "late@x"));
+        assert_eq!(store.backfill_meeting_uids(2).unwrap(), (0, true), "done once");
+        assert_eq!(indexed(&store, late), None);
+    }
+
+    /// The backfill reads the bytes only of a body that names a calendar; another is not parsed.
+    #[test]
+    fn the_backfill_does_not_read_a_body_without_a_calendar() {
+        let store = Store::open_in_memory().unwrap();
+        folders(&store, "a");
+        let plain = letter(&store, "a", "INBOX", 1, "m1@x", 1_000);
+        let invite = letter(&store, "a", "INBOX", 2, "m2@x", 2_000);
+        let shouting = letter(&store, "a", "INBOX", 3, "m3@x", 3_000);
+        old_body(&store, plain, &plain_letter());
+        old_body(&store, invite, &calendar_letter("REQUEST", "one@x"));
+        let upper = String::from_utf8(calendar_letter("REQUEST", "two@x"))
+            .unwrap()
+            .replace("text/calendar", "TEXT/CALENDAR");
+        old_body(&store, shouting, upper.as_bytes());
+        let round = super::backfill_round(&store.read(), 0, 10).unwrap();
+        let read: Vec<(i64, bool)> = round.iter().map(|(id, raw)| (*id, raw.is_some())).collect();
+        assert_eq!(read, [(plain, false), (invite, true), (shouting, true)]);
+    }
+
+    #[test]
+    fn the_inbox_copy_wins_over_another_folder() {
+        let store = Store::open_in_memory().unwrap();
+        folders(&store, "a");
+        let inbox = letter(&store, "a", "INBOX", 1, "m1@x", 1_000);
+        let archive = letter(&store, "a", "Archive", 1, "m1@x", 1_000);
+        for id in [inbox, archive] {
+            store.save_body(id, &calendar_letter("REQUEST", "meet@x"), "").unwrap();
+        }
+        assert_eq!(
+            store.meeting_letter("a", "meet@x").unwrap(),
+            Some((inbox, "m1@x".to_owned()))
+        );
+    }
+
+    /// An answered invitation may be put away while an older version stays in the inbox: the
+    /// newest letter stands for the meeting wherever it is.
+    #[test]
+    fn the_newest_letter_of_a_meeting_wins() {
+        let store = Store::open_in_memory().unwrap();
+        folders(&store, "a");
+        let older = letter(&store, "a", "INBOX", 1, "v0@x", 1_000);
+        let newer = letter(&store, "a", "Archive", 1, "v1@x", 2_000);
+        for id in [older, newer] {
+            store.save_body(id, &calendar_letter("REQUEST", "meet@x"), "").unwrap();
+        }
+        assert_eq!(
+            store.meeting_letter("a", "meet@x").unwrap(),
+            Some((newer, "v1@x".to_owned()))
+        );
+    }
+
+    #[test]
+    fn a_letter_of_another_mailbox_is_not_returned() {
+        let store = Store::open_in_memory().unwrap();
+        folders(&store, "a");
+        folders(&store, "b");
+        let id = letter(&store, "b", "INBOX", 1, "m1@x", 1_000);
+        store.save_body(id, &calendar_letter("REQUEST", "meet@x"), "").unwrap();
+        assert_eq!(store.meeting_letter("a", "meet@x").unwrap(), None);
+        assert_eq!(
+            store.meeting_letter("b", "meet@x").unwrap(),
+            Some((id, "m1@x".to_owned()))
+        );
+    }
+
+    #[test]
+    fn an_unknown_meeting_has_no_letter() {
+        let store = Store::open_in_memory().unwrap();
+        folders(&store, "a");
+        let id = letter(&store, "a", "INBOX", 1, "m1@x", 1_000);
+        store.save_body(id, &calendar_letter("REQUEST", "meet@x"), "").unwrap();
+        assert!(store.meeting_letter("a", "meet@x").unwrap().is_some());
+        assert_eq!(store.meeting_letter("a", "other@x").unwrap(), None);
+    }
+
+    /// A forwarded invitation in Sent is newer than the one received, and is the reader's own.
+    #[test]
+    fn a_forward_in_sent_is_not_the_letter() {
+        let store = Store::open_in_memory().unwrap();
+        folders(&store, "a");
+        let received = letter(&store, "a", "INBOX", 1, "m1@x", 1_000);
+        let forward = letter(&store, "a", "Sent", 1, "fwd@x", 2_000);
+        for id in [received, forward] {
+            store.save_body(id, &calendar_letter("REQUEST", "meet@x"), "").unwrap();
+        }
+        assert_eq!(
+            store.meeting_letter("a", "meet@x").unwrap(),
+            Some((received, "m1@x".to_owned()))
+        );
+    }
+}

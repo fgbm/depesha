@@ -36,6 +36,7 @@
     "allow-meeting-answer",
     "allow-meeting-answer-cancel",
     "allow-meeting-answers-unsent",
+    "allow-meeting-letter",
     "allow-set-label",
     "allow-labels",
     "allow-label-save",

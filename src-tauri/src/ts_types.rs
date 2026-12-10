@@ -126,6 +126,7 @@ fn all(cfg: &Config) -> Decls {
     decl::<crate::empty::FolderCount>(cfg, &mut out);
     decl::<crate::error::CmdError>(cfg, &mut out);
     decl::<crate::meeting_answers::UnsentAnswer>(cfg, &mut out);
+    decl::<crate::commands::MeetingLetter>(cfg, &mut out);
     decl::<crate::server::ServerView>(cfg, &mut out);
     decl::<crate::server::QuotaView>(cfg, &mut out);
     decl::<crate::server::Estimate>(cfg, &mut out);

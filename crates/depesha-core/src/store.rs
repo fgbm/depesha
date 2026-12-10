@@ -39,6 +39,7 @@ mod server;
 pub use server::{EnableAnswer, FolderSizes, QuotaSeen, ServerCaps, ServerInfo};
 mod meeting_answers;
 pub use meeting_answers::PendingAnswer;
+mod meeting_uids;
 mod snippets;
 mod waiting;
 
@@ -1409,6 +1410,7 @@ impl Store {
         // in 0.8.2, which never reads it.
         snippets::schema(&conn)?;
         meeting_answers::schema(&conn)?;
+        meeting_uids::schema(&conn)?;
         Ok(Self {
             conn: Mutex::new(conn),
             read: None,
@@ -2298,6 +2300,36 @@ impl Store {
         meeting_answers::of(&self.conn(), account_id, message_id)
     }
 
+    /// The letter of the mailbox that brought the calendar's meeting `uid`, as `(id, Message-ID)`;
+    /// see `meeting_uids::letter` for which one of several.
+    pub fn meeting_letter(&self, account_id: &str, uid: &str) -> Result<Option<(i64, String)>> {
+        meeting_uids::letter(&self.read(), account_id, uid)
+    }
+
+    /// One round of indexing the meetings of the bodies cached before the index: `batch` bodies
+    /// are looked at. Returns how many letters it indexed and whether the cache is done.
+    pub fn backfill_meeting_uids(&self, batch: u32) -> Result<(usize, bool)> {
+        let Some(cursor) = meeting_uids::backfill_cursor(&self.conn())? else {
+            return Ok((0, true));
+        };
+        // Bodies are read and parsed outside the writer's lock; the write is one short transaction.
+        let found = meeting_uids::backfill_round(&self.read(), cursor, batch)?;
+        let uids: Vec<(i64, String)> = found
+            .iter()
+            .filter_map(|(id, raw)| Some((*id, meeting_uids::uid_of(raw.as_deref()?)?)))
+            .collect();
+        let done = found.len() < batch as usize;
+        let last = found.last().map_or(cursor, |f| f.0);
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        for (id, uid) in &uids {
+            meeting_uids::save(&tx, *id, Some(uid))?;
+        }
+        meeting_uids::backfill_mark(&tx, last, done)?;
+        tx.commit()?;
+        Ok((uids.len(), done))
+    }
+
     /// The letter's text for the list (#177), or none when it was never read.
     pub fn snippet(&self, id: i64) -> Result<Option<String>> {
         snippets::of(&self.read(), id)
@@ -2426,6 +2458,8 @@ impl Store {
     }
 
     pub fn save_body(&self, id: i64, raw: &[u8], text: &str) -> Result<()> {
+        // Parsed before the lock: a letter that names no calendar is not parsed at all.
+        let meeting = meeting_uids::uid_of(raw);
         let mut conn = self.conn();
         let tx = conn.transaction()?;
         tx.execute(
@@ -2435,6 +2469,7 @@ impl Store {
         tx.execute("UPDATE search SET body = ?2 WHERE rowid = ?1", params![id, text])?;
         // The list's preview (#177): a letter whose body is here needs no fetch for it.
         snippets::save(&tx, id, &crate::snippet::normalize(text))?;
+        meeting_uids::save(&tx, id, meeting.as_deref())?;
         // The headers came with the letter: a letter cached before the importance was kept, or
         // left unknown by the backfill because the body came after it, says it now (#72). Normal
         // fills only an unknown one.
@@ -5907,15 +5942,15 @@ mod tests {
 
     /// Columns of every table, indexes and triggers: what makes the cache's shape.
     /// The cache's shape as the numbered migrations leave it: every table, column, index and
-    /// trigger. The preview and meeting-answer tables are made at open, outside the migrations, so
-    /// they are not part of the shape a step is judged by.
+    /// trigger. The preview, meeting-answer and meeting-UID tables are made at open, outside the
+    /// migrations, so they are not part of the shape a step is judged by.
     fn shape(conn: &Connection) -> Vec<String> {
         let mut out: Vec<String> = conn
             .prepare(
                 "SELECT t.name || '.' || c.name || ' ' || c.type || ' ' || c.\"notnull\" || ' '
                         || COALESCE(c.dflt_value, 'NULL') || ' ' || c.pk
                  FROM sqlite_schema t JOIN pragma_table_info(t.name) c
-                 WHERE t.type = 'table' AND t.name NOT IN ('snippets', 'meeting_answers', 'meeting_pending') ORDER BY t.name, c.name",
+                 WHERE t.type = 'table' AND t.name NOT IN ('snippets', 'meeting_answers', 'meeting_pending', 'meeting_uids') ORDER BY t.name, c.name",
             )
             .unwrap()
             .query_map([], |r| r.get(0))
@@ -5923,7 +5958,7 @@ mod tests {
             .collect::<rusqlite::Result<_>>()
             .unwrap();
         let objects: Vec<String> = conn
-            .prepare("SELECT type || ' ' || name FROM sqlite_schema WHERE type IN ('index', 'trigger') AND tbl_name NOT IN ('meeting_answers', 'meeting_pending') ORDER BY name")
+            .prepare("SELECT type || ' ' || name FROM sqlite_schema WHERE type IN ('index', 'trigger') AND tbl_name NOT IN ('meeting_answers', 'meeting_pending', 'meeting_uids') ORDER BY name")
             .unwrap()
             .query_map([], |r| r.get(0))
             .unwrap()
