@@ -8,5 +8,6 @@
   { "id": "templates" },
   { "id": "typography", "defaultOff": true },
   { "id": "preflight" },
-  { "id": "mcp", "defaultOff": true }
+  { "id": "mcp", "defaultOff": true },
+  { "id": "calendar" }
 ]
