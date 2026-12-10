@@ -1175,7 +1175,7 @@ async fn open_message(
         };
     }
     if let Some(notice) = view.calendar.as_mut() {
-        notice.answerable = answerable(notice, row.message_id.as_deref(), &account);
+        notice.answerable = answerable(notice, row.message_id.as_deref(), account.is_ews(), &mailboxes);
         notice.answer = match &row.message_id {
             Some(mid) => state.store.meeting_answer(&row.account_id, mid)?,
             None => None,
@@ -1261,8 +1261,8 @@ const PREVIOUS_LETTERS: u32 = 20;
 
 /// Whether the mailbox can answer the letter's invitation. The letter's card and the calendar ask
 /// the same question: the answer is queued by the letter's Message-ID.
-fn answerable(notice: &Notice, message_id: Option<&str>, account: &Account) -> bool {
-    message_id.is_some() && notice.can_answer(account.is_ews(), &account.own_addresses())
+fn answerable(notice: &Notice, message_id: Option<&str>, exchange: bool, own_addresses: &[String]) -> bool {
+    message_id.is_some() && notice.can_answer(exchange, own_addresses)
 }
 
 /// The letter that brought the calendar's meeting `uid` to the mailbox, with what its card would
@@ -1275,15 +1275,18 @@ fn meeting_letter_of(
     let Some((id, message_id)) = store.meeting_letter(&account.id, uid)? else {
         return Ok(None);
     };
-    let Some(notice) = store
-        .body(id)?
-        .as_deref()
-        .and_then(depesha_core::calendar::from_message)
-    else {
+    let Some(raw) = store.body(id)? else {
         return Ok(None);
     };
+    let Some(notice) = depesha_core::calendar::from_message(&raw) else {
+        return Ok(None);
+    };
+    // The row may be stale: the cache may have given the id of a letter gone to another one.
+    if depesha_core::calendar::series_uid(&raw).is_none_or(|(_, series)| series != uid) {
+        return Ok(None);
+    }
     Ok(Some(MeetingLetter {
-        answerable: answerable(&notice, Some(&message_id), account),
+        answerable: answerable(&notice, Some(&message_id), account.is_ews(), &account.own_addresses()),
         answer: store.meeting_answer(&account.id, &message_id)?,
         message_id,
     }))
@@ -4910,7 +4913,8 @@ mod tests {
              Content-Disposition: attachment; filename=\"invite.ics\"\r\n\r\n{invite}\r\n--m--\r\n"
         );
         let summary = Summary {
-            message_id: Some(format!("<m{uid}@example.org>")),
+            // As the parser gives it: without the angle brackets of the header.
+            message_id: Some(format!("m{uid}@example.org")),
             // One conversation: every letter names the same root (the thread is the root's key).
             references: vec!["root@example.org".to_owned()],
             subject: "invitation".to_owned(),
@@ -4957,7 +4961,7 @@ mod tests {
         let (previous, found_in) = previous_meeting(&store, &now, &notice).expect("the version before");
         assert_eq!(
             found_in.as_deref(),
-            Some("<m2@example.org>"),
+            Some("m2@example.org"),
             "the letter it was found in"
         );
         // The newest of the earlier letters, not the first one sent.
@@ -4995,18 +4999,19 @@ mod tests {
         assert_eq!(
             meeting_letter_of(&store, &imap, "meeting@example.org").unwrap(),
             Some(MeetingLetter {
-                message_id: "<m1@example.org>".into(),
+                message_id: "m1@example.org".into(),
                 answerable: false,
                 answer: None,
             })
         );
+        // `meeting_answer` keeps the Message-ID without its angle brackets.
         store
-            .queue_meeting_answer("a", "<m1@example.org>", Answer::Tentative, 10)
+            .queue_meeting_answer("a", "m1@example.org", Answer::Tentative, 10)
             .unwrap();
         assert_eq!(
             meeting_letter_of(&store, &exchange, "meeting@example.org").unwrap(),
             Some(MeetingLetter {
-                message_id: "<m1@example.org>".into(),
+                message_id: "m1@example.org".into(),
                 answerable: true,
                 answer: Some(Answer::Tentative),
             })
@@ -5016,6 +5021,25 @@ mod tests {
         let own = meeting_letter_of(&store, &organizer, "meeting@example.org").unwrap();
         assert_eq!(own.map(|l| l.answerable), Some(false), "an organizer does not answer");
         assert_eq!(meeting_letter_of(&store, &exchange, "other@example.org").unwrap(), None);
+    }
+
+    /// The index may point to a letter of another meeting, as when the cache gave the id of a
+    /// letter gone to a new one: that letter does not answer for the meeting asked about.
+    #[test]
+    fn a_letter_of_another_meeting_does_not_stand_for_this_one() {
+        let dir = std::env::temp_dir().join(format!("depesha-meeting-letter-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("mail.sqlite");
+        let store = depesha_core::store::Store::open(&path).unwrap();
+        invited_letter(&store, 1, 1_000, &invitation(0, 15, "Зал"));
+        rusqlite::Connection::open(&path)
+            .unwrap()
+            .execute("UPDATE meeting_uids SET uid = 'stale@example.org'", [])
+            .unwrap();
+        let found = meeting_letter_of(&store, &mailbox(), "stale@example.org");
+        drop(store);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(found.unwrap(), None);
     }
 
     /// The word a picture stands for in the plain part of the letter that goes out is the

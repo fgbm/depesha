@@ -370,6 +370,11 @@ fn walk(lines: &[String]) -> Walk<'_> {
 /// The calendar of a letter: its `.ics` attachment, or a `text/calendar` part of one of its
 /// alternative forms — which is no file, and has nothing to save.
 pub fn of_message(msg: &Message<'_>) -> Option<Notice> {
+    let (text, file) = calendar_text(msg)?;
+    Some(read(text.as_bytes(), file))
+}
+
+fn calendar_text(msg: &Message<'_>) -> Option<(String, Option<u32>)> {
     // The file first: that is what the reader can save, and what the letter's list of files has.
     for (at, &id) in msg.attachments.iter().enumerate() {
         let Some(part) = msg.parts.get(id as usize) else {
@@ -378,7 +383,7 @@ pub fn of_message(msg: &Message<'_>) -> Option<Notice> {
         if calendar_part(part) == Some(true)
             && let Some(text) = text_of(part)
         {
-            return Some(read(text.as_bytes(), Some(at as u32)));
+            return Some((text, Some(at as u32)));
         }
     }
     // A calendar that is one of the letter's alternative forms is no file of it.
@@ -386,7 +391,7 @@ pub fn of_message(msg: &Message<'_>) -> Option<Notice> {
         if calendar_part(part) == Some(false)
             && let Some(text) = text_of(part)
         {
-            return Some(read(text.as_bytes(), None));
+            return Some((text, None));
         }
     }
     None
@@ -397,6 +402,22 @@ pub fn of_message(msg: &Message<'_>) -> Option<Notice> {
 pub fn from_message(raw: &[u8]) -> Option<Notice> {
     let msg = MessageParser::default().parse(raw)?;
     of_message(&msg)
+}
+
+/// The method of a letter's calendar and the `UID` of the meeting it is about as a whole: a single
+/// meeting or a series. A letter about one occurrence only (`RECURRENCE-ID`) has none, though it
+/// carries the series' `UID`.
+pub fn series_uid(raw: &[u8]) -> Option<(Method, String)> {
+    let msg = MessageParser::default().parse(raw)?;
+    let (text, _) = calendar_text(&msg)?;
+    let lines = logical_lines(text.as_bytes());
+    let walk = walk(&lines);
+    let series = walk
+        .meetings
+        .iter()
+        .filter(|props| !props.iter().any(|line| line.name.eq_ignore_ascii_case("RECURRENCE-ID")))
+        .find_map(|props| meeting_of(props, &walk.zones))?;
+    Some((walk.method, series.uid?))
 }
 
 /// Whether the part is a calendar of the letter, and whether it came as a file of it — a name

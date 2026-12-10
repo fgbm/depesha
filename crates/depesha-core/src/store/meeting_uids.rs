@@ -1,6 +1,7 @@
 //! The meeting a cached letter invites to or cancels, by the meeting's `UID`: the calendar answers
 //! a meeting through the letter that brought it. The table is made at open, as `snippets` is, so
-//! `user_version` does not move and an older Depesha still opens the cache.
+//! `user_version` does not move and an older Depesha still opens the cache. Bodies that an older
+//! Depesha saves after the backfill is done get no row until they are saved again.
 //!
 //! A row goes with its letter: the foreign key cascades.
 
@@ -22,7 +23,10 @@ pub(super) fn schema(conn: &Connection) -> Result<()> {
 }
 
 /// What a letter with a calendar has in its bytes, in any case: the types and the file name
-/// `calendar::calendar_part` knows a calendar by. A letter with none of them is not parsed.
+/// `calendar::calendar_part` knows a calendar by. A letter with none of them is not parsed. Missed
+/// are an `.ics` name that RFC 2047 encodes under a generic type and, by the backfill's `LIKE`
+/// only, a body with a NUL byte before the mark: that one gets its row when it is saved again.
+/// Both come by IMAP, where the grid cannot answer anyway.
 const MARKS: [&str; 3] = ["text/calendar", "application/ics", ".ics"];
 
 fn may_hold_calendar(raw: &[u8]) -> bool {
@@ -31,17 +35,16 @@ fn may_hold_calendar(raw: &[u8]) -> bool {
         .any(|mark| raw.windows(mark.len()).any(|w| w.eq_ignore_ascii_case(mark.as_bytes())))
 }
 
-/// The `UID` of the meeting the letter invites to or cancels. A reply carries the same `UID` and
-/// is left out: the reader's own answer in Sent would otherwise stand for the meeting.
+/// The `UID` of the meeting or series the letter invites to or cancels. A reply carries the same
+/// `UID` and is left out: the reader's own answer in Sent would otherwise stand for the meeting. So
+/// is a letter about one occurrence of a series: the grid would answer only that occurrence from
+/// the card of any other.
 pub(super) fn uid_of(raw: &[u8]) -> Option<String> {
     if !may_hold_calendar(raw) {
         return None;
     }
-    let notice = crate::calendar::from_message(raw)?;
-    if !matches!(notice.method, Method::Request | Method::Cancel) {
-        return None;
-    }
-    notice.events.first()?.uid.clone()
+    let (method, uid) = crate::calendar::series_uid(raw)?;
+    matches!(method, Method::Request | Method::Cancel).then_some(uid)
 }
 
 /// Keeps the meeting of a letter, or drops the row of a letter with none. A letter gone meanwhile
@@ -142,6 +145,7 @@ mod tests {
                     folder("INBOX", FolderRole::Inbox),
                     folder("Archive", FolderRole::Archive),
                     folder("Sent", FolderRole::Sent),
+                    folder("Drafts", FolderRole::Drafts),
                 ],
             )
             .unwrap();
@@ -172,17 +176,30 @@ mod tests {
     }
 
     /// A letter whose calendar is one of its alternative forms, as Exchange sends an invitation.
-    fn calendar_letter(method: &str, uid: &str) -> Vec<u8> {
+    fn calendar_letter_of(method: &str, events: &str) -> Vec<u8> {
         format!(
             "From: boss@example.org\r\nTo: me@example.org\r\nSubject: Встреча\r\nMIME-Version: 1.0\r\n\
              Content-Type: multipart/alternative; boundary=\"b\"\r\n\r\n--b\r\n\
              Content-Type: text/plain; charset=utf-8\r\n\r\nПриходите.\r\n--b\r\n\
              Content-Type: text/calendar; charset=utf-8; method={method}\r\n\r\n\
-             BEGIN:VCALENDAR\r\nVERSION:2.0\r\nMETHOD:{method}\r\nBEGIN:VEVENT\r\nUID:{uid}\r\n\
-             SUMMARY:Встреча\r\nDTSTART:20261210T090000Z\r\nDTEND:20261210T100000Z\r\nEND:VEVENT\r\n\
-             END:VCALENDAR\r\n--b--\r\n"
+             BEGIN:VCALENDAR\r\nVERSION:2.0\r\nMETHOD:{method}\r\n{events}END:VCALENDAR\r\n--b--\r\n"
         )
         .into_bytes()
+    }
+
+    /// A `VEVENT` of the meeting `uid`, with `lines` such as its `RRULE` or `RECURRENCE-ID`.
+    fn event(uid: &str, lines: &str) -> String {
+        format!(
+            "BEGIN:VEVENT\r\nUID:{uid}\r\n{lines}SUMMARY:Встреча\r\n\
+             DTSTART:20261210T090000Z\r\nDTEND:20261210T100000Z\r\nEND:VEVENT\r\n"
+        )
+    }
+
+    const SERIES: &str = "RRULE:FREQ=WEEKLY\r\n";
+    const OCCURRENCE: &str = "RECURRENCE-ID:20261217T090000Z\r\n";
+
+    fn calendar_letter(method: &str, uid: &str) -> Vec<u8> {
+        calendar_letter_of(method, &event(uid, ""))
     }
 
     fn plain_letter() -> Vec<u8> {
@@ -378,5 +395,104 @@ mod tests {
             store.meeting_letter("a", "meet@x").unwrap(),
             Some((received, "m1@x".to_owned()))
         );
+    }
+
+    #[test]
+    fn a_draft_and_a_letter_without_a_message_id_are_not_returned() {
+        let store = Store::open_in_memory().unwrap();
+        folders(&store, "a");
+        let draft = letter(&store, "a", "Drafts", 1, "d@x", 2_000);
+        let bare = letter(&store, "a", "INBOX", 1, "b@x", 3_000);
+        store
+            .conn()
+            .execute("UPDATE messages SET message_id = NULL WHERE id = ?1", [bare])
+            .unwrap();
+        for id in [draft, bare] {
+            store.save_body(id, &calendar_letter("REQUEST", "meet@x"), "").unwrap();
+            assert_eq!(indexed(&store, id).as_deref(), Some("meet@x"));
+        }
+        assert_eq!(store.meeting_letter("a", "meet@x").unwrap(), None);
+    }
+
+    #[test]
+    fn a_row_for_a_letter_gone_is_not_written() {
+        let store = Store::open_in_memory().unwrap();
+        super::save(&store.conn(), 404, Some("meet@x")).unwrap();
+        assert_eq!(indexed(&store, 404), None);
+    }
+
+    /// The backfill's `LIKE` and `may_hold_calendar` know the same marks, in any case.
+    #[test]
+    fn the_backfill_prefilter_knows_each_mark_in_any_case() {
+        let store = Store::open_in_memory().unwrap();
+        folders(&store, "a");
+        let mut expected = Vec::new();
+        let mut uid = 0;
+        for mark in super::MARKS {
+            let mixed: String = mark
+                .chars()
+                .enumerate()
+                .map(|(at, c)| if at % 2 == 0 { c.to_ascii_uppercase() } else { c })
+                .collect();
+            for spelled in [mark.to_owned(), mark.to_ascii_uppercase(), mixed] {
+                uid += 1;
+                let raw = format!("Subject: x\r\n\r\nSee {spelled} here.\r\n");
+                assert!(super::may_hold_calendar(raw.as_bytes()), "{spelled}");
+                let id = letter(&store, "a", "INBOX", uid, &format!("m{uid}@x"), 1_000);
+                old_body(&store, id, raw.as_bytes());
+                expected.push((id, true));
+            }
+        }
+        assert!(!super::may_hold_calendar(&plain_letter()));
+        let plain = letter(&store, "a", "INBOX", uid + 1, "plain@x", 1_000);
+        old_body(&store, plain, &plain_letter());
+        expected.push((plain, false));
+        let round = super::backfill_round(&store.read(), 0, 100).unwrap();
+        let read: Vec<(i64, bool)> = round.iter().map(|(id, raw)| (*id, raw.is_some())).collect();
+        assert_eq!(read, expected);
+    }
+
+    /// A letter about one occurrence of a series carries the series' `UID`: answered through it,
+    /// the grid would answer only that occurrence from the card of any other.
+    #[test]
+    fn an_invitation_to_one_occurrence_is_not_indexed() {
+        let store = Store::open_in_memory().unwrap();
+        folders(&store, "a");
+        let id = letter(&store, "a", "INBOX", 1, "m1@x", 1_000);
+        store
+            .save_body(id, &calendar_letter_of("REQUEST", &event("meet@x", OCCURRENCE)), "")
+            .unwrap();
+        assert_eq!(indexed(&store, id), None);
+    }
+
+    #[test]
+    fn a_cancelled_occurrence_does_not_hide_the_series() {
+        let store = Store::open_in_memory().unwrap();
+        folders(&store, "a");
+        let series = letter(&store, "a", "INBOX", 1, "s@x", 1_000);
+        let cancel = letter(&store, "a", "INBOX", 2, "c@x", 2_000);
+        store
+            .save_body(series, &calendar_letter_of("REQUEST", &event("meet@x", SERIES)), "")
+            .unwrap();
+        store
+            .save_body(cancel, &calendar_letter_of("CANCEL", &event("meet@x", OCCURRENCE)), "")
+            .unwrap();
+        assert_eq!(
+            store.meeting_letter("a", "meet@x").unwrap(),
+            Some((series, "s@x".to_owned()))
+        );
+    }
+
+    /// A file may list a moved occurrence before its series.
+    #[test]
+    fn a_series_with_a_moved_occurrence_is_indexed_by_the_series() {
+        let store = Store::open_in_memory().unwrap();
+        folders(&store, "a");
+        let id = letter(&store, "a", "INBOX", 1, "m1@x", 1_000);
+        let events = event("meet@x", OCCURRENCE) + &event("meet@x", SERIES);
+        store
+            .save_body(id, &calendar_letter_of("REQUEST", &events), "")
+            .unwrap();
+        assert_eq!(indexed(&store, id).as_deref(), Some("meet@x"));
     }
 }
