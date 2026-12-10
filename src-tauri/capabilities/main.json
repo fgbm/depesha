@@ -172,6 +172,9 @@
     "allow-mcp-sent",
     "allow-mcp-keys",
     "allow-mcp-answer",
-    "allow-calendar-events"
+    "allow-calendar-events",
+    "allow-calendar-status",
+    "allow-calendar-connect",
+    "allow-calendar-list"
   ]
 }

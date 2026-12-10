@@ -429,6 +429,7 @@ pub(crate) async fn remove_mailbox(state: &AppState, id: &str) -> CmdResult<usiz
     state.forget_token(id);
     state.calendar.forget(id);
     secrets::delete(id).await?;
+    secrets::delete(&secrets::calendar_key(id)).await?;
     Ok(queued.len())
 }
 
@@ -2581,6 +2582,26 @@ pub fn mcp_answer(state: St<'_>, id: u64, allow: bool) -> bool {
 #[tauri::command]
 pub async fn calendar_events(state: St<'_>, from: i64, to: i64) -> CmdResult<crate::calendar::Span> {
     crate::calendar::events(state.inner(), from, to).await
+}
+
+#[tauri::command]
+pub async fn calendar_status(state: St<'_>) -> CmdResult<Vec<crate::calendar::Status>> {
+    crate::calendar::status(state.inner()).await
+}
+
+// `password` is an app password of Yandex of the «Calendar» kind.
+#[tauri::command]
+pub async fn calendar_connect(
+    state: St<'_>,
+    account_id: String,
+    password: String,
+) -> CmdResult<Vec<crate::calendar::CalendarOf>> {
+    crate::calendar::connect(state.inner(), &account_id, &password).await
+}
+
+#[tauri::command]
+pub async fn calendar_list(state: St<'_>, account_id: String) -> CmdResult<Vec<crate::calendar::CalendarOf>> {
+    crate::calendar::list(state.inner(), &account_id).await
 }
 
 /// Does what follows a change of the settings: the language, the autostart, the event and the

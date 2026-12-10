@@ -1,4 +1,4 @@
-//! Reminders of the meetings of the Exchange mailboxes, a set time before each (decision 6.1 А).
+//! Reminders of the meetings of the mailboxes with a calendar, a set time before each (decision 6.1 А).
 
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -6,11 +6,10 @@ use std::time::Duration;
 
 use chrono::{DateTime, TimeZone, Utc};
 use depesha_calendar::{Event, Mine};
-use depesha_core::calendar::Wall;
 use depesha_core::{ErrorKind, mailbox_tag};
 use serde_json::{Value, json};
 
-use crate::calendar::{self, Span};
+use crate::calendar::{self, Span, instant};
 use crate::config::Settings;
 use crate::desktop_notify::ru_form;
 use crate::lang::pick;
@@ -195,9 +194,16 @@ struct Plan {
 }
 
 impl Plan {
-    // A mailbox that did not answer keeps its meetings of the last answer.
+    // A mailbox that did not answer keeps its meetings of the last answer. When only one of its
+    // calendars did not answer, it keeps none: the answer cannot tell that calendar's meetings from
+    // those the other calendars dropped.
     fn took(&mut self, span: Span) {
-        let failed: HashSet<&str> = span.failed.iter().map(|f| f.account_id.as_str()).collect();
+        let failed: HashSet<&str> = span
+            .failed
+            .iter()
+            .filter(|f| f.calendar.is_none())
+            .map(|f| f.account_id.as_str())
+            .collect();
         self.meetings.retain(|m| failed.contains(m.account_id.as_str()));
         self.meetings.extend(span.events.into_iter().filter_map(meeting));
     }
@@ -243,13 +249,6 @@ fn meeting(e: Event) -> Option<Meeting> {
     })
 }
 
-// The walls of Exchange are all in UTC (`depesha_calendar::ews`).
-fn instant(w: &Wall) -> Option<i64> {
-    Utc.with_ymd_and_hms(w.year, w.month, w.day, w.hour, w.minute, 0)
-        .single()
-        .map(|t| t.timestamp())
-}
-
 // «Через 10 минут: Созвон»; a part of a minute counts as a whole one.
 fn heading(m: &Meeting, now: i64) -> String {
     let n = usize::try_from((m.start - now + 59) / 60).unwrap_or(0).max(1);
@@ -282,6 +281,7 @@ where
 #[cfg(test)]
 mod tests {
     use chrono::FixedOffset;
+    use depesha_core::calendar::Wall;
     use serde_json::json;
 
     use super::*;
@@ -330,6 +330,7 @@ mod tests {
         Span {
             events,
             failed: Vec::new(),
+            calendars: Vec::new(),
         }
     }
 
@@ -419,11 +420,34 @@ mod tests {
             events: vec![event("a", "three", 17)],
             failed: vec![Failed {
                 account_id: "b".into(),
+                calendar: None,
                 error: CmdError::new(ErrorKind::Network, "down"),
             }],
+            calendars: Vec::new(),
         });
         assert_eq!(ids(&due(&mut plan, at(15, 50), lead)), ["two"]);
         assert_eq!(ids(&due(&mut plan, at(16, 50), lead)), ["three"]);
+    }
+
+    // The meetings of a calendar that answers no more are not told: the mailbox's answer cannot
+    // tell them from the meetings its other calendars dropped.
+    #[test]
+    fn a_calendar_that_did_not_answer_keeps_no_meetings_of_its_mailbox() {
+        let lead = 10 * MINUTE;
+        let mut plan = plan_of(vec![event("a", "one", 16), event("a", "two", 17)]);
+        for _ in 0..3 {
+            plan.took(Span {
+                events: vec![event("a", "two", 17)],
+                failed: vec![Failed {
+                    account_id: "a".into(),
+                    calendar: Some("Дом".into()),
+                    error: CmdError::new(ErrorKind::Other, "403"),
+                }],
+                calendars: Vec::new(),
+            });
+        }
+        assert!(due(&mut plan, at(15, 50), lead).is_empty());
+        assert_eq!(ids(&plan.meetings), ["two"]);
     }
 
     fn settings(disabled: &[&str], own: Option<serde_json::Value>) -> Settings {
@@ -573,6 +597,7 @@ mod tests {
     fn only_a_mailbox_cut_off_by_its_network_brings_the_next_ask_sooner() {
         let failed = |kind| Failed {
             account_id: "a".into(),
+            calendar: None,
             error: CmdError::new(kind, "x"),
         };
         assert!(!network_failed(&[]));

@@ -5,6 +5,11 @@ use crate::tr;
 
 const SERVICE: &str = "ru.depesha.mail";
 
+// The entry of the app password a mailbox's calendar logs in with, beside the mailbox's own.
+pub fn calendar_key(account_id: &str) -> String {
+    format!("{account_id}:calendar")
+}
+
 fn entry(account_id: &str) -> CmdResult<keyring::Entry> {
     keyring::Entry::new(SERVICE, account_id).map_err(|e| {
         CmdError::new(

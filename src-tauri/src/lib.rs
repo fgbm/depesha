@@ -498,6 +498,9 @@ pub fn run() {
             commands::mcp_keys,
             commands::mcp_answer,
             commands::calendar_events,
+            commands::calendar_status,
+            commands::calendar_connect,
+            commands::calendar_list,
         ])
         .build(context())
         .expect("error while running Depesha")
@@ -665,6 +668,8 @@ mod tests {
             "mcp_sent",
             "mcp_keys",
             "mcp_answer",
+            "calendar_connect",
+            "calendar_list",
         ] {
             assert!(commands.contains(denied), "{denied} is not a command");
             assert!(!message.contains(denied), "a letter's window may call {denied}");
@@ -674,10 +679,10 @@ mod tests {
         for needed in ["file_info", "inline_image", "pick_files", "drop_seen", "drop_outcome"] {
             assert!(message.contains(needed), "a letter's window may not call {needed}");
         }
-        // The card of an invitation in a letter's own window asks the calendar what else is on then.
-        assert!(
-            message.contains("calendar_events"),
-            "a letter's window may not call calendar_events"
-        );
+        // The card of an invitation in a letter's own window asks the calendar what else is on
+        // then, and the calendar plugin loads there too.
+        for needed in ["calendar_events", "calendar_status"] {
+            assert!(message.contains(needed), "a letter's window may not call {needed}");
+        }
     }
 }

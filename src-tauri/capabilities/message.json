@@ -94,6 +94,7 @@
     "allow-e2e-drop",
     "allow-draft-cache-put",
     "allow-draft-cache-drop",
-    "allow-calendar-events"
+    "allow-calendar-events",
+    "allow-calendar-status"
   ]
 }
