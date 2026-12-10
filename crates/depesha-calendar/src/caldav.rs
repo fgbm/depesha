@@ -7,8 +7,8 @@ use depesha_core::{Error, Result, Say, mailbox_tag};
 use roxmltree::{Document, Node};
 use serde::Serialize;
 
-use crate::ical::without_occurrence;
-use crate::{Event, events_in};
+use crate::ical::{Cut, cut, event_of};
+use crate::{CancelledBy, Event, cancelled_by, events_in};
 
 /// Yandex Calendar: the user is the full address, the password an app password of the «Calendar» kind.
 pub const YANDEX: &str = "https://caldav.yandex.ru/";
@@ -57,6 +57,17 @@ pub struct Calendar {
     pub color: Option<String>,
     /// Changes whenever anything in the calendar does.
     pub ctag: Option<String>,
+}
+
+/// A meeting read from its calendar object for a removal by [`CalDav::remove`].
+#[derive(Debug)]
+pub struct Found {
+    /// As [`CalDav::events`] gives it, at the version just read.
+    pub event: Event,
+    path: String,
+    key: Option<String>,
+    etag: Option<String>,
+    ics: Vec<u8>,
 }
 
 /// A session with the server under one base URL, over one connection that is opened again once it breaks.
@@ -213,12 +224,17 @@ impl CalDav {
         Ok(events)
     }
 
-    /// Takes the meeting `id`, an [`Event::id`] of one of `calendars`, off the server. `version` is
-    /// its [`Event::change_key`]: a write is made only to that version of the object, and an
-    /// object changed since is [`Say::CalendarChanged`]. An occurrence cancelled alone, by an
-    /// overriding `VEVENT` of `STATUS:CANCELLED` in a series that is not, leaves its series by an
-    /// `EXDATE`; otherwise the whole object goes. An object gone already is no error.
-    pub async fn remove(&mut self, calendars: &[Calendar], id: &str, version: Option<&str>) -> Result<()> {
+    /// Reads the meeting `id`, an [`Event::id`] of one of `calendars`, for its removal; none when
+    /// its object is gone. `version` is its [`Event::change_key`]: an object read at another
+    /// version is [`Say::CalendarChanged`], as is an object that no longer holds the meeting.
+    pub async fn find(
+        &mut self,
+        calendars: &[Calendar],
+        id: &str,
+        version: Option<&str>,
+        account_id: &str,
+        me: &[String],
+    ) -> Result<Option<Found>> {
         let (href, key) = match id.split_once('#') {
             Some((href, key)) => (href, Some(key)),
             None => (id, None),
@@ -226,44 +242,66 @@ impl CalDav {
         let path = self.here(&self.base.path, href)?;
         // The id comes from the plugin: a collection or anything outside the mailbox's calendars
         // stays.
-        let inside = calendars
+        let calendar = calendars
             .iter()
-            .filter_map(|c| resolve(&self.base, &self.base.path, &c.href))
-            .any(|calendar| holds(&calendar, &path));
-        if !inside {
-            return Err(Error::Protocol(
-                "CalDAV: the meeting is in no calendar of the mailbox".into(),
-            ));
-        }
-        let Some(key) = key else {
-            return self.delete(&path, version).await;
+            .find(|c| resolve(&self.base, &self.base.path, &c.href).is_some_and(|calendar| holds(&calendar, &path)))
+            .ok_or_else(|| Error::Protocol("CalDAV: the meeting is in no calendar of the mailbox".into()))?;
+        let version = version.map(header_safe).transpose()?;
+        let resp = self.send("GET", &path, &[], &[]).await?;
+        let Some(resp) = self.settled(resp)? else {
+            return Ok(None);
         };
-        let Some((etag, ics)) = self.object(&path).await? else {
-            return Ok(());
-        };
-        let version = version.or(etag.as_deref());
-        match without_occurrence(&ics, key) {
-            Some(edited) => self.put(&path, version, edited).await,
-            None => self.delete(&path, version).await,
+        let etag = resp.header_all("ETag").into_iter().next();
+        let etag = etag.as_deref().map(header_safe).transpose()?.map(str::to_owned);
+        if let (Some(version), Some(etag)) = (version, &etag)
+            && !same_version(version, etag)
+        {
+            return Err(Error::Said(Say::CalendarChanged));
         }
-    }
-
-    // The object at `path` and its ETag; none when it is gone.
-    async fn object(&mut self, path: &str) -> Result<Option<(Option<String>, Vec<u8>)>> {
-        let resp = self.send("GET", path, &[], &[]).await?;
-        Ok(self.settled(resp)?.map(|resp| {
-            let etag = resp.header_all("ETag").into_iter().next();
-            (etag, resp.body.to_vec())
+        let ics = resp.body.to_vec();
+        let event = event_of(&String::from_utf8_lossy(&ics), account_id, href, me, key)
+            .ok_or(Error::Said(Say::CalendarChanged))?;
+        Ok(Some(Found {
+            event: Event {
+                change_key: etag.clone(),
+                calendar: Some(calendar.href.clone()),
+                ..event
+            },
+            path,
+            key: key.map(str::to_owned),
+            etag,
+            ics,
         }))
     }
 
+    /// Takes the meeting `found` off the server when [`cancelled_by`] holds it cancelled, at the
+    /// version it was read at; `letter` is as there. An occurrence its server cancelled alone (its
+    /// overriding `VEVENT` is `STATUS:CANCELLED`, its series is not) leaves its series by an
+    /// `EXDATE`; a meeting or series cancelled whole takes its object with it. A meeting held live
+    /// is [`Say::CalendarChanged`]. An object gone already is no error.
+    pub async fn remove(&mut self, found: Found, letter: Option<u32>) -> Result<()> {
+        let cut = match cancelled_by(&found.event, letter) {
+            None => return Err(Error::Said(Say::CalendarChanged)),
+            Some(CancelledBy::Letter) => Cut::Whole,
+            Some(CancelledBy::Server) => cut(&found.ics, found.key.as_deref()),
+        };
+        let version = found.etag.as_deref();
+        match cut {
+            Cut::Edit(ics) => self.put(&found.path, version, ics).await,
+            Cut::Whole => self.delete(&found.path, version).await,
+            Cut::Refuse => Err(Error::Protocol(
+                "CalDAV: the meeting cannot be taken out of its object".into(),
+            )),
+        }
+    }
+
     async fn delete(&mut self, path: &str, version: Option<&str>) -> Result<()> {
-        let resp = self.write("DELETE", path, &if_match(version), Vec::new()).await?;
+        let resp = self.write("DELETE", path, &write_headers(version), Vec::new()).await?;
         self.settled(resp).map(drop)
     }
 
     async fn put(&mut self, path: &str, version: Option<&str>, ics: Vec<u8>) -> Result<()> {
-        let mut headers = if_match(version);
+        let mut headers = write_headers(version);
         headers.push(("Content-Type", "text/calendar; charset=utf-8".to_owned()));
         let resp = self.write("PUT", path, &headers, ics).await?;
         self.settled(resp).map(drop)
@@ -421,9 +459,12 @@ impl CalDav {
         resp
     }
 
-    // A write is sent again only when it cannot have reached the server whole: its body did not
-    // go out. A request without a body may have been read at once, so it is never sent again. A
-    // write done twice would meet its own change and fail as one made by another.
+    // A write goes once, on the connection the read before it used, and is never sent again here:
+    // done twice, it would meet its own change. A failure before its body went out whole is an
+    // ordinary one, and a removal run again reads the object first. A request without a body
+    // never counts as gone out, so a DELETE that fails is such a failure too: the read finds the
+    // object gone, or reads its version afresh. Only a body that went out and got no answer leaves
+    // it unknown whether the object changed.
     async fn write(
         &mut self,
         method: &str,
@@ -432,24 +473,16 @@ impl CalDav {
         body: Vec<u8>,
     ) -> Result<Response> {
         let headers = self.headers(own);
-        let kept = self.conn.take().filter(|c| !c.is_closed());
-        let reused = kept.is_some();
-        let mut conn = match kept {
+        let mut conn = match self.conn.take().filter(|c| !c.is_closed()) {
             Some(c) => c,
             None => Connection::open(&self.base, self.pinned.as_deref()).await?,
         };
-        let unsent = |conn: &Connection| !body.is_empty() && !conn.request_went_out();
-        let mut resp = conn.send(method, path, &headers, body.clone()).await;
-        if reused && resp.as_ref().is_err_and(dropped) && unsent(&conn) {
-            conn = Connection::open(&self.base, self.pinned.as_deref()).await?;
-            resp = conn.send(method, path, &headers, body.clone()).await;
-        }
-        match resp {
+        match conn.send(method, path, &headers, body).await {
             Ok(resp) => {
                 self.conn = Some(conn);
                 Ok(resp)
             }
-            Err(e) if unsent(&conn) => Err(e),
+            Err(e) if !conn.request_went_out() => Err(e),
             Err(e) => {
                 tracing::debug!(
                     kind = e.kind().as_str(),
@@ -469,16 +502,41 @@ impl CalDav {
 }
 
 // Directly inside the collection `calendar`, as a calendar object is. Compared decoded: a server
-// may write `@` in one href and `%40` in another.
+// may write `@` in one href and `%40` in another. Dots that `resolve` left encoded would name the
+// collection or its parent once the server decodes them, and a server may read `\` as `/`.
 fn holds(calendar: &str, path: &str) -> bool {
-    decoded(path)
-        .strip_prefix(decoded(calendar).trim_end_matches('/'))
-        .and_then(|rest| rest.strip_prefix('/'))
-        .is_some_and(|name| !name.is_empty() && !name.contains('/'))
+    let path = decoded(path);
+    !path.contains('\\')
+        && path
+            .strip_prefix(decoded(calendar).trim_end_matches('/'))
+            .and_then(|rest| rest.strip_prefix('/'))
+            .is_some_and(|name| !matches!(name, "" | "." | "..") && !name.contains('/'))
 }
 
-fn if_match(version: Option<&str>) -> Vec<(&'static str, String)> {
-    version.map(|v| ("If-Match", v.to_owned())).into_iter().collect()
+// `Schedule-Reply: F` (RFC 6638 §8.1): an attendee who takes a cancelled meeting off must not
+// have the server send its organizer a decline.
+fn write_headers(version: Option<&str>) -> Vec<(&'static str, String)> {
+    let mut headers = vec![("Schedule-Reply", "F".to_owned())];
+    headers.extend(version.map(|v| ("If-Match", v.to_owned())));
+    headers
+}
+
+// A version goes into a header, where a line break would start a header of its own.
+fn header_safe(version: &str) -> Result<&str> {
+    if version.chars().any(char::is_control) {
+        return Err(Error::Protocol("CalDAV: a version holds a control character".into()));
+    }
+    Ok(version)
+}
+
+// RFC 7232 §2.3.2, the weak comparison: a version is the same whether either tag is weak. The
+// quotes are left out as well, in case a server writes `getetag` without them.
+fn same_version(a: &str, b: &str) -> bool {
+    let opaque = |tag: &str| {
+        let tag = tag.trim();
+        tag.strip_prefix("W/").unwrap_or(tag).trim_matches('"').to_owned()
+    };
+    opaque(a) == opaque(b)
 }
 
 // Not a timeout: a server that hangs on the request would be waited for twice.

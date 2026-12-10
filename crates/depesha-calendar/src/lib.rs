@@ -55,3 +55,36 @@ pub enum Mine {
     Declined,
     Unknown,
 }
+
+/// What says a meeting is cancelled, which tells how much of it a removal takes off its calendar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CancelledBy {
+    /// The meeting's own flag on its server; an occurrence of a series carries the series' flag.
+    Server,
+    /// A letter of its mailbox. A letter about one occurrence is not indexed, so a letter cancels
+    /// a whole meeting or series.
+    Letter,
+}
+
+/// Whether the letters of its mailbox may cancel the meeting `e`: for the organizer only the
+/// server tells, as a cancellation sent to one removed attendee carries the meeting's UID too.
+pub fn letters_may_cancel(e: &Event) -> bool {
+    !e.cancelled && e.mine != Mine::Organizer
+}
+
+/// The rule by which the calendar's listing and a removal both hold a meeting cancelled.
+/// `letter` is the `SEQUENCE` of the newest letter about the meeting's UID in its mailbox, when
+/// that letter is a cancellation.
+pub fn cancelled_by(e: &Event, letter: Option<u32>) -> Option<CancelledBy> {
+    if e.cancelled {
+        return Some(CancelledBy::Server);
+    }
+    // A cancellation of an older version than the server's does not cancel a re-invitation whose
+    // letter is gone. One of the same version does: the server may have taken the cancellation
+    // without flagging the meeting. An exception of an Exchange series may carry its own version,
+    // above the series', and a `CalendarView` has no cheap way to the series' one, so a
+    // cancellation of the whole series may leave that occurrence held.
+    let by_letter =
+        letters_may_cancel(e) && letter.is_some_and(|version| e.sequence.is_none_or(|held| version >= held));
+    by_letter.then_some(CancelledBy::Letter)
+}

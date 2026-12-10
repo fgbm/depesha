@@ -10,10 +10,10 @@ use chrono::{DateTime, TimeDelta, TimeZone, Utc};
 use depesha_calendar::caldav::Calendar;
 use depesha_calendar::ews::Bodies;
 use depesha_calendar::{Event, Mine, ews};
-use depesha_core::Error;
 use depesha_core::account::{Credentials, EwsConfig};
 use depesha_core::calendar::{Party, Wall};
 use depesha_core::ews::{Session, escape};
+use depesha_core::{Error, Say};
 use roxmltree::{Document, Node};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
@@ -72,14 +72,16 @@ struct Server {
     get_short: bool,
     /// Each `GetItem` as it came.
     gets: Vec<String>,
-    /// The `CalendarItemType` `GetItem` gives, by item id; an item not here has none.
-    types: Vec<(String, &'static str)>,
+    /// More properties `GetItem` gives, by item id, as their XML.
+    items: Vec<(String, String)>,
     /// Items `GetItem` gives as letters, not meetings.
     letters: Vec<String>,
     /// Items `DeleteItem` refuses, each with its code.
     undeletable: Vec<(String, &'static str)>,
     /// Each `DeleteItem` as it came.
     deletes: Vec<String>,
+    /// A `DeleteItem` is read and its connection closed without an answer.
+    silent_deletes: bool,
 }
 
 type Shared = Arc<Mutex<Server>>;
@@ -158,9 +160,9 @@ fn get_item(server: &Server, doc: &Document<'_>) -> String {
                 ),
                 None => String::new(),
             };
-            let kind = match server.types.iter().find(|(of, _)| of == id) {
-                Some((_, kind)) => format!("<t:CalendarItemType>{kind}</t:CalendarItemType>"),
-                None => String::new(),
+            let more = match server.items.iter().find(|(of, _)| of == id) {
+                Some((_, xml)) => xml.as_str(),
+                None => "",
             };
             let tag = if server.letters.iter().any(|of| of == id) {
                 "Message"
@@ -170,7 +172,7 @@ fn get_item(server: &Server, doc: &Document<'_>) -> String {
             let id = escape(id);
             ok(
                 op,
-                &format!(r#"<m:Items><t:{tag}><t:ItemId Id="{id}" ChangeKey="CK-{id}"/>{body}{teams}{kind}</t:{tag}></m:Items>"#),
+                &format!(r#"<m:Items><t:{tag}><t:ItemId Id="{id}" ChangeKey="CK-{id}"/>{body}{teams}{more}</t:{tag}></m:Items>"#),
             )
         })
         .collect()
@@ -240,7 +242,8 @@ fn find_folder(folders: &Folders, doc: &Document<'_>) -> String {
     )
 }
 
-fn answer(server: &mut Server, request: &str) -> String {
+/// None when the connection is to close without an answer.
+fn answer(server: &mut Server, request: &str) -> Option<String> {
     let doc = Document::parse(request).expect("request XML");
     let op = el(&doc, "Body").and_then(|b| b.first_element_child()).unwrap();
     let op = op.tag_name().name();
@@ -271,17 +274,20 @@ fn answer(server: &mut Server, request: &str) -> String {
         "GetItem" => {
             server.gets.push(request.to_owned());
             if let Some(code) = server.get_fault {
-                return fault(code);
+                return Some(fault(code));
             }
             get_item(server, &doc)
         }
         "DeleteItem" => {
             server.deletes.push(request.to_owned());
+            if server.silent_deletes {
+                return None;
+            }
             delete_item(server, &doc)
         }
         other => panic!("unexpected EWS operation {other}"),
     };
-    wrap(op, &message)
+    Some(wrap(op, &message))
 }
 
 async fn connection(stream: TcpStream, server: Shared) {
@@ -304,7 +310,9 @@ async fn connection(stream: TcpStream, server: Shared) {
         }
         let mut body = vec![0; len];
         r.read_exact(&mut body).await.unwrap();
-        let reply = answer(&mut server.lock().unwrap(), &String::from_utf8(body).unwrap());
+        let Some(reply) = answer(&mut server.lock().unwrap(), &String::from_utf8(body).unwrap()) else {
+            return;
+        };
         // Exchange sends a SOAP fault with 500.
         let status = if reply.contains("<s:Fault>") {
             "500 Internal Server Error"
@@ -335,10 +343,11 @@ async fn exchange(find: Find) -> (Shared, Session) {
         get_fault: None,
         get_short: false,
         gets: Vec::new(),
-        types: Vec::new(),
+        items: Vec::new(),
         letters: Vec::new(),
         undeletable: Vec::new(),
         deletes: Vec::new(),
+        silent_deletes: false,
     }));
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let config = EwsConfig {
@@ -1404,11 +1413,47 @@ async fn the_link_teams_writes_into_the_meeting_wins_whatever_its_host() {
     assert_eq!(links, [("teams", Some(intranet)), ("wrapped", None)]);
 }
 
-/// A mailbox whose items have these `CalendarItemType`s, by id.
-async fn exchange_of(types: &[(&str, &'static str)]) -> (Shared, Session) {
+/// The meeting is cancelled by its `IsCancelled` property alone.
+const FLAGGED: &str = "<t:IsCancelled>true</t:IsCancelled>";
+/// Flagged only by the cancelled bit of `AppointmentState`.
+const STATE_FLAGGED: &str = "<t:IsCancelled>false</t:IsCancelled><t:AppointmentState>7</t:AppointmentState>";
+const LIVE: &str = "<t:IsCancelled>false</t:IsCancelled><t:AppointmentState>3</t:AppointmentState>";
+
+/// What `GetItem` gives of a meeting the user accepted: its kind, its folder, its times and its
+/// flags.
+fn removable(kind: &str, folder: &str, flags: &str) -> String {
+    accepted_as(kind, folder, flags, "Accept")
+}
+
+fn accepted_as(kind: &str, folder: &str, flags: &str, mine: &str) -> String {
+    format!(
+        r#"<t:ParentFolderId Id="{folder}" ChangeKey="F"/><t:Start>{START}</t:Start><t:End>{END}</t:End>{flags}<t:CalendarItemType>{kind}</t:CalendarItemType><t:UID>uid-1</t:UID><t:MyResponseType>{mine}</t:MyResponseType>"#
+    )
+}
+
+/// A mailbox whose items `GetItem` gives with these properties, by id.
+async fn exchange_of(items: &[(&str, String)]) -> (Shared, Session) {
     let (server, session) = exchange(Find::Items(String::new())).await;
-    server.lock().unwrap().types = types.iter().map(|&(id, kind)| (id.to_owned(), kind)).collect();
+    server.lock().unwrap().items = items.iter().map(|(id, xml)| ((*id).to_owned(), xml.clone())).collect();
     (server, session)
+}
+
+fn calendars() -> Vec<Calendar> {
+    vec![Calendar {
+        href: CALENDAR.into(),
+        name: "Календарь".into(),
+        color: None,
+        ctag: None,
+    }]
+}
+
+/// Reads the meeting `id` and removes it, as the app does; `letter` is the `SEQUENCE` of a letter
+/// of the mailbox that cancels it.
+async fn remove(session: &mut Session, bodies: &mut Bodies, id: &str, letter: Option<u32>) -> depesha_core::Result<()> {
+    match ews::find(session, ACCOUNT, &calendars(), id).await? {
+        Some(found) => ews::remove(session, bodies, found, letter).await,
+        None => Ok(()),
+    }
 }
 
 /// An item a `DeleteItem` names: its element, its id and its `ChangeKey`.
@@ -1445,28 +1490,41 @@ fn deleted(server: &Shared) -> Vec<Deletion> {
         .collect()
 }
 
-/// Into Deleted Items, where the user can still find it, and nobody is told.
-fn to_deleted_items() -> Vec<Option<String>> {
+/// A meeting or a series goes into Deleted Items, where the user can still find it; Exchange
+/// notes a deleted occurrence on its series. Nobody is told.
+fn quietly() -> Vec<Option<String>> {
     ["MoveToDeletedItems", "SendToNone", "AllOccurrences"]
         .map(|v| Some(v.to_owned()))
         .to_vec()
 }
 
+fn by_own_id(id: &str) -> Vec<Deletion> {
+    vec![(quietly(), vec![("ItemId".to_owned(), id.to_owned(), None)])]
+}
+
+fn with_series(id: &str) -> Vec<Deletion> {
+    vec![(
+        quietly(),
+        vec![(
+            "RecurringMasterItemId".to_owned(),
+            id.to_owned(),
+            Some(format!("CK-{id}")),
+        )],
+    )]
+}
+
+fn ops(server: &Shared) -> Vec<String> {
+    server.lock().unwrap().ops.clone()
+}
+
+/// An exception is an occurrence its organizer changed or cancelled alone.
 #[tokio::test]
-async fn a_single_meeting_or_an_exception_is_removed_by_its_own_id() {
+async fn a_flagged_single_meeting_or_exception_is_removed_by_its_own_id() {
     for kind in ["Single", "Exception"] {
-        let (server, mut session) = exchange_of(&[("one", kind)]).await;
-        ews::remove(&mut session, &mut Bodies::default(), "one").await.unwrap();
-        assert_eq!(
-            server.lock().unwrap().ops,
-            ["GetFolder", "GetItem", "DeleteItem"],
-            "{kind}"
-        );
-        assert_eq!(
-            deleted(&server),
-            [(to_deleted_items(), vec![("ItemId".to_owned(), "one".to_owned(), None)])],
-            "{kind}"
-        );
+        let (server, mut session) = exchange_of(&[("one", removable(kind, CALENDAR, FLAGGED))]).await;
+        remove(&mut session, &mut Bodies::default(), "one", None).await.unwrap();
+        assert_eq!(ops(&server), ["GetFolder", "GetItem", "DeleteItem"], "{kind}");
+        assert_eq!(deleted(&server), by_own_id("one"), "{kind}");
         let server = server.lock().unwrap();
         let doc = Document::parse(&server.gets[0]).unwrap();
         assert_eq!(el(&doc, "BaseShape").and_then(|n| n.text()), Some("IdOnly"));
@@ -1475,48 +1533,119 @@ async fn a_single_meeting_or_an_exception_is_removed_by_its_own_id() {
             .filter(|n| n.tag_name().name() == "FieldURI")
             .filter_map(|n| n.attribute("FieldURI"))
             .collect();
-        assert_eq!(fields, ["calendar:CalendarItemType"]);
+        for field in [
+            "calendar:CalendarItemType",
+            "item:ParentFolderId",
+            "calendar:IsCancelled",
+            "calendar:AppointmentState",
+            "calendar:UID",
+            "calendar:MyResponseType",
+        ] {
+            assert!(fields.contains(&field), "{field}");
+        }
+        assert!(doc.descendants().any(|n| n.attribute("PropertyId") == Some("33281")));
         assert_eq!(item_ids(&doc), ["one"]);
     }
 }
 
-/// Exchange makes a single cancelled occurrence an exception, so an occurrence is cancelled with
-/// its series.
+/// An occurrence carries the flag of its series: a single occurrence cancelled alone becomes an
+/// exception.
 #[tokio::test]
-async fn an_occurrence_is_removed_with_its_series() {
-    let (server, mut session) = exchange_of(&[("occ", "Occurrence")]).await;
-    ews::remove(&mut session, &mut Bodies::default(), "occ").await.unwrap();
-    assert_eq!(
-        deleted(&server),
-        [(
-            to_deleted_items(),
-            vec![(
-                "RecurringMasterItemId".to_owned(),
-                "occ".to_owned(),
-                Some("CK-occ".to_owned())
-            )]
-        )]
-    );
+async fn an_occurrence_flagged_by_its_series_is_removed_with_it() {
+    let (server, mut session) = exchange_of(&[("occ", removable("Occurrence", CALENDAR, STATE_FLAGGED))]).await;
+    remove(&mut session, &mut Bodies::default(), "occ", None).await.unwrap();
+    assert_eq!(deleted(&server), with_series("occ"));
+}
+
+#[tokio::test]
+async fn a_live_meeting_is_left_and_said_so() {
+    for kind in ["Single", "Occurrence", "Exception"] {
+        let (server, mut session) = exchange_of(&[("one", removable(kind, CALENDAR, LIVE))]).await;
+        let e = remove(&mut session, &mut Bodies::default(), "one", None)
+            .await
+            .unwrap_err();
+        assert!(matches!(e, Error::Said(Say::CalendarChanged)), "{kind}: {e}");
+        assert_eq!(ops(&server), ["GetFolder", "GetItem"], "{kind}");
+    }
+}
+
+/// A letter about one occurrence is not indexed, so a cancelling letter cancels the series.
+#[tokio::test]
+async fn a_meeting_cancelled_by_a_letter_goes_with_what_the_letter_cancels() {
+    for (kind, want) in [
+        ("Single", by_own_id("one")),
+        ("Occurrence", with_series("one")),
+        ("Exception", with_series("one")),
+    ] {
+        let (server, mut session) = exchange_of(&[("one", removable(kind, CALENDAR, LIVE))]).await;
+        remove(&mut session, &mut Bodies::default(), "one", Some(0))
+            .await
+            .unwrap();
+        assert_eq!(deleted(&server), want, "{kind}");
+    }
+}
+
+/// A cancellation sent to one removed attendee carries the organizer's meeting's UID too.
+#[tokio::test]
+async fn a_letter_does_not_cancel_the_organizer_s_meeting() {
+    let mine = accepted_as("Single", CALENDAR, LIVE, "Organizer");
+    let (server, mut session) = exchange_of(&[("one", mine)]).await;
+    let e = remove(&mut session, &mut Bodies::default(), "one", Some(0))
+        .await
+        .unwrap_err();
+    assert!(matches!(e, Error::Said(Say::CalendarChanged)), "{e}");
+    assert!(deleted(&server).is_empty());
+}
+
+/// A view gives occurrences, never the series itself.
+#[tokio::test]
+async fn a_series_named_by_its_own_id_is_refused() {
+    let (server, mut session) = exchange_of(&[("series", removable("RecurringMaster", CALENDAR, FLAGGED))]).await;
+    let e = remove(&mut session, &mut Bodies::default(), "series", Some(0))
+        .await
+        .unwrap_err();
+    assert!(matches!(e, Error::Protocol(_)), "{e}");
+    assert!(deleted(&server).is_empty());
+}
+
+/// The id comes from the plugin: a meeting in Deleted Items or another folder stays.
+#[tokio::test]
+async fn a_meeting_outside_the_calendars_of_the_mailbox_is_left() {
+    let elsewhere = removable("Single", "AAMkBin=", FLAGGED);
+    let nowhere =
+        removable("Single", CALENDAR, FLAGGED).replace(r#"<t:ParentFolderId Id="AAMkCal=" ChangeKey="F"/>"#, "");
+    for xml in [elsewhere, nowhere] {
+        let (server, mut session) = exchange_of(&[("one", xml)]).await;
+        let e = remove(&mut session, &mut Bodies::default(), "one", Some(0))
+            .await
+            .unwrap_err();
+        assert!(matches!(e, Error::Protocol(_)), "{e}");
+        assert!(deleted(&server).is_empty());
+    }
 }
 
 #[tokio::test]
 async fn a_meeting_gone_already_is_removed() {
     let (server, mut session) = exchange_of(&[]).await;
     server.lock().unwrap().refused = vec![("gone".to_owned(), "ErrorItemNotFound")];
-    ews::remove(&mut session, &mut Bodies::default(), "gone").await.unwrap();
-    assert_eq!(server.lock().unwrap().ops, ["GetFolder", "GetItem"]);
+    remove(&mut session, &mut Bodies::default(), "gone", None)
+        .await
+        .unwrap();
+    assert_eq!(ops(&server), ["GetFolder", "GetItem"]);
 
-    let (server, mut session) = exchange_of(&[("late", "Single")]).await;
+    let (server, mut session) = exchange_of(&[("late", removable("Single", CALENDAR, FLAGGED))]).await;
     server.lock().unwrap().undeletable = vec![("late".to_owned(), "ErrorItemNotFound")];
-    ews::remove(&mut session, &mut Bodies::default(), "late").await.unwrap();
-    assert_eq!(server.lock().unwrap().ops, ["GetFolder", "GetItem", "DeleteItem"]);
+    remove(&mut session, &mut Bodies::default(), "late", None)
+        .await
+        .unwrap();
+    assert_eq!(ops(&server), ["GetFolder", "GetItem", "DeleteItem"]);
 }
 
 #[tokio::test]
 async fn a_refused_removal_is_an_ews_error_with_its_code() {
-    let (server, mut session) = exchange_of(&[("one", "Single")]).await;
+    let (server, mut session) = exchange_of(&[("one", removable("Single", CALENDAR, FLAGGED))]).await;
     server.lock().unwrap().undeletable = vec![("one".to_owned(), "ErrorAccessDenied")];
-    match ews::remove(&mut session, &mut Bodies::default(), "one").await {
+    match remove(&mut session, &mut Bodies::default(), "one", None).await {
         Err(Error::Ews { code, .. }) => assert_eq!(code, "ErrorAccessDenied"),
         other => panic!("expected an EWS error, got {other:?}"),
     }
@@ -1527,21 +1656,34 @@ async fn a_refused_removal_is_an_ews_error_with_its_code() {
 async fn only_a_meeting_is_removed() {
     let (server, mut session) = exchange_of(&[]).await;
     server.lock().unwrap().letters = vec!["letter".to_owned()];
-    match ews::remove(&mut session, &mut Bodies::default(), "letter").await {
+    match remove(&mut session, &mut Bodies::default(), "letter", Some(0)).await {
         Err(Error::Protocol(_)) => {}
         other => panic!("expected a protocol error, got {other:?}"),
     }
-    assert_eq!(server.lock().unwrap().ops, ["GetFolder", "GetItem"]);
+    assert_eq!(ops(&server), ["GetFolder", "GetItem"]);
 }
 
 #[tokio::test]
 async fn a_removed_meeting_s_body_is_forgotten() {
     let (server, mut session) = exchange_with(&meeting("one", START, END, ""), &[("one", TEAMS_BODY)]).await;
-    server.lock().unwrap().types = vec![("one".to_owned(), "Single")];
+    server.lock().unwrap().items = vec![("one".to_owned(), removable("Single", CALENDAR, FLAGGED))];
     let mut bodies = Bodies::default();
     read(&mut session, &mut bodies, CALENDAR).await;
-    ews::remove(&mut session, &mut bodies, "one").await.unwrap();
+    remove(&mut session, &mut bodies, "one", None).await.unwrap();
     // The fake still lists it: its body is asked again, after the `GetItem` of the removal.
     read(&mut session, &mut bodies, CALENDAR).await;
     assert_eq!(asked_bodies(&server), [vec!["one"], vec!["one"], vec!["one"]]);
+}
+
+/// Run again, the removal could find the meeting in Deleted Items, out of the calendars.
+#[tokio::test]
+async fn a_removal_without_an_answer_is_unconfirmed_and_not_sent_again() {
+    let (server, mut session) = exchange_of(&[("one", removable("Single", CALENDAR, FLAGGED))]).await;
+    server.lock().unwrap().silent_deletes = true;
+    let e = remove(&mut session, &mut Bodies::default(), "one", None)
+        .await
+        .unwrap_err();
+    assert!(matches!(e, Error::Said(Say::CalendarUnconfirmed)), "{e}");
+    assert_eq!(ops(&server), ["GetFolder", "GetItem", "DeleteItem"]);
+    assert_eq!(server.lock().unwrap().deletes.len(), 1);
 }

@@ -59,6 +59,61 @@ pub fn events_in(
     events
 }
 
+/// The meeting `href`, or its occurrence `key` (the part of an `Event::id` after `#`), of the
+/// calendar object `ics`, as [`events_in`] gives it in a window that holds it; none when the
+/// object holds no such meeting.
+pub(crate) fn event_of(ics: &str, account_id: &str, href: &str, me: &[String], key: Option<&str>) -> Option<Event> {
+    let id = key.map_or_else(|| href.to_owned(), |key| format!("{href}#{key}"));
+    let all = entries(ics.as_bytes());
+    let (moved, masters): (Vec<&Entry>, Vec<&Entry>) = all.iter().partition(|e| e.recurrence_id.is_some());
+    let anywhere = Object {
+        account_id,
+        href,
+        me,
+        from: i64::MIN,
+        to: i64::MAX,
+    };
+    let mut events = Vec::new();
+    // An override keeps the name of the occurrence it replaces wherever it moved to.
+    for one in &moved {
+        let master = masters.iter().find(|m| m.meeting.uid == one.meeting.uid);
+        anywhere.moved(one, master.copied(), &mut events);
+    }
+    // An occurrence of a repeat starts less than a day off the wall clock of its name. A repeat
+    // is not expanded without bounds: a meeting that repeats has no id without `#`.
+    let around = key.and_then(named).map(|at| {
+        let day = 86_400;
+        let at = seconds(at);
+        Object {
+            from: at - 2 * day,
+            to: at + 2 * day,
+            ..anywhere
+        }
+    });
+    for master in &masters {
+        let window = match (&around, key) {
+            (Some(around), _) => around,
+            (None, None) if master.rule.is_none() && master.added.is_empty() => &anywhere,
+            (None, _) => continue,
+        };
+        let its: Vec<&Entry> = moved
+            .iter()
+            .copied()
+            .filter(|one| one.meeting.uid == master.meeting.uid)
+            .collect();
+        window.expand(master, &its, &mut events);
+    }
+    events.into_iter().find(|e| e.id == id)
+}
+
+// The wall clock an occurrence's name gives, in any of the forms of `key`.
+fn named(key: &str) -> Option<NaiveDateTime> {
+    let key = key.trim_end_matches(['Z', 'z']);
+    NaiveDateTime::parse_from_str(key, "%Y%m%dT%H%M%S")
+        .ok()
+        .or_else(|| NaiveDate::parse_from_str(key, "%Y%m%d").ok()?.and_hms_opt(0, 0, 0))
+}
+
 struct Object<'a> {
     account_id: &'a str,
     href: &'a str,
@@ -361,34 +416,72 @@ fn original(id: &Wall, master: Option<&Entry>) -> Option<(NaiveDateTime, String)
     }
 }
 
-// The calendar object `ics` without its occurrence `key`, the part of an `Event::id` after `#`,
-// when that occurrence alone was cancelled: its overriding `VEVENT` is `STATUS:CANCELLED` and its
-// series is not. The override goes, and an `EXDATE` in the form of the series' `DTSTART` keeps the
-// occurrence out; every other byte stays. None when the whole object is to go.
-pub(crate) fn without_occurrence(ics: &[u8], key: &str) -> Option<Vec<u8>> {
+// What the removal of a meeting its server cancelled does to its calendar object.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Cut {
+    // The object less the meeting, every other byte as it was.
+    Edit(Vec<u8>),
+    Whole,
+    // The object does not say the meeting is cancelled, or cannot be edited safely.
+    Refuse,
+}
+
+// Taking the meeting `key` (the part of an `Event::id` after `#`; none for the object's one
+// meeting) off the calendar object `ics`, by the `STATUS:CANCELLED` of its `VEVENT`s. An
+// occurrence cancelled alone (its override is cancelled, its series is not) leaves the object by
+// an `EXDATE`; a cancelled series, or an object all of whose meetings are cancelled, goes whole.
+pub(crate) fn cut(ics: &[u8], key: Option<&str>) -> Cut {
     let lines: Vec<&[u8]> = ics.split_inclusive(|&b| b == b'\n').collect();
     let props = unfolded(&lines);
     let blocks = meetings(&props);
-    let read: Vec<(&Block, Entry)> = blocks
+    // A `VEVENT` that does not parse could be a live meeting.
+    let read: Option<Vec<(&Block, Entry)>> = blocks
         .iter()
-        .filter_map(|block| Some((block, alone(&lines, &blocks, block)?)))
+        .map(|block| Some((block, alone(&lines, &blocks, block)?)))
         .collect();
+    let Some(read) = read.filter(|read| !read.is_empty()) else {
+        return Cut::Refuse;
+    };
+    if read.iter().all(|(_, e)| e.meeting.cancelled) {
+        return Cut::Whole;
+    }
+    let Some(key) = key else {
+        return Cut::Refuse;
+    };
     let master_of = |one: &Entry| {
         read.iter()
             .find(|(_, m)| m.recurrence_id.is_none() && m.meeting.uid == one.meeting.uid)
     };
-    let (gone, one, master, at) = read.iter().find_map(|(block, one)| {
+    let found = read.iter().find_map(|(block, one)| {
         let master = master_of(one);
-        let (at, name) = original(one.recurrence_id.as_ref()?, master.map(|(_, m)| m))?;
-        (name == key).then_some((*block, one, master, at))
-    })?;
-    if !one.meeting.cancelled || master.is_some_and(|(_, m)| m.meeting.cancelled) {
-        return None;
+        let (_, name) = original(one.recurrence_id.as_ref()?, master.map(|(_, m)| m))?;
+        (name == key).then_some((*block, one, master))
+    });
+    let Some((gone, one, master)) = found else {
+        // An occurrence without an override of its own is cancelled with its series.
+        let masters: Vec<&Entry> = read
+            .iter()
+            .filter(|(_, m)| m.recurrence_id.is_none())
+            .map(|(_, m)| m)
+            .collect();
+        return match masters.as_slice() {
+            [master] if master.meeting.cancelled => Cut::Whole,
+            _ => Cut::Refuse,
+        };
+    };
+    if master.is_some_and(|(_, m)| m.meeting.cancelled) {
+        return Cut::Whole;
     }
-    // An override without its series: the object keeps its other overrides, if any.
+    if !one.meeting.cancelled {
+        return Cut::Refuse;
+    }
+    // An override without its series leaves without an `EXDATE`: the object keeps its other
+    // meetings, which are not all cancelled.
     let exdate = match master {
-        Some((master, _)) => Some(exdate(&lines, &props, master, at)?),
-        None if blocks.len() == 1 => return None,
+        Some((master, _)) => match exdate(&lines, &props, master, gone) {
+            Some(exdate) => Some(exdate),
+            None => return Cut::Refuse,
+        },
         None => None,
     };
     let mut out = Vec::with_capacity(ics.len() + 80);
@@ -402,7 +495,7 @@ pub(crate) fn without_occurrence(ics: &[u8], key: &str) -> Option<Vec<u8>> {
             out.extend_from_slice(text.as_bytes());
         }
     }
-    Some(out)
+    Cut::Edit(out)
 }
 
 // A line as RFC 5545 means it: the physical lines it spans, and its text with the folds undone.
@@ -488,31 +581,61 @@ fn alone(lines: &[&[u8]], blocks: &[Block], block: &Block) -> Option<Entry> {
     entries(&text).into_iter().next()
 }
 
-// The `EXDATE` that leaves `at` out of the series `master`, in the parameters and the value form
-// of its `DTSTART`, and the physical line it goes after: the last of that `DTSTART`.
-fn exdate(lines: &[&[u8]], props: &[Prop], master: &Block, at: NaiveDateTime) -> Option<(usize, String)> {
-    let start = master
-        .props
-        .iter()
-        .filter_map(|&n| props.get(n))
-        .find(|p| name(&p.text).eq_ignore_ascii_case("DTSTART"))?;
-    let (head, value) = head_and_value(&start.text)?;
-    let params = head.find(';').map_or("", |i| &head[i..]);
-    let value = value.trim();
-    let form = if !value.contains(['T', 't']) {
-        "%Y%m%d"
-    } else if value.ends_with(['Z', 'z']) {
-        "%Y%m%dT%H%M%SZ"
-    } else {
-        "%Y%m%dT%H%M%S"
+// The `EXDATE` that leaves the occurrence the override `gone` replaces out of the series
+// `master`, and the physical line it goes after: the last of the series' `DTSTART`. It copies the
+// parameters and the value of the override's `RECURRENCE-ID`: a value rebuilt from the wall
+// clock would lose its seconds, and its zone where the file has no `VTIMEZONE` for it. None for
+// an override of this occurrence and those after it (`RANGE=THISANDFUTURE`).
+fn exdate(lines: &[&[u8]], props: &[Prop], master: &Block, gone: &Block) -> Option<(usize, String)> {
+    let own = |block: &Block, wanted: &str| {
+        block
+            .props
+            .iter()
+            .filter_map(|&n| props.get(n))
+            .find(|p| name(&p.text).eq_ignore_ascii_case(wanted))
     };
+    let start = own(master, "DTSTART")?;
+    let (head, value) = head_and_value(&own(gone, "RECURRENCE-ID")?.text)?;
+    let mut params = String::new();
+    for param in params_of(head).into_iter().filter(|p| !p.trim().is_empty()) {
+        let (key, given) = param.split_once('=').unwrap_or((param, ""));
+        if !key.trim().eq_ignore_ascii_case("RANGE") {
+            params.push(';');
+            params.push_str(param);
+        } else if given.trim().eq_ignore_ascii_case("THISANDFUTURE") {
+            return None;
+        }
+    }
     let ending = if lines.get(start.last)?.ends_with(b"\r\n") {
         "\r\n"
     } else {
         "\n"
     };
-    let line = format!("EXDATE{params}:{}", at.format(form));
+    let line = format!("EXDATE{params}:{}", value.trim());
     Some((start.last, folded(&line, ending)))
+}
+
+// The parameters of a property's head, split at each `;` outside a quoted value.
+fn params_of(head: &str) -> Vec<&str> {
+    let mut params = Vec::new();
+    let mut quoted = false;
+    let mut start = None;
+    for (i, c) in head.char_indices() {
+        match c {
+            '"' => quoted = !quoted,
+            ';' if !quoted => {
+                if let Some(from) = start {
+                    params.push(&head[from..i]);
+                }
+                start = Some(i + 1);
+            }
+            _ => {}
+        }
+    }
+    if let Some(from) = start {
+        params.push(&head[from..]);
+    }
+    params
 }
 
 // RFC 5545 §3.1: a line is at most 75 octets, and a longer one goes on in lines that begin with a

@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 use chrono::{DateTime, Datelike, Local, MappedLocalTime, Months, NaiveDate, TimeDelta, TimeZone, Utc};
 use depesha_calendar::caldav::{self, Auth, CalDav, Calendar};
 use depesha_calendar::ews::{self, Bodies};
-use depesha_calendar::{Event, Mine};
+use depesha_calendar::{Event, cancelled_by, letters_may_cancel};
 use depesha_core::account::{Account, OAuthProvider};
 use depesha_core::calendar::Wall;
 use depesha_core::ews::Session;
@@ -253,13 +253,34 @@ pub async fn background_events(
 }
 
 // A meeting is cancelled when its server says so, else when the newest letter about its UID in
-// its mailbox is a cancellation: Exchange may leave a cancelled meeting unmarked. The cache is read
-// off the runtime. When the read fails, the meetings stay as their servers gave them.
+// its mailbox is a cancellation: Exchange may leave a cancelled meeting unmarked. When the cache
+// cannot be read, the meetings stay as their servers gave them.
 async fn cancel_by_letters(store: &Arc<Store>, events: &mut [Event]) {
     let open = open_uids(events);
     if open.is_empty() {
         return;
     }
+    let cancelled = cancellations(store, open).await;
+    mark_cancelled(events, &cancelled);
+}
+
+// The `SEQUENCE` of the newest letter that cancels the meeting `e` in its mailbox, as the listing
+// reads it for `cancel_by_letters`.
+async fn letter_about(store: &Arc<Store>, e: &Event) -> Option<u32> {
+    let open = open_uids(std::slice::from_ref(e));
+    if open.is_empty() {
+        return None;
+    }
+    let cancelled = cancellations(store, open).await;
+    letter_of(e, &cancelled)
+}
+
+// By mailbox id, the UIDs of `open` whose newest letter there is a cancellation, with that
+// letter's `SEQUENCE`. The cache is read off the runtime; a mailbox whose read fails has none.
+async fn cancellations(
+    store: &Arc<Store>,
+    open: HashMap<String, HashSet<String>>,
+) -> HashMap<String, HashMap<String, u32>> {
     let store = store.clone();
     let found = tokio::task::spawn_blocking(move || {
         open.into_iter()
@@ -282,17 +303,11 @@ async fn cancel_by_letters(store: &Arc<Store>, events: &mut [Event]) {
     })
     .await;
     match found {
-        Ok(cancelled) => mark_cancelled(events, &cancelled),
+        Ok(cancelled) => cancelled,
         Err(e) if e.is_panic() => std::panic::resume_unwind(e.into_panic()),
         // Nothing aborts the task: one that went away went with the runtime.
-        Err(_) => {}
+        Err(_) => HashMap::new(),
     }
-}
-
-// For the organizer only the server tells whether the meeting is on: a cancellation sent to one
-// removed attendee carries the meeting's UID too.
-fn letters_may_cancel(e: &Event) -> bool {
-    !e.cancelled && e.mine != Mine::Organizer
 }
 
 // The UIDs of the meetings the letters of their mailbox may cancel, by mailbox id.
@@ -306,22 +321,17 @@ fn open_uids(events: &[Event]) -> HashMap<String, HashSet<String>> {
     open
 }
 
-// `cancelled` holds, by mailbox id, the UIDs whose newest letter there is a cancellation, with that
-// letter's iCalendar `SEQUENCE`, a version number. A cancellation of an older version than the
-// server's does not cancel a re-invitation whose letter is gone. One of the same version does: the
-// server may have taken the cancellation without flagging the meeting. An exception of an Exchange
-// series may carry its own version, above the series', and a `CalendarView` has no cheap way to the
-// series' one, so a cancellation of the whole series may leave that occurrence held. The UIDs are
-// asked for some meetings of the mailbox, and the organizer's with the same UID stays out.
+// `cancelled` is as `cancellations` gives it. The UIDs are asked for some meetings of the
+// mailbox, and `cancelled_by` keeps the organizer's with the same UID out.
 fn mark_cancelled(events: &mut [Event], cancelled: &HashMap<String, HashMap<String, u32>>) {
-    for e in events.iter_mut().filter(|e| letters_may_cancel(e)) {
-        let by_letter = e
-            .uid
-            .as_ref()
-            .and_then(|uid| cancelled.get(&e.account_id)?.get(uid))
-            .is_some_and(|&version| e.sequence.is_none_or(|held| version >= held));
-        e.cancelled |= by_letter;
+    for e in events.iter_mut() {
+        let letter = letter_of(e, cancelled);
+        e.cancelled = cancelled_by(e, letter).is_some();
     }
+}
+
+fn letter_of(e: &Event, cancelled: &HashMap<String, HashMap<String, u32>>) -> Option<u32> {
+    cancelled.get(&e.account_id)?.get(e.uid.as_ref()?).copied()
 }
 
 // The plugin reads the marks of refused logins through `status` and hears of a change here, once
@@ -386,8 +396,10 @@ pub async fn list(state: &Arc<AppState>, account_id: &str) -> CmdResult<Vec<Cale
 }
 
 /// Takes the meeting `id`, an [`Event::id`], off its calendar on the server: the plugin asks so
-/// of a cancelled meeting. `version` is its [`Event::change_key`], which a CalDAV server checks;
-/// on Exchange the kind of the item decides.
+/// of a cancelled meeting. The meeting is read first and removed only when it is cancelled by
+/// the rule of the listing, in the scope of that cancellation. `version` is its
+/// [`Event::change_key`], which a CalDAV removal checks. Every window hears `calendar-removed`
+/// once the meeting is off.
 pub async fn remove(state: &Arc<AppState>, account_id: &str, id: &str, version: Option<&str>) -> CmdResult<()> {
     let account = state.account(account_id)?;
     let kind = kind(&account).ok_or_else(not_connected)?;
@@ -397,13 +409,21 @@ pub async fn remove(state: &Arc<AppState>, account_id: &str, id: &str, version: 
         .await?
         .ok_or_else(not_connected)?;
     let slot = state.calendar.slot(account_id);
-    let answer = ask(&slot, &source, Ask::Remove { id, version }).await;
+    let removal = Ask::Remove {
+        id,
+        version,
+        store: &state.store,
+    };
+    let answer = ask(&slot, &source, removal).await;
     let failed = answer.as_ref().err().map(Error::kind);
     let refused_changed = state
         .calendar
         .note_login(account_id, &begun, failed, source.renews_login());
     tell_refused(state, refused_changed);
     answer?;
+    // To every window: a removal from a letter's window refreshes the grid of the main one. A
+    // meeting found gone already is told too, as the grid still shows it.
+    state.emit("calendar-removed", serde_json::json!({}));
     Ok(())
 }
 
@@ -612,11 +632,19 @@ fn instant_in<Tz: TimeZone>(w: &Wall, zone: &Tz) -> Option<i64> {
 
 #[derive(Clone, Copy)]
 enum Ask<'a> {
-    Events { from: DateTime<Utc>, to: DateTime<Utc> },
+    Events {
+        from: DateTime<Utc>,
+        to: DateTime<Utc>,
+    },
     // The calendars read again from the server.
     Calendars,
-    // The meeting `id` taken off the server; `version` is its `change_key`.
-    Remove { id: &'a str, version: Option<&'a str> },
+    // The meeting `id` taken off the server; `version` is its `change_key`, and `store` holds the
+    // letters that may cancel it.
+    Remove {
+        id: &'a str,
+        version: Option<&'a str>,
+        store: &'a Arc<Store>,
+    },
 }
 
 #[derive(Default)]
@@ -789,6 +817,9 @@ pub struct Listing<S = CalDav> {
 
 // The asks of a calendar server, CalDAV or EWS, apart from the server so that the tests need none.
 trait Server: Send {
+    // A meeting read for its removal, with what the removal writes by.
+    type Found: Send;
+
     fn list(&mut self) -> impl Future<Output = depesha_core::Result<Vec<Calendar>>> + Send;
 
     fn read(
@@ -800,16 +831,29 @@ trait Server: Send {
         me: &[String],
     ) -> impl Future<Output = depesha_core::Result<Vec<Event>>> + Send;
 
-    // `calendars` are those the session listed.
-    fn remove(
+    // The meeting `id` of one of `calendars`, those the session listed; none when it is gone.
+    fn find(
         &mut self,
         calendars: &[Calendar],
         id: &str,
         version: Option<&str>,
+        account_id: &str,
+        me: &[String],
+    ) -> impl Future<Output = depesha_core::Result<Option<Self::Found>>> + Send;
+
+    fn event(found: &Self::Found) -> &Event;
+
+    // `letter` is as `depesha_calendar::cancelled_by` takes it.
+    fn remove(
+        &mut self,
+        found: Self::Found,
+        letter: Option<u32>,
     ) -> impl Future<Output = depesha_core::Result<()>> + Send;
 }
 
 impl Server for CalDav {
+    type Found = caldav::Found;
+
     async fn list(&mut self) -> depesha_core::Result<Vec<Calendar>> {
         self.calendars().await
     }
@@ -825,8 +869,23 @@ impl Server for CalDav {
         self.events(calendar, from, to, account_id, me).await
     }
 
-    async fn remove(&mut self, calendars: &[Calendar], id: &str, version: Option<&str>) -> depesha_core::Result<()> {
-        CalDav::remove(self, calendars, id, version).await
+    async fn find(
+        &mut self,
+        calendars: &[Calendar],
+        id: &str,
+        version: Option<&str>,
+        account_id: &str,
+        me: &[String],
+    ) -> depesha_core::Result<Option<caldav::Found>> {
+        CalDav::find(self, calendars, id, version, account_id, me).await
+    }
+
+    fn event(found: &caldav::Found) -> &Event {
+        &found.event
+    }
+
+    async fn remove(&mut self, found: caldav::Found, letter: Option<u32>) -> depesha_core::Result<()> {
+        CalDav::remove(self, found, letter).await
     }
 }
 
@@ -838,6 +897,8 @@ pub struct Ews {
 }
 
 impl Server for Ews {
+    type Found = ews::Found;
+
     async fn list(&mut self) -> depesha_core::Result<Vec<Calendar>> {
         ews::calendars(&mut self.session).await
     }
@@ -863,10 +924,24 @@ impl Server for Ews {
         .await
     }
 
-    // An EWS id names the item in whatever folder, and Exchange's own kind of the item decides
-    // what goes: the version the plugin read does not.
-    async fn remove(&mut self, _: &[Calendar], id: &str, _: Option<&str>) -> depesha_core::Result<()> {
-        ews::remove(&mut self.session, &mut self.bodies, id).await
+    // The meeting's own flags and kind decide what goes, not the version the plugin read.
+    async fn find(
+        &mut self,
+        calendars: &[Calendar],
+        id: &str,
+        _: Option<&str>,
+        account_id: &str,
+        _: &[String],
+    ) -> depesha_core::Result<Option<ews::Found>> {
+        ews::find(&mut self.session, account_id, calendars, id).await
+    }
+
+    fn event(found: &ews::Found) -> &Event {
+        &found.event
+    }
+
+    async fn remove(&mut self, found: ews::Found, letter: Option<u32>) -> depesha_core::Result<()> {
+        ews::remove(&mut self.session, &mut self.bodies, found, letter).await
     }
 }
 
@@ -903,8 +978,11 @@ impl<S> Listing<S> {
         S: Server,
     {
         let calendars = self.listed(matches!(ask, Ask::Calendars), now).await?;
-        if let Ask::Remove { id, version } = ask {
-            self.server.remove(&calendars, id, version).await?;
+        if let Ask::Remove { id, version, store } = ask
+            && let Some(found) = self.server.find(&calendars, id, version, account_id, me).await?
+        {
+            let letter = letter_about(store, S::event(&found)).await;
+            self.server.remove(found, letter).await?;
         }
         let mut answer = Answer::default();
         if let Ask::Events { from, to } = ask {
@@ -1110,8 +1188,10 @@ async fn ask_all<M: Mailbox>(
 // session that fails other than with an answer of the server is replaced once. A refused login is
 // not, when the new session would log in the same way: each look at the grid would cost two
 // refusals. Such a session is dropped all the same, so the next ask logs in with the password
-// kept by then. A write the server may have made is not sent again either: it would meet its own
-// change. A session opened for this call is not retried.
+// kept by then. A removal whose write the server may have made (`CalendarUnconfirmed`) is not run
+// again either: a CalDAV object would meet its own change, and Exchange may have moved the
+// meeting into Deleted Items, out of the calendars. A removal that failed otherwise runs again
+// from its read. A session opened for this call is not retried.
 async fn ask<M: Mailbox>(slot: &Slot<M::Session>, mailbox: &M, what: Ask<'_>) -> depesha_core::Result<Answer> {
     let mut slot = slot.lock().await;
     // Out of the slot while in use: a call dropped halfway leaves behind no session with a
@@ -1122,9 +1202,9 @@ async fn ask<M: Mailbox>(slot: &Slot<M::Session>, mailbox: &M, what: Ask<'_>) ->
             // Kind and tag only: the error's words may quote the server's answer (#191).
             Err(e) if !serves(&e) && !unconfirmed(&e) && (e.kind() != ErrorKind::Auth || mailbox.renews_login()) => {
                 tracing::debug!(
-                account = %mailbox_tag(mailbox.id()),
-                kind = e.kind().as_str(),
-                tag = e.tag(),
+                    account = %mailbox_tag(mailbox.id()),
+                    kind = e.kind().as_str(),
+                    tag = e.tag(),
                     "calendar: the kept session failed, opening another"
                 );
             }
@@ -1163,6 +1243,7 @@ mod tests {
     use std::time::Duration;
 
     use chrono::{FixedOffset, NaiveDateTime};
+    use depesha_calendar::Mine;
     use depesha_core::account::{AuthMethod, Credentials, EwsConfig};
     use depesha_core::tls::CertProblem;
     use serde_json::json;
@@ -1190,10 +1271,14 @@ mod tests {
         listed: usize,
         // Unix seconds.
         now: i64,
+        // The meetings the reads for a removal find, in order; then a meeting its server cancelled.
+        found: VecDeque<Option<Event>>,
+        // Each read for a removal: the id, the version and how many calendars came with it.
+        finds: Vec<(String, Option<String>, usize)>,
         // What the removals answer, in order; then a removal is done.
         removals: VecDeque<depesha_core::Result<()>>,
-        // Each removal sent: the id, the version and how many calendars came with it.
-        removes: Vec<(String, Option<String>, usize)>,
+        // Each removal sent: the id and the letter that came with it.
+        removes: Vec<(String, Option<u32>)>,
     }
 
     impl Script {
@@ -1216,6 +1301,8 @@ mod tests {
     struct Scripted(Arc<Mutex<Script>>);
 
     impl Server for Scripted {
+        type Found = Event;
+
         async fn list(&mut self) -> depesha_core::Result<Vec<Calendar>> {
             let mut script = lock(&self.0);
             script.listed += 1;
@@ -1235,15 +1322,28 @@ mod tests {
             script.next()
         }
 
-        async fn remove(
+        async fn find(
             &mut self,
             calendars: &[Calendar],
             id: &str,
             version: Option<&str>,
-        ) -> depesha_core::Result<()> {
+            account_id: &str,
+            _: &[String],
+        ) -> depesha_core::Result<Option<Event>> {
             let mut script = lock(&self.0);
-            let sent = (id.to_owned(), version.map(str::to_owned), calendars.len());
-            script.removes.push(sent);
+            let read = (id.to_owned(), version.map(str::to_owned), calendars.len());
+            script.finds.push(read);
+            let flagged = || Some(with_uid(account_id, id, Some("m@x"), true));
+            Ok(script.found.pop_front().unwrap_or_else(flagged))
+        }
+
+        fn event(found: &Event) -> &Event {
+            found
+        }
+
+        async fn remove(&mut self, found: Event, letter: Option<u32>) -> depesha_core::Result<()> {
+            let mut script = lock(&self.0);
+            script.removes.push((found.id, letter));
             script.removals.pop_front().unwrap_or(Ok(()))
         }
     }
@@ -1699,9 +1799,19 @@ mod tests {
     }
 
     async fn remove_once(service: &Service<Seat>, mailbox: &Fake, id: &str) -> depesha_core::Result<()> {
+        remove_with(service, mailbox, id, &Arc::new(Store::open_in_memory().unwrap())).await
+    }
+
+    async fn remove_with(
+        service: &Service<Seat>,
+        mailbox: &Fake,
+        id: &str,
+        store: &Arc<Store>,
+    ) -> depesha_core::Result<()> {
         let removal = Ask::Remove {
             id,
             version: Some("\"7\""),
+            store,
         };
         ask(&service.slot(mailbox.id()), mailbox, removal).await.map(drop)
     }
@@ -1715,12 +1825,56 @@ mod tests {
         remove_once(&service, &a, "one/m.ics").await.unwrap();
         assert_eq!(opened_and_asked(&a), (1, vec![1, 1]));
         let script = lock(&a.script);
-        assert_eq!(script.removes, [("one/m.ics".to_owned(), Some("\"7\"".to_owned()), 2)]);
+        assert_eq!(script.finds, [("one/m.ics".to_owned(), Some("\"7\"".to_owned()), 2)]);
+        assert_eq!(script.removes, [("one/m.ics".to_owned(), None)]);
         assert_eq!(script.listed, 1);
     }
 
-    // Sent again, a removal the server may have made would meet its own change. A connection
-    // lost before the request went out is no such failure.
+    /// The meeting read for the removal is held cancelled by the letters the listing reads.
+    #[tokio::test]
+    async fn a_removal_is_given_the_letter_that_cancels_the_meeting_it_read() {
+        let store = Store::open_in_memory().unwrap();
+        cached(&store, "a", 1, "REQUEST", "gone@x");
+        cached(&store, "a", 2, "CANCEL", "gone@x");
+        let store = Arc::new(store);
+        let organizer = Event {
+            mine: Mine::Organizer,
+            ..with_uid("a", "mine", Some("gone@x"), false)
+        };
+        let found = [
+            with_uid("a", "live", Some("gone@x"), false),
+            with_uid("a", "held", Some("held@x"), false),
+            with_uid("a", "flagged", Some("gone@x"), true),
+            organizer,
+        ];
+        let service = Service::default();
+        let a = fake("a", Vec::new());
+        lock(&a.script).found = found.into_iter().map(Some).collect();
+        for id in ["live", "held", "flagged", "mine"] {
+            remove_with(&service, &a, id, &store).await.unwrap();
+        }
+        let script = lock(&a.script);
+        let removes: Vec<(&str, Option<u32>)> = script.removes.iter().map(|(id, l)| (id.as_str(), *l)).collect();
+        assert_eq!(
+            removes,
+            [("live", Some(1)), ("held", None), ("flagged", None), ("mine", None)]
+        );
+    }
+
+    /// A meeting gone already leaves nothing to write.
+    #[tokio::test]
+    async fn a_meeting_gone_before_its_removal_is_removed() {
+        let service = Service::default();
+        let a = fake("a", Vec::new());
+        lock(&a.script).found = VecDeque::from([None]);
+        remove_once(&service, &a, "m").await.unwrap();
+        let script = lock(&a.script);
+        assert_eq!(script.finds.len(), 1);
+        assert!(script.removes.is_empty());
+    }
+
+    // Run again, a removal the server may have made would meet its own change. A connection lost
+    // before the request went out is no such failure, and the removal runs again from its read.
     #[tokio::test]
     async fn a_removal_the_server_may_have_made_is_not_sent_again() {
         let failures = [
@@ -1736,6 +1890,7 @@ mod tests {
             let removed = remove_once(&service, &a, "m").await;
             assert_eq!(removed.is_ok(), sent == 2, "{name}");
             assert_eq!(lock(&a.script).removes.len(), sent, "{name}");
+            assert_eq!(lock(&a.script).finds.len(), sent, "{name}: each run reads first");
             assert_eq!(opened_and_asked(&a).0, opened, "{name}");
             ask_once(&service, &[&a]).await;
             assert_eq!(opened_and_asked(&a).0, opened, "{name}: the session is kept");

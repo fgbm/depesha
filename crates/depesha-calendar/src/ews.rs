@@ -8,11 +8,11 @@ use depesha_core::ews::{
     RawFolder, Session, change_key_of, child, distinguished, escape, folder_tree, item_ref, parse, responses, single,
     text,
 };
-use depesha_core::{Error, Result, mailbox_tag};
+use depesha_core::{Error, Result, Say, mailbox_tag};
 use roxmltree::Node;
 
 use crate::caldav::Calendar;
-use crate::{Event, Mine};
+use crate::{CancelledBy, Event, Mine, cancelled_by};
 
 // Exactly: `IPF.Appointment.Birthday` and the like are calendars of other kinds.
 const CALENDAR_CLASS: &str = "IPF.Appointment";
@@ -208,57 +208,127 @@ pub async fn events(
     Ok(events)
 }
 
-/// Takes the meeting `id`, an [`Event::id`], off its calendar into Deleted Items and tells nobody.
-/// Exchange makes a cancelled occurrence an exception of its own, so an occurrence is cancelled
-/// only with its series, and the series goes. A meeting gone already is no error.
-pub async fn remove(s: &mut Session, bodies: &mut Bodies, id: &str) -> Result<()> {
-    let text_ = s.call(&get_kind(id)).await?;
+/// A meeting read for a removal by [`remove`].
+#[derive(Debug)]
+pub struct Found {
+    /// As [`events`] gives it, its calendar being the folder that holds it.
+    pub event: Event,
+    // The id the meeting was asked by.
+    id: String,
+    kind: Kind,
+    // What `DeleteItem` names for the meeting's series.
+    series: String,
+}
+
+// `CalendarItemType`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Single,
+    Occurrence,
+    Exception,
+}
+
+/// Reads the meeting `id`, an [`Event::id`] of one of `calendars`, for its removal; none when it
+/// is gone. The id comes from the plugin: an item that is no meeting, a series named by its own
+/// id, or a meeting in no calendar folder of the mailbox is refused.
+pub async fn find(s: &mut Session, account_id: &str, calendars: &[Calendar], id: &str) -> Result<Option<Found>> {
+    let text_ = s.call(&get_meeting(id)).await?;
     let doc = parse(&text_)?;
-    let target = match single(&doc) {
-        Ok(message) => Some(removed(message, id)?),
-        Err(Error::Ews { code, .. }) if code == GONE => None,
+    let message = match single(&doc) {
+        Ok(message) => message,
+        Err(Error::Ews { code, .. }) if code == GONE => return Ok(None),
         Err(e) => return Err(e),
     };
-    if let Some(target) = target {
-        let text_ = s.call(&delete_body(&target)).await?;
-        match single(&parse(&text_)?) {
-            Ok(_) => {}
-            Err(Error::Ews { code, .. }) if code == GONE => {}
-            Err(e) => return Err(e),
-        }
-    }
-    bodies.drop_meeting(id);
-    Ok(())
-}
-
-fn get_kind(id: &str) -> String {
-    format!(
-        r#"<m:GetItem><m:ItemShape><t:BaseShape>IdOnly</t:BaseShape><t:AdditionalProperties><t:FieldURI FieldURI="calendar:CalendarItemType"/></t:AdditionalProperties></m:ItemShape><m:ItemIds>{}</m:ItemIds></m:GetItem>"#,
-        item_ref(id, None)
-    )
-}
-
-// What `DeleteItem` names for the item `id` whose kind `message` gave: the item, or the series of
-// an occurrence. The id comes from the plugin, so anything but a meeting stays.
-fn removed(message: Node<'_, '_>, id: &str) -> Result<String> {
     let item = child(message, "Items")
         .and_then(|items| items.first_element_child())
         .filter(|item| item.tag_name().name() == "CalendarItem")
         .ok_or_else(|| Error::Protocol("EWS: the item to remove is not a meeting".into()))?;
-    if text(item, "CalendarItemType").map(str::trim) != Some("Occurrence") {
-        return Ok(item_ref(id, None));
-    }
+    let folder = child(item, "ParentFolderId")
+        .and_then(|folder| folder.attribute("Id"))
+        .filter(|folder| calendars.iter().any(|c| c.href == *folder))
+        .ok_or_else(|| Error::Protocol("EWS: the meeting is in no calendar of the mailbox".into()))?;
+    let kind = match text(item, "CalendarItemType").map(str::trim) {
+        Some("Single") => Kind::Single,
+        Some("Occurrence") => Kind::Occurrence,
+        Some("Exception") => Kind::Exception,
+        // A `CalendarView` gives each occurrence on its own, never the series.
+        Some("RecurringMaster") => {
+            return Err(Error::Protocol("EWS: a series is removed by its occurrence".into()));
+        }
+        _ => return Err(Error::Protocol("EWS: the meeting's kind is unknown".into())),
+    };
+    let event = event(item, account_id, folder)
+        .ok_or_else(|| Error::Protocol("EWS: the meeting has no readable times".into()))?;
     let key = change_key_of(item)
         .map(|key| format!(r#" ChangeKey="{}""#, escape(&key)))
         .unwrap_or_default();
-    Ok(format!(
-        r#"<t:RecurringMasterItemId OccurrenceId="{}"{key}/>"#,
-        escape(id)
-    ))
+    let series = format!(r#"<t:RecurringMasterItemId OccurrenceId="{}"{key}/>"#, escape(id));
+    Ok(Some(Found {
+        event,
+        id: id.to_owned(),
+        kind,
+        series,
+    }))
 }
 
-// `MoveToDeletedItems` leaves the meeting where the user can find it. The meeting is off already,
-// so nobody is sent a cancellation.
+/// Takes the meeting `found` off its calendar when [`cancelled_by`] holds it cancelled, and tells
+/// nobody; `letter` is as there. A single meeting or a series goes into Deleted Items; Exchange
+/// notes a deleted occurrence on its series. An occurrence its server flags carries the series'
+/// flag, as Exchange makes an occurrence cancelled alone an exception, so the series goes. A
+/// letter cancels a whole series, so an exception goes with it. A meeting held live is
+/// [`Say::CalendarChanged`]; one gone already is no error.
+pub async fn remove(s: &mut Session, bodies: &mut Bodies, found: Found, letter: Option<u32>) -> Result<()> {
+    let series = match (cancelled_by(&found.event, letter), found.kind) {
+        (None, _) => return Err(Error::Said(Say::CalendarChanged)),
+        (Some(_), Kind::Single) | (Some(CancelledBy::Server), Kind::Exception) => false,
+        (Some(_), Kind::Occurrence | Kind::Exception) => true,
+    };
+    let target = if series {
+        found.series
+    } else {
+        item_ref(&found.id, None)
+    };
+    let text_ = match s.call(&delete_body(&target)).await {
+        Ok(text_) => text_,
+        // `Session::call` does not tell whether the request went out, and the connection the read
+        // just used carries it: a broken link or a timeout is taken for one after the request
+        // went out. Run again, the removal could find the meeting in Deleted Items, out of the
+        // calendars, and refuse it.
+        Err(e @ (Error::Io(_) | Error::Closed | Error::Timeout(_))) => {
+            tracing::debug!(
+                kind = e.kind().as_str(),
+                tag = e.tag(),
+                "calendar: a DeleteItem got no answer"
+            );
+            return Err(Error::Said(Say::CalendarUnconfirmed));
+        }
+        Err(e) => return Err(e),
+    };
+    match single(&parse(&text_)?) {
+        Ok(_) => {}
+        Err(Error::Ews { code, .. }) if code == GONE => {}
+        Err(e) => return Err(e),
+    }
+    bodies.drop_meeting(&found.id);
+    Ok(())
+}
+
+// The meeting as `find_body` asks it, with its kind and its folder.
+fn get_meeting(id: &str) -> String {
+    let fields: String = FIELDS
+        .iter()
+        .chain(&["calendar:CalendarItemType", "item:ParentFolderId"])
+        .map(|uri| format!(r#"<t:FieldURI FieldURI="{uri}"/>"#))
+        .collect();
+    format!(
+        r#"<m:GetItem><m:ItemShape><t:BaseShape>IdOnly</t:BaseShape><t:AdditionalProperties>{fields}{}</t:AdditionalProperties></m:ItemShape><m:ItemIds>{}</m:ItemIds></m:GetItem>"#,
+        sequence_uri(),
+        item_ref(id, None)
+    )
+}
+
+// `MoveToDeletedItems` leaves a meeting or a series where the user can find it. The meeting is
+// off already, so nobody is sent a cancellation.
 fn delete_body(target: &str) -> String {
     format!(
         r#"<m:DeleteItem DeleteType="MoveToDeletedItems" SendMeetingCancellations="SendToNone" AffectedTaskOccurrences="AllOccurrences"><m:ItemIds>{target}</m:ItemIds></m:DeleteItem>"#
@@ -381,15 +451,19 @@ fn find_body(calendar: &str, from: DateTime<Utc>, to: DateTime<Utc>) -> String {
         .iter()
         .map(|uri| format!(r#"<t:FieldURI FieldURI="{uri}"/>"#))
         .collect();
-    let sequence = format!(
-        r#"<t:ExtendedFieldURI DistinguishedPropertySetId="Appointment" PropertyId="{SEQUENCE_ID}" PropertyType="Integer"/>"#
-    );
     let time = "%Y-%m-%dT%H:%M:%SZ";
     format!(
-        r#"<m:FindItem Traversal="Shallow"><m:ItemShape><t:BaseShape>IdOnly</t:BaseShape><t:AdditionalProperties>{fields}{sequence}</t:AdditionalProperties></m:ItemShape><m:CalendarView StartDate="{}" EndDate="{}"/><m:ParentFolderIds><t:FolderId Id="{}"/></m:ParentFolderIds></m:FindItem>"#,
+        r#"<m:FindItem Traversal="Shallow"><m:ItemShape><t:BaseShape>IdOnly</t:BaseShape><t:AdditionalProperties>{fields}{}</t:AdditionalProperties></m:ItemShape><m:CalendarView StartDate="{}" EndDate="{}"/><m:ParentFolderIds><t:FolderId Id="{}"/></m:ParentFolderIds></m:FindItem>"#,
+        sequence_uri(),
         from.format(time),
         to.format(time),
         escape(calendar),
+    )
+}
+
+fn sequence_uri() -> String {
+    format!(
+        r#"<t:ExtendedFieldURI DistinguishedPropertySetId="Appointment" PropertyId="{SEQUENCE_ID}" PropertyType="Integer"/>"#
     )
 }
 

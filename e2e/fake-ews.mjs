@@ -20,6 +20,7 @@
 // `uid`, `body` (its text, which `GetItem` gives), `type` (EWS `CalendarItemType`: Single, the
 // default, Occurrence or Exception). `DeleteItem` takes a meeting off its folder, and by
 // `RecurringMasterItemId` every meeting of its folder with the occurrence's `uid`: its series.
+// The mailbox has no letters, so the app removes only a meeting that is `cancelled`.
 // A meeting at «Teams» or «Zoom» without a `body` has the one Outlook writes, with a link into the
 // call. Node's `http` only: the e2e machines have nothing else.
 
@@ -102,14 +103,16 @@ function findFolder(body, folders) {
   return ok("FindFolder", `<m:RootFolder IndexedPagingOffset="${end}" TotalItemsInView="${folders.length}" IncludesLastItemInRange="${end >= folders.length}"><t:Folders>${page}</t:Folders></m:RootFolder>`);
 }
 
-function calendarItem(m) {
+// `more` goes inside the item: what a `GetItem` asks beyond the view's properties.
+function calendarItem(m, more = "") {
   const organizer = m.organizer
     ? `<t:Organizer><t:Mailbox><t:Name>${esc(m.organizer.name ?? "")}</t:Name><t:EmailAddress>${esc(m.organizer.email ?? "")}</t:EmailAddress><t:RoutingType>SMTP</t:RoutingType></t:Mailbox></t:Organizer>`
     : "";
   return (
-    `<t:CalendarItem><t:ItemId Id="${esc(m.id)}" ChangeKey="DwAAAB"/><t:Subject>${esc(m.subject)}</t:Subject><t:UID>${esc(m.uid)}</t:UID>` +
+    `<t:CalendarItem><t:ItemId Id="${esc(m.id)}" ChangeKey="DwAAAB"/>${more}<t:Subject>${esc(m.subject)}</t:Subject><t:UID>${esc(m.uid)}</t:UID>` +
     `<t:Start>${instant(m.start)}</t:Start><t:End>${instant(m.end)}</t:End><t:IsAllDayEvent>${!!m.allDay}</t:IsAllDayEvent>` +
     `<t:Location>${esc(m.location ?? "")}</t:Location><t:IsCancelled>${!!m.cancelled}</t:IsCancelled>` +
+    `<t:AppointmentState>${m.cancelled ? 7 : 3}</t:AppointmentState>` +
     `<t:MyResponseType>${m.response ?? "Accept"}</t:MyResponseType>${organizer}</t:CalendarItem>`
   );
 }
@@ -120,19 +123,21 @@ const BODIES = {
   Zoom: "Повестка встречи.\r\nПодключиться к конференции Zoom: https://us02web.zoom.us/j/0000000000\r\n",
 };
 
-// The app reads the bodies of the meetings a `CalendarView` gave, as text, and the kind of one it
-// removes; the mailbox has no letters, so any other item is not found.
+// The app reads the bodies of the meetings a `CalendarView` gave, as text, and reads one it
+// removes as the view gives it, with its kind and its folder; the mailbox has no letters, so any
+// other item is not found.
 function getItem(body, folders) {
-  const meetings = folders.flatMap((f) => f.meetings ?? []);
-  const kind = body.includes('FieldURI="calendar:CalendarItemType"');
+  const meetings = folders.flatMap((f) => (f.meetings ?? []).map((m) => ({ m, folder: f })));
+  const removal = body.includes('FieldURI="calendar:CalendarItemType"');
   return all(body, /<t:ItemId Id="([^"]+)"/g)
     .map((id) => {
-      const m = meetings.find((x) => esc(x.id) === id);
-      if (!m) return err("GetItem", "ErrorItemNotFound");
-      const inner = kind
-        ? `<t:CalendarItemType>${m.type ?? "Single"}</t:CalendarItemType>`
-        : `<t:Body BodyType="Text">${esc(m.body ?? BODIES[m.location] ?? "")}</t:Body>`;
-      return ok("GetItem", `<m:Items><t:CalendarItem><t:ItemId Id="${esc(m.id)}" ChangeKey="DwAAAB"/>${inner}</t:CalendarItem></m:Items>`);
+      const found = meetings.find((x) => esc(x.m.id) === id);
+      if (!found) return err("GetItem", "ErrorItemNotFound");
+      const { m, folder } = found;
+      const item = removal
+        ? calendarItem(m, `<t:ParentFolderId Id="${folder.id}" ChangeKey="AQ"/><t:CalendarItemType>${m.type ?? "Single"}</t:CalendarItemType>`)
+        : `<t:CalendarItem><t:ItemId Id="${esc(m.id)}" ChangeKey="DwAAAB"/><t:Body BodyType="Text">${esc(m.body ?? BODIES[m.location] ?? "")}</t:Body></t:CalendarItem>`;
+      return ok("GetItem", `<m:Items>${item}</m:Items>`);
     })
     .join("");
 }
