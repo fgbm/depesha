@@ -2,7 +2,7 @@
 // The plugin follows the calendars in an effect: only the browser build of Svelte runs it.
 import { afterEach, describe, expect, it } from "vitest";
 import { flushSync } from "svelte";
-import type { Meeting, MeetingAt, Page, PluginContext, PluginManifest, Rendered } from "@depesha/plugin-api";
+import type { KeyBinding, Meeting, MeetingAt, Page, PluginContext, PluginManifest, Rendered } from "@depesha/plugin-api";
 import plugin from "./index";
 import CalendarPage from "./CalendarPage.svelte";
 import CalendarsShell from "./CalendarsShell.svelte";
@@ -31,7 +31,7 @@ function fakeContext(ui: Record<string, unknown>, first: Status[] = []) {
   const heard = new Map<string, (payload: unknown) => void>();
   const ctx = {
     t: (text: { ru: string }) => text.ru,
-    ui: { page: () => {}, meetingNote: () => {}, settingsSection: () => {}, ...ui },
+    ui: { page: () => {}, meetingNote: () => {}, settingsSection: () => {}, keybinding: () => {}, ...ui },
     onBackend: (event: string, run: (payload: unknown) => void) => heard.set(event, run),
     backend: async () => statuses,
     fail: () => {},
@@ -95,6 +95,18 @@ describe("the calendar plugin", () => {
     expect(sections[1]).toMatchObject({ component: RemindShell, props: { ctx } });
     expect(sections[1].title()).toBe("Напоминания о встречах");
     expect([...heard.keys()]).toContain("calendar-reminder");
+  });
+});
+
+describe("the key of the toggle «Рабочие часы»", () => {
+  it("is Ctrl+0, on the «Keys» page from the start, and acts only while the page is shown", async () => {
+    const keys: KeyBinding[] = [];
+    const { ctx } = fakeContext({ keybinding: (b: KeyBinding) => keys.push(b) });
+    await activate(ctx);
+    expect(keys).toHaveLength(1);
+    expect(keys[0]).toMatchObject({ id: "calendar.work-hours", key: "Mod+0" });
+    expect(keys[0].title()).toBe("Рабочие часы");
+    expect(keys[0].when?.()).toBe(false);
   });
 });
 

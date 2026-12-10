@@ -20,6 +20,7 @@ import { i18n } from "../../src/lib/i18n.svelte";
 import { answered, answerMenu, row } from "../../src/lib/testing";
 import { beside } from "./card";
 import Grid from "./Grid.svelte";
+import { workHoursKey } from "./hours";
 import Page from "./Page.svelte";
 import type { Event, Failed, MeetingLetter, Span, Status, Wall } from "./events";
 import { shade } from "./map";
@@ -105,6 +106,7 @@ function fakeContext(given: Given, rows: MessageRow[] = [], letter: LetterOf = a
     t: (text: { ru: string }, params: Record<string, string> = {}) => text.ru.replace(/\{(\w+)\}/g, (m, k) => params[k] ?? m),
     plural: (n: number, forms: { ru: Record<string, string> }) => (forms.ru[new Intl.PluralRules("ru").select(n)] ?? forms.ru.other).replace("{n}", String(n)),
     workTime: () => work.get("now")!,
+    keyTitle: (text: string, id: string) => (id === "calendar.work-hours" ? `${text} (Ctrl+0)` : text),
     // As the core reads keys: a modifier makes another key.
     isKey: (e: KeyboardEvent, command: string) => command === "core.meeting-answer" && e.key === "y" && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey,
     backend,
@@ -336,6 +338,117 @@ describe("the working time in the grid", () => {
     expect(workStyle()).toEqual(["9", "18", "48px"]);
     expect(daysOff(".ec-body")).toEqual(["ec-sat", "ec-sun"]);
     expect(daysOff(".ec-all-day")).toEqual(["ec-sat", "ec-sun"]);
+  });
+});
+
+// The grid's area `height` px high, with the library's header of `head` and a scroller of no border:
+// the body in sight is told to the grid by its observer of sizes. 800 px under 52 fit the hours from
+// 8:00 to 19:00 at 34 px a slot.
+function sized(height: number, head = 52) {
+  vi.spyOn(Element.prototype, "clientHeight", "get").mockImplementation(function (this: Element) {
+    return this.classList.contains("grid") ? height : 0;
+  });
+  vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(function (this: HTMLElement) {
+    return this.classList.contains("ec-header") ? head : 0;
+  });
+  const grid = target.querySelector(".grid");
+  for (const [heard, el] of watched) if (el === grid) heard([{ target: el } as ResizeObserverEntry], {} as ResizeObserver);
+}
+
+const scroller = () => target.querySelector<HTMLElement>(".ec-main")!;
+const slotPx = () => scroller().style.getPropertyValue("--ec-slot-height");
+const hourPx = () => target.querySelector<HTMLElement>(".grid")!.style.getPropertyValue("--hour");
+const workHours = () => button("Рабочие часы");
+
+describe("the toggle «Рабочие часы»", () => {
+  it("stands in the bar before «Сегодня», not pressed, at 24 px a slot", async () => {
+    await open({ events: [], failed: [] });
+    sized(800);
+    await settle();
+    expect([...target.querySelectorAll(".bar button")].map((b) => b.textContent)).toEqual(["Рабочие часы", "Сегодня", "‹", "›"]);
+    expect(workHours().getAttribute("aria-pressed")).toBe("false");
+    expect([slotPx(), hourPx()]).toEqual(["24px", "48px"]);
+  });
+
+  it("fits the hours from the one before the working day to the one after it into the body in sight, saved, and goes back to 24 px", async () => {
+    const { kept } = await open({ events: [], failed: [] });
+    sized(800);
+    scroller().scrollTop = 0;
+    workHours().click();
+    await settle();
+    expect(kept.get("workHours")).toBe(true);
+    expect(workHours().getAttribute("aria-pressed")).toBe("true");
+    expect([slotPx(), hourPx(), scroller().scrollTop]).toEqual(["34px", "68px", 16 * 34]);
+    scroller().scrollTop = 0;
+    workHours().click();
+    await settle();
+    expect(kept.get("workHours")).toBe(false);
+    expect([slotPx(), hourPx(), scroller().scrollTop]).toEqual(["24px", "48px", 16 * 24]);
+  });
+
+  it("follows the saved setting, and never goes below 24 px a slot in a low window", async () => {
+    const { kept } = await open({ events: [], failed: [] });
+    sized(300);
+    kept.set("workHours", true);
+    await settle();
+    expect(workHours().getAttribute("aria-pressed")).toBe("true");
+    expect(slotPx()).toBe("24px");
+  });
+
+  it("is pressed in the mockup's look, and a pill's ground is neither the paper nor the shading of the hours", async () => {
+    await open({ events: [], failed: [] }, { rows: [row(1, { subject: "Отчёт", snoozed_until: sec(9, 9, 0) })] });
+    workHours().click();
+    await settle();
+    const rules = gridRules();
+    const last = (el: Element, prop: string) => rules.filter((r) => r.style?.getPropertyValue(prop) && el.matches(r.selectorText)).at(-1)?.style.getPropertyValue(prop);
+    expect(last(workHours(), "background")).toBe("var(--selected)");
+    expect(last(workHours(), "border-color")).toBe("color-mix(in srgb, var(--link) 45%, var(--line))");
+    expect(last(target.querySelector(".mailp")!, "background")).toBe("var(--line)");
+  });
+});
+
+describe("the toggle «Рабочие часы»: the window, the working time and the key", () => {
+  it("fits anew when the window is resized and when the working time changes, with the hour before the working day at the top", async () => {
+    const { work } = await open({ events: [], failed: [] });
+    sized(800);
+    workHours().click();
+    await settle();
+    sized(1000);
+    await settle();
+    expect([slotPx(), scroller().scrollTop]).toEqual(["43px", 16 * 43]);
+    work.set("now", { day: { h: 10, m: 0 }, evening: { h: 16, m: 0 }, days: [1, 2, 3, 4, 5] });
+    await settle();
+    expect([slotPx(), scroller().scrollTop]).toEqual(["59px", 18 * 59]);
+  });
+
+  it("draws half an hour on two lines in a slot high enough, and parts the letters its pill no longer joins", async () => {
+    const letters = [row(1, { subject: "А", snoozed_until: sec(10, 9, 0) }), row(2, { subject: "Б", snoozed_until: sec(10, 9, 20) })];
+    await open({ events: [event("Стендап", "2026-12-09T07:00Z", "2026-12-09T07:30Z")], failed: [] }, { rows: letters });
+    expect(meeting("Стендап")?.classList.contains("short")).toBe(true);
+    expect(pills()).toEqual(["2 письма"]);
+    sized(800);
+    workHours().click();
+    await settle();
+    expect(meeting("Стендап")?.classList.contains("short")).toBe(false);
+    expect(pills()).toEqual(["Вернётся: А", "Вернётся: Б"]);
+  });
+
+  it("has the key Ctrl+0, which acts only while the grid is shown and goes past the grid's own keys", async () => {
+    expect(workHoursKey({} as PluginContext).when?.()).toBe(false);
+    const { ctx, kept } = await open({ events: WEEK, failed: [] });
+    const key = workHoursKey(ctx);
+    expect(key).toMatchObject({ id: "calendar.work-hours", key: "Mod+0" });
+    expect(key.when?.()).toBe(true);
+    meeting("Созвон")?.focus();
+    const pressed = new KeyboardEvent("keydown", { key: "0", ctrlKey: true, bubbles: true, cancelable: true });
+    document.activeElement!.dispatchEvent(pressed);
+    expect([heard, pressed.defaultPrevented]).toEqual([["0"], false]);
+    key.run();
+    await settle();
+    expect([kept.get("workHours"), workHours().getAttribute("aria-pressed")]).toEqual([true, "true"]);
+    unmount(shown!);
+    shown = undefined;
+    expect(key.when?.()).toBe(false);
   });
 });
 
@@ -1155,7 +1268,7 @@ describe("the bar of the page", () => {
   it("names the keys of the bar's buttons in their titles", async () => {
     await open({ events: [], failed: [] });
     const titles = [...target.querySelectorAll(".bar button")].map((b) => b.getAttribute("title"));
-    expect(titles).toEqual(["Сегодня (Home)", "Назад (PageUp)", "Вперёд (PageDown)"]);
+    expect(titles).toEqual(["Рабочие часы (Ctrl+0)", "Сегодня (Home)", "Назад (PageUp)", "Вперёд (PageDown)"]);
   });
 
   it("shows the next week on «›» and names it", async () => {

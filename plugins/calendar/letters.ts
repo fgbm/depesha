@@ -1,6 +1,6 @@
 import type { ListQuery, MessageRow, PluginContext } from "@depesha/plugin-api";
 import { hear } from "./events";
-import { PILL_MS, pillStart } from "./map";
+import { pillMs, pillStart, SLOT } from "./map";
 import { LETTERS } from "./strings";
 
 // `back`: a snoozed letter comes back; `answer`: the deadline of a wait for an answer.
@@ -45,12 +45,12 @@ const sameDay = (a: number, b: number) => new Date(a).toDateString() === new Dat
 
 // The pills of the range `[from, to)` in ms, in time order. A letter inside the drawn pill of the one
 // before it in the same day joins that pill; a pill stands at its first letter's time, so a chain is
-// not followed: a letter past the drawn pill starts its own.
-export function pillsIn(letters: Letter[], from: number, to: number, kinds: Kinds): Pill[] {
+// not followed: a letter past the drawn pill starts its own. The pill is drawn at `slot` px a slot.
+export function pillsIn(letters: Letter[], from: number, to: number, kinds: Kinds, slot = SLOT.px): Pill[] {
   const pills: Pill[] = [];
   for (const l of letters.filter((x) => kinds[x.kind] && from <= x.at && x.at < to).sort(byTime)) {
     const last = pills.at(-1);
-    if (last && sameDay(last.at, l.at) && pillStart(l.at) < pillStart(last.at) + PILL_MS) last.letters.push(l);
+    if (last && sameDay(last.at, l.at) && pillStart(l.at, slot) < pillStart(last.at, slot) + pillMs(slot)) last.letters.push(l);
     else pills.push({ id: `mail:${l.at}`, at: l.at, letters: [l] });
   }
   return pills;

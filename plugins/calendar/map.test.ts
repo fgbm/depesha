@@ -1,6 +1,6 @@
 import { afterAll, describe, expect, it } from "vitest";
 import type { CalendarOf, Event, Wall } from "./events";
-import { shade, shown, shownPills, type Shown } from "./map";
+import { fittedSlot, shade, shown, shownPills, type Shown } from "./map";
 
 // The grid is drawn in the reader's own zone: the test takes Moscow and puts the zone back.
 const TZ = process.env.TZ;
@@ -184,6 +184,14 @@ describe("a meeting too short for two lines", () => {
     const [ask] = show([event("2026-12-10T07:00Z", "2026-12-10T07:30Z", { mine: "unanswered" })]);
     expect(ask.classNames).toEqual(["ask", "short"]);
   });
+
+  it("is measured at the height of a slot given: half an hour of 34 px has room for two lines", () => {
+    const half = () => event("2026-12-10T07:00Z", "2026-12-10T07:30Z", { location: "Переговорная 3" });
+    expect(shown([half()], () => "", "ru", [], 33)[0].classNames).toEqual(["short"]);
+    const [tall] = shown([half()], () => "", "ru", [], 34);
+    expect(tall.classNames).toEqual([]);
+    expect(tall.extendedProps.sub).toBe("10:00–10:30 · Переговорная 3");
+  });
 });
 
 describe("the pill of a letter", () => {
@@ -220,6 +228,35 @@ describe("the pill of a letter", () => {
   it("stands at most one step past the last level a meeting takes", () => {
     const meetings = show(["09:00", "08:30", "08:15", "08:00", "07:45"].map((end) => event("2026-12-10T07:00Z", `2026-12-10T${end}Z`)));
     expect(level(pill(msk(10, 0), meetings))).toBe("4");
+  });
+
+  it("stays 20 px tall in slots of 40 px, and stands aside only for the meetings under those 20 px", () => {
+    const meetings = show([event("2026-12-10T07:00Z", "2026-12-10T07:20Z")]);
+    const [p] = shownPills([{ id: "mail:1", at: msk(9, 50), label: "Вернётся: Отчёт" }], meetings, "ru", 40);
+    expect([p.start, p.end]).toEqual([new Date(msk(9, 50)).toISOString(), new Date(msk(10, 5)).toISOString()]);
+    expect(p.classNames).toEqual(["mailp", "aside"]);
+    expect(shownPills([{ id: "mail:1", at: msk(9, 40), label: "" }], meetings, "ru", 40)[0].classNames).toEqual(["mailp"]);
+    expect(shownPills([{ id: "mail:1", at: msk(23, 59), label: "" }], [], "ru", 40)[0].start).toBe(new Date(msk(23, 45)).toISOString());
+  });
+});
+
+// 9:00 to 18:00 is fitted from 8:00 to 19:00: 22 slots of half an hour.
+describe("the height of a slot that fits the working day into the grid", () => {
+  const work = (day: [number, number], evening: [number, number]) => ({ day: { h: day[0], m: day[1] }, evening: { h: evening[0], m: evening[1] }, days: [1, 2, 3, 4, 5] });
+
+  it("fits the hour before the working day to the hour after it, in whole px, never below 24", () => {
+    expect(fittedSlot(748, work([9, 0], [18, 0]))).toBe(34);
+    expect(fittedSlot(769, work([9, 0], [18, 0]))).toBe(34);
+    expect(fittedSlot(400, work([9, 0], [18, 0]))).toBe(24);
+    expect(fittedSlot(0, work([9, 0], [18, 0]))).toBe(24);
+  });
+
+  it("keeps within the day: a working day from 0:30 to 23:30 fits 0:00 to 24:00", () => {
+    expect(fittedSlot(1440, work([0, 30], [23, 30]))).toBe(30);
+  });
+
+  it("keeps the scale for an evening at or before the start of the day", () => {
+    expect(fittedSlot(900, work([9, 0], [7, 0]))).toBe(24);
   });
 });
 

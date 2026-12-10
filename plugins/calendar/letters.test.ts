@@ -97,6 +97,13 @@ describe("the pills of a range", () => {
     expect(pillsIn([back(1, ms(9, 23, 20)), back(2, ms(9, 23, 59))], FROM, TO, BOTH).map((p) => p.letters.length)).toEqual([2]);
   });
 
+  // A pill is 20 px: 25 minutes in slots of 24 px, 15 minutes in slots of 40 px.
+  it("join by the drawn pill at the height of a slot given", () => {
+    const list = [back(1, ms(9, 9, 0)), back(2, ms(9, 9, 20)), back(3, ms(9, 23, 30)), back(4, ms(9, 23, 59))];
+    expect(pillsIn(list, FROM, TO, BOTH).map((p) => p.letters.length)).toEqual([2, 2]);
+    expect(pillsIn(list, FROM, TO, BOTH, 40).map((p) => p.letters.length)).toEqual([1, 1, 1, 1]);
+  });
+
   it("have ids of their own", () => {
     const pills = pillsIn([back(1, ms(9, 9, 0)), back(2, ms(9, 10, 0)), back(3, ms(10, 9, 0))], FROM, TO, BOTH);
     expect(new Set(pills.map((p) => p.id)).size).toBe(3);

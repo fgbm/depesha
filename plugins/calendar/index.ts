@@ -3,6 +3,7 @@ import type { Plugin } from "@depesha/plugin-api";
 import CalendarPage from "./CalendarPage.svelte";
 import CalendarsShell from "./CalendarsShell.svelte";
 import OverlapShell from "./OverlapShell.svelte";
+import { workHoursKey } from "./hours";
 import { followReminders } from "./remind";
 import RemindShell from "./RemindShell.svelte";
 import { SHELL } from "./shell";
@@ -30,6 +31,7 @@ export default {
     ctx.ui.settingsSection({ title: () => ctx.t(SHELL.calendars), component: CalendarsShell, props: { ctx } });
     // The backend reminds of a meeting (decision 6.1 А); the toast is for the main window in front.
     ctx.ui.settingsSection({ title: () => ctx.t(SHELL.reminders), component: RemindShell, props: { ctx } });
+    ctx.ui.keybinding(workHoursKey(ctx));
     followReminders(ctx);
     return followStatus(ctx);
   },

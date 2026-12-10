@@ -1,4 +1,4 @@
-import { instant as wallInstant, type Lang } from "@depesha/plugin-api";
+import { instant as wallInstant, type Clock, type Lang, type WorkTime } from "@depesha/plugin-api";
 import type { CalendarOf, Event, Wall } from "./events";
 
 // An event as EventCalendar takes it (`EventInput`). `sub` is the muted second line: the time and the
@@ -35,8 +35,23 @@ const midnight = (ms: number, days = 0) => {
 
 const nearestMidnight = (ms: number) => (ms - midnight(ms) <= midnight(ms, 1) - ms ? midnight(ms) : midnight(ms, 1));
 
-// The grid's scale, given to the library as `slotHeight` px per `slotDuration` s.
+// The grid's scale, given to the library as `slotHeight` px per `slotDuration` s. `px` is the
+// height with «Working hours» off; on, a slot is as high as `fittedSlot` gives.
 export const SLOT = { px: 24, seconds: 1800 };
+
+const secondOf = (c: Clock) => c.h * 3600 + c.m * 60;
+
+// In s from midnight: the hour before the working day to the hour after it, within the day. The
+// grid opens at `from`, and «Working hours» fits the span into the window.
+export const workSpan = (w: WorkTime) => ({ from: Math.max(0, secondOf(w.day) - 3600), to: Math.min(86400, secondOf(w.evening) + 3600) });
+
+// The px of a slot that fit `workSpan` into `bodyPx`, the grid's body in sight: whole px, and never
+// below the scale with the toggle off. An evening at or before the day's start keeps that scale.
+export function fittedSlot(bodyPx: number, w: WorkTime): number {
+  const { from, to } = workSpan(w);
+  const slots = (to - from) / SLOT.seconds;
+  return slots > 0 ? Math.max(SLOT.px, Math.floor(bodyPx / slots)) : SLOT.px;
+}
 
 // The title and the line under it, 12 px and 11 px at a line height of 1.3, with the padding.
 const TWO_LINES_PX = 34;
@@ -127,7 +142,7 @@ function overlaps(timed: Timed[]): Map<Timed, Layer> {
   return layer;
 }
 
-const isShort = (t: Timed) => ((dayEnd(t) - t.start) / 1000 / SLOT.seconds) * SLOT.px < TWO_LINES_PX;
+const isShort = (t: Timed, slot: number) => ((dayEnd(t) - t.start) / 1000 / SLOT.seconds) * slot < TWO_LINES_PX;
 
 // «11:00–12:30»; in English the half of the day is said once, «10:00 – 10:45 AM». A range across
 // midnight would gain dates, so it is said in two parts.
@@ -138,8 +153,9 @@ function hours(clock: Intl.DateTimeFormat, lang: Lang, start: number, end: numbe
 
 // Declined meetings are left out (decision 3.1 А). The order is the grid's: by start, the longer
 // first, so it takes the first column. A meeting takes the shade of its calendar's place among its
-// mailbox's own `calendars`; one of no calendar known takes the mailbox's colour.
-export function shown(events: Event[], colorOf: (accountId: string) => string, lang: Lang, calendars: CalendarOf[] = []): Shown[] {
+// mailbox's own `calendars`; one of no calendar known takes the mailbox's colour. `slot` is the px
+// of a slot the grid draws.
+export function shown(events: Event[], colorOf: (accountId: string) => string, lang: Lang, calendars: CalendarOf[] = [], slot = SLOT.px): Shown[] {
   const clock = new Intl.DateTimeFormat(lang, { hour: "numeric", minute: "2-digit" });
   const nth = (e: Event) => (e.calendar ? calendars.filter((c) => c.account_id === e.account_id).findIndex((c) => c.href === e.calendar) : 0);
   const list = events
@@ -149,7 +165,7 @@ export function shown(events: Event[], colorOf: (accountId: string) => string, l
   const layer = overlaps(list.filter((t) => !t.event.all_day));
   return list.map((t) => {
     const { event: e } = t;
-    const short = !e.all_day && isShort(t);
+    const short = !e.all_day && isShort(t, slot);
     const place = short ? "" : (e.location?.trim() ?? "");
     const time = e.all_day ? "" : short ? clock.format(t.start) : hours(clock, lang, t.start, t.end);
     const classNames = e.cancelled ? ["pale"] : e.mine === "unanswered" ? ["ask"] : [];
@@ -175,11 +191,11 @@ export function shown(events: Event[], colorOf: (accountId: string) => string, l
   });
 }
 
-// The pill's 20 px (Grid.svelte) at the scale of the slots.
-export const PILL_MS = (20 / SLOT.px) * SLOT.seconds * 1000;
+// The pill's 20 px (Grid.svelte) in ms, at `slot` px a slot.
+export const pillMs = (slot = SLOT.px) => (20 / slot) * SLOT.seconds * 1000;
 
 // A pill late in the evening rises to stay whole in its day.
-export const pillStart = (at: number) => Math.min(at, midnight(at, 1) - PILL_MS);
+export const pillStart = (at: number, slot = SLOT.px) => Math.min(at, midnight(at, 1) - pillMs(slot));
 
 // `at` in ms.
 export interface Moment {
@@ -192,12 +208,12 @@ export interface Moment {
 // meetings, so no meeting moves for a pill. Where meetings are drawn under it, the pill stands aside one
 // step past the highest of them, by the rule of their levels, and their titles keep their starts in
 // sight. The label of a pill that rose keeps its own time.
-export function shownPills(pills: Moment[], meetings: Shown[], lang: Lang): Shown[] {
+export function shownPills(pills: Moment[], meetings: Shown[], lang: Lang, slot = SLOT.px): Shown[] {
   const clock = new Intl.DateTimeFormat(lang, { hour: "numeric", minute: "2-digit" });
   const busy = meetings.filter((m) => !m.allDay).map((m) => ({ start: Date.parse(m.start), end: Date.parse(m.end), level: m.extendedProps.level ?? 0 }));
   return pills.map((p) => {
-    const start = pillStart(p.at);
-    const end = start + PILL_MS;
+    const start = pillStart(p.at, slot);
+    const end = start + pillMs(slot);
     const under = busy.filter((m) => m.start < end && start < m.end);
     const level = under.length ? Math.max(...under.map((m) => m.level)) + 1 : 0;
     return {

@@ -1,5 +1,6 @@
-// What loads with the app: the page's name and the line for a page that did not load. The page's
-// own strings are in strings.ts and load with the page.
+// What loads with the app: the page's name, the line for a page that did not load and the name of
+// the page's key, which the «Keys» page lists. The page's own strings are in strings.ts and load
+// with the page.
 export const SHELL = {
   name: { en: "Calendar", ru: "Календарь" },
   about: {
@@ -10,4 +11,5 @@ export const SHELL = {
   calendars: { en: "Mailbox calendars", ru: "Календари ящиков" },
   reminders: { en: "Meeting reminders", ru: "Напоминания о встречах" },
   open: { en: "Open", ru: "Открыть" },
+  workHours: { en: "Working hours", ru: "Рабочие часы" },
 };

@@ -1,15 +1,17 @@
 <script lang="ts">
   import { Calendar, TimeGrid } from "@event-calendar/core";
   import { anchorOf, MeetingCard, openAnswerMenu, type Clock, type Lang, type Notice, type PluginContext, type WorkTime } from "@depesha/plugin-api";
-  import { onDestroy, tick, untrack } from "svelte";
+  import { onDestroy, onMount, tick, untrack } from "svelte";
   import { rangeTitle, showsToday, stepFrom, type GridView, type Range } from "./bar";
   import { beside, noticeOf } from "./card";
   import { eventsBetween, meetingLetter, onAnswered, type Event, type Span } from "./events";
+  import { gridShown, toggleWorkHours, WORK_HOURS_KEY, workHoursOn } from "./hours";
   import { letterLabel, lettersAsked, lettersKey, onChanged, pillLabel, pillsIn, VIEW, type Letter } from "./letters";
   import { latest } from "./loader";
-  import { SLOT, shown, shownId, shownPills, type Shown } from "./map";
+  import { fittedSlot, SLOT, shown, shownId, shownPills, workSpan, type Shown } from "./map";
   import { across, entering, pageDate, spots, upcoming, vertical, type Dir } from "./nav";
   import Quiet from "./Quiet.svelte";
+  import { SHELL } from "./shell";
   import { ready } from "./status.svelte";
   import { S } from "./strings";
 
@@ -20,6 +22,10 @@
   const failed = $derived(span?.failed ?? []);
   const byId = $derived(new Map((span?.events ?? []).map((e) => [shownId(e), e])));
   const work = $derived(ctx.workTime());
+  const fitted = $derived(workHoursOn(ctx));
+  // In px: the grid's body in sight, under the sticky header of the days.
+  let bodyPx = $state(0);
+  const slot = $derived(fitted ? fittedSlot(bodyPx, work) : SLOT.px);
 
   let root: HTMLDivElement;
   let heading: HTMLHeadingElement;
@@ -53,7 +59,7 @@
   let known = $state.raw<Letter[]>([]);
   const snoozeOn = $derived(ctx.plugins.enabled("snooze"));
   const waitsOn = $derived(ctx.plugins.enabled("followups"));
-  const pills = $derived(range ? pillsIn(known, range.start.getTime(), range.end.getTime(), { back: snoozeOn, answer: waitsOn }) : []);
+  const pills = $derived(range ? pillsIn(known, range.start.getTime(), range.end.getTime(), { back: snoozeOn, answer: waitsOn }, slot) : []);
   const pillById = $derived(new Map(pills.map((p) => [p.id, p])));
   const cardPill = $derived(card && !("notice" in card) ? pillById.get(card.id) : undefined);
   const clock = $derived(new Intl.DateTimeFormat(ctx.lang(), { hour: "numeric", minute: "2-digit" }));
@@ -71,9 +77,15 @@
     },
     (e) => ctx.fail(e),
   );
+  const sizes = new ResizeObserver(measure);
+  onMount(() => {
+    sizes.observe(area);
+    return gridShown();
+  });
   onDestroy(() => {
     loader.stop();
     letters.stop();
+    sizes.disconnect();
   });
   $effect(() => onChanged(ctx, () => letters.soon()));
   // The meeting follows the answer once the mailbox has it; a burst of answers asks once.
@@ -87,7 +99,7 @@
   // A meeting or a pill: the keys and the focus go through both.
   const ENTRY = ".ec-event, .mailp";
 
-  const meetings = $derived(shown(span?.events ?? [], (id) => ctx.mail.accountColor(id), ctx.lang(), span?.calendars ?? []));
+  const meetings = $derived(shown(span?.events ?? [], (id) => ctx.mail.accountColor(id), ctx.lang(), span?.calendars ?? [], slot));
 
   // The list of a pill gone with letters asked again closes, and so does the card of a meeting gone
   // from the grid, as one declined and sent. The focus in it stays on the page. Before the card
@@ -104,7 +116,7 @@
   $effect(() => {
     const on = area.contains(document.activeElement) ? document.activeElement?.closest<HTMLElement>(ENTRY)?.dataset.id : undefined;
     const moments = pills.map((p) => ({ id: p.id, at: p.at, label: pillLabel(ctx, p) }));
-    showing = [...meetings, ...shownPills(moments, meetings, ctx.lang())];
+    showing = [...meetings, ...shownPills(moments, meetings, ctx.lang(), slot)];
     options.events = showing;
     if (on) void tick().then(() => (!document.activeElement || document.activeElement === document.body) && focusEntry(on, false));
   });
@@ -146,7 +158,25 @@
 
   // The hour before the working day stands at the top, but never one before midnight. The library
   // scrolls to half a slot above `scrollTime`.
-  const scrollTime = (w: WorkTime) => Math.max(0, w.day.h * 3600 + w.day.m * 60 - 3600) + SLOT.seconds / 2;
+  const scrollTime = (w: WorkTime) => workSpan(w).from + SLOT.seconds / 2;
+
+  // The header is watched as well: the all-day meetings make it taller. The room is the area's, as
+  // the library's scroller is only as high as a day shorter than the window. Its border and its
+  // scrollbar are not the body's.
+  function measure() {
+    const main = area.querySelector<HTMLElement>(".ec-main");
+    const head = main?.querySelector<HTMLElement>(".ec-header");
+    if (!main || !head) return;
+    sizes.observe(head);
+    bodyPx = area.clientHeight - (main.offsetHeight - main.clientHeight) - head.offsetHeight;
+  }
+
+  // The library scrolls for a new `scrollTime` only, and a slot that grows or shrinks would move the
+  // hours under the user.
+  function toWorkDay() {
+    const main = area?.querySelector<HTMLElement>(".ec-main");
+    if (main) main.scrollTop = (workSpan(work).from / SLOT.seconds) * slot;
+  }
 
   const name = (id: string) => {
     const a = ctx.mail.accounts().find((x) => x.id === id);
@@ -438,7 +468,7 @@
       },
     })),
   );
-  const hourPx = $derived(((options.slotHeight ?? SLOT.px) * 3600) / SLOT.seconds);
+  const hourPx = $derived((slot * 3600) / SLOT.seconds);
 
   $effect(() => {
     options.view = view;
@@ -452,6 +482,13 @@
     options.scrollTime = scrollTime(work);
     options.theme = theme(work);
   });
+  // The toggle, a resized window and a changed working time bring the hour before the working day
+  // back to the top; a toggle that keeps the height in a low window does too.
+  $effect(() => {
+    options.slotHeight = slot;
+    void fitted;
+    void tick().then(toWorkDay);
+  });
 </script>
 
 <svelte:window onresize={() => card && closeCard()} />
@@ -459,6 +496,7 @@
 <div class="week" bind:this={root} role="presentation" onkeydown={onKey}>
   <div class="bar" data-tauri-drag-region>
     <h2 bind:this={heading} tabindex="-1" aria-live="polite" data-tauri-drag-region>{range ? rangeTitle(range, ctx.lang()) : ""}</h2>
+    <button class="btn" type="button" aria-pressed={fitted} title={ctx.keyTitle(ctx.t(SHELL.workHours), WORK_HOURS_KEY)} onclick={() => toggleWorkHours(ctx)}>{ctx.t(SHELL.workHours)}</button>
     <!-- Not `disabled`: a disabled button drops the focus to the body. -->
     <button class="btn" type="button" title="{ctx.t(S.today)} (Home)" aria-disabled={!range || showsToday(range)} onclick={() => range && !showsToday(range) && (options.date = new Date())}>{ctx.t(S.today)}</button>
     <button class="btn" type="button" aria-label={ctx.t(S.back)} title="{ctx.t(S.back)} (PageUp)" disabled={!range} onclick={() => range && (options.date = stepFrom(range, -1))}>‹</button>
@@ -562,6 +600,13 @@
 
   .btn[aria-disabled="true"]:hover {
     background: var(--paper);
+  }
+
+  /* The app's buttons have no pressed look: this one is the mockup's `.b.on` (04-week-of-use.html). */
+  .btn[aria-pressed="true"],
+  .btn[aria-pressed="true"]:hover {
+    border-color: color-mix(in srgb, var(--link) 45%, var(--line));
+    background: var(--selected);
   }
 
   .lines p {
@@ -706,6 +751,12 @@
     background: var(--paper-2);
   }
 
+  /* 24 px, the height of a slot with «Working hours» off. A row that grew with the slot would take
+     room from the body the slot is fitted into, and the fit would swing between two heights. */
+  .grid :global(.ec-all-day) {
+    min-block-size: 24px;
+  }
+
   .grid :global(.ec-sidebar) {
     color: var(--muted);
     font-size: 11px;
@@ -797,7 +848,8 @@
   }
 
   /* A letter at its minute (decision 7.1 Б): quiet and dashed, in no mailbox's colour, above the
-     meetings. The library draws it as a background event, so no meeting moves for it (map.ts). */
+     meetings. The library draws it as a background event, so no meeting moves for it (map.ts). Its
+     ground is apart from the paper and from the shading of the hours outside the working time. */
   .grid :global(.ec-bg-event.mailp) {
     z-index: 100;
     box-sizing: border-box;
@@ -805,7 +857,7 @@
     padding: 2px 6px;
     border: 1px dashed var(--muted);
     border-radius: 6px;
-    background: var(--paper-2);
+    background: var(--line);
     opacity: 1;
     color: var(--muted);
     font-size: 11px;
