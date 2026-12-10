@@ -545,8 +545,14 @@ async fn undo_now(app: &AppHandle, id: u64, client: Option<&str>) -> Result<(), 
             account_id,
             before,
             after,
-        } => super::signatures::restore(&state, account_id, before, after),
-        Undoable::Rule { email, before, after } => super::rules::restore(&state, email, before, after),
+        } => {
+            let (state, account_id, before, after) = (state.clone(), account_id.clone(), before.clone(), after.clone());
+            blocking(move || super::signatures::restore(&state, &account_id, &before, &after)).await
+        }
+        Undoable::Rule { email, before, after } => {
+            let (state, email, before, after) = (state.clone(), email.clone(), before.clone(), after.clone());
+            blocking(move || super::rules::restore(&state, &email, &before, &after)).await
+        }
     };
     ended(
         &mut lock(&state.mcp.undos),
@@ -556,6 +562,13 @@ async fn undo_now(app: &AppHandle, id: u64, client: Option<&str>) -> Result<(), 
     );
     state.emit_main("mcp-changed", json!({}));
     outcome
+}
+
+// The config and the database are written off the async threads, as `settings::restore` does.
+async fn blocking(work: impl FnOnce() -> Result<(), NotUndone> + Send + 'static) -> Result<(), NotUndone> {
+    tauri::async_runtime::spawn_blocking(work)
+        .await
+        .map_err(|_| NotUndone::Interrupted)?
 }
 
 /// A letter of mailbox `a` in «INBOX».

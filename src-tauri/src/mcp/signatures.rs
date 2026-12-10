@@ -19,7 +19,9 @@ use crate::state::{AppState, lock};
 const NO_MAILBOX: &str = "No such mailbox, or you may not see it. Call list_mailboxes.";
 const NOT_SAVED: &str = "The signatures could not be saved. Nothing was changed.";
 const REPLIES_FOLLOW: &str = "Replies take the signature for new letters when none is set for them: give another \
-signature for_replies true instead. Nothing was changed.";
+signature for_replies true, or for_new false to leave new letters and replies without a signature. Nothing was \
+changed.";
+const INCOMPLETE: &str = "name and text are needed for a new signature. Nothing was changed.";
 
 /// A mailbox's signatures and the ids of the two roles, as `apply_own` leaves them.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -95,6 +97,14 @@ fn clean_html(html: Option<&str>, text: &str) -> (String, bool) {
     }
 }
 
+// The HTML a write with text stores, and whether pictures were removed; a write without text keeps the HTML.
+fn new_html(write: &SignatureWrite) -> (Option<String>, bool) {
+    write.text.as_deref().map_or((None, false), |text| {
+        let (html, dropped) = clean_html(write.html.as_deref(), text);
+        (Some(html), dropped)
+    })
+}
+
 /// `Some(true)` gives the role to `id`; `Some(false)` takes it away only from `id`.
 fn role(holder: &mut Option<String>, wanted: Option<bool>, id: &str) {
     match wanted {
@@ -104,23 +114,40 @@ fn role(holder: &mut Option<String>, wanted: Option<bool>, id: &str) {
     }
 }
 
-fn written(before: &SignatureList, write: &SignatureWrite, html: &str, mailbox: &str) -> Result<Made, String> {
+// `html` is what `new_html` made of the write.
+fn written(before: &SignatureList, write: &SignatureWrite, html: Option<&str>, mailbox: &str) -> Result<Made, String> {
     let mut next = before.clone();
     let (id, change) = match &write.id {
         Some(id) => (id.clone(), SignatureChange::Changed),
         None => (new_id(&next.list), SignatureChange::Added),
     };
-    let signature = Signature {
-        id: id.clone(),
-        name: write.name.clone(),
-        html: html.to_owned(),
-        text: write.text.clone(),
-    };
-    match next.list.iter_mut().find(|s| s.id == id) {
-        Some(old) if change == SignatureChange::Changed => *old = signature,
-        None if change == SignatureChange::Added => next.list.push(signature),
+    let body = write.text.clone().zip(html.map(str::to_owned));
+    let name = match next.list.iter_mut().find(|s| s.id == id) {
+        Some(old) if change == SignatureChange::Changed => {
+            if let Some(name) = &write.name {
+                old.name.clone_from(name);
+            }
+            if let Some((text, html)) = body {
+                old.text = text;
+                old.html = html;
+            }
+            old.name.clone()
+        }
+        None if change == SignatureChange::Added => {
+            // The server refuses such a write first.
+            let (Some(name), Some((text, html))) = (write.name.clone(), body) else {
+                return Err(INCOMPLETE.to_owned());
+            };
+            next.list.push(Signature {
+                id: id.clone(),
+                name: name.clone(),
+                html,
+                text,
+            });
+            name
+        }
         _ => return Err(no_signature(&id, mailbox)),
-    }
+    };
     // A new signature takes the role of new letters when no one has it, as `addSignature` in src/lib/signatures.ts.
     let first = change == SignatureChange::Added && write.for_new.is_none() && next.acting().0.is_none();
     role(&mut next.for_new, if first { Some(true) } else { write.for_new }, &id);
@@ -128,12 +155,7 @@ fn written(before: &SignatureList, write: &SignatureWrite, html: &str, mailbox: 
     if write.for_replies == Some(false) && next.acting().1.is_some_and(|s| s.id == id) {
         return Err(REPLIES_FOLLOW.to_owned());
     }
-    Ok(Made {
-        next,
-        change,
-        id,
-        name: write.name.clone(),
-    })
+    Ok(Made { next, change, id, name })
 }
 
 fn deleted(before: &SignatureList, id: &str, mailbox: &str) -> Result<Made, String> {
@@ -189,9 +211,9 @@ pub(super) fn of(accounts: &[Account], client: &Grant) -> Vec<MailboxSignatures>
 pub(super) async fn write(app: AppHandle, client: Grant, write: SignatureWrite) -> Result<SignatureDone, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let state = allowed(&app, &client, &write.account_id)?;
-        let (html, pictures_dropped) = clean_html(write.html.as_deref(), &write.text);
+        let (html, pictures_dropped) = new_html(&write);
         let done = change(&state, &client, &write.account_id, |list, mailbox| {
-            written(list, &write, &html, mailbox)
+            written(list, &write, html.as_deref(), mailbox)
         })?;
         Ok(SignatureDone {
             pictures_dropped,
@@ -369,8 +391,8 @@ mod tests {
         SignatureWrite {
             account_id: "a".into(),
             id: id.map(str::to_owned),
-            name: "Team".into(),
-            text: "Ivan\nTeam".into(),
+            name: Some("Team".into()),
+            text: Some("Ivan\nTeam".into()),
             html: None,
             for_new,
             for_replies,
@@ -388,8 +410,8 @@ mod tests {
 
     /// The write as the host makes it: through `apply_own`.
     fn apply(account: &mut Account, write: &SignatureWrite) -> Result<Made, String> {
-        let (html, _) = clean_html(write.html.as_deref(), &write.text);
-        let made = written(&list_of(account), write, &html, &account.email)?;
+        let (html, _) = new_html(write);
+        let made = written(&list_of(account), write, html.as_deref(), &account.email)?;
         put(account, &made.next);
         Ok(made)
     }
@@ -449,16 +471,26 @@ mod tests {
 
     #[test]
     fn replies_cannot_be_told_to_leave_the_signature_they_get_as_the_one_of_new_letters() {
-        let refused = Err(REPLIES_FOLLOW.to_owned());
+        let refused = Err(
+            "Replies take the signature for new letters when none is set for them: give another signature \
+             for_replies true, or for_new false to leave new letters and replies without a signature. Nothing was \
+             changed."
+                .to_owned(),
+        );
         let account = mailbox(&["s1", "s2"], Some("s1"), None);
         let before = list_of(&account);
         assert_eq!(
-            written(&before, &asking(Some("s1"), None, Some(false)), "<b>x</b>", "a@x.test"),
+            written(
+                &before,
+                &asking(Some("s1"), None, Some(false)),
+                Some("<b>x</b>"),
+                "a@x.test"
+            ),
             refused
         );
         let empty = list_of(&mailbox(&[], None, None));
         assert_eq!(
-            written(&empty, &asking(None, None, Some(false)), "<b>x</b>", "a@x.test"),
+            written(&empty, &asking(None, None, Some(false)), Some("<b>x</b>"), "a@x.test"),
             refused
         );
 
@@ -474,6 +506,76 @@ mod tests {
     }
 
     #[test]
+    fn a_change_keeps_what_the_write_leaves_out() {
+        let changing = |name: Option<&str>, text: Option<&str>, html: Option<&str>| SignatureWrite {
+            name: name.map(str::to_owned),
+            text: text.map(str::to_owned),
+            html: html.map(str::to_owned),
+            ..asking(Some("s1"), None, None)
+        };
+        let mut account = mailbox(&["s1", "s2"], Some("s2"), None);
+        let made = apply(
+            &mut account,
+            &SignatureWrite {
+                for_replies: Some(true),
+                ..changing(None, None, None)
+            },
+        )
+        .unwrap();
+        assert_eq!((made.name.as_str(), made.change), ("Name s1", SignatureChange::Changed));
+        assert_eq!(account.signatures, [sig("s1"), sig("s2")]);
+        assert_eq!(roles(&account), (Some("s2"), Some("s1")));
+
+        let made = apply(&mut account, &changing(Some("Office"), None, None)).unwrap();
+        assert_eq!(made.name, "Office");
+        let office = |text: &str, html: &str| Signature {
+            id: "s1".into(),
+            name: "Office".into(),
+            html: html.into(),
+            text: text.into(),
+        };
+        assert_eq!(account.signatures[0], office("s1", "<div>s1</div>"));
+        apply(&mut account, &changing(None, None, Some("<b>Lost</b>"))).unwrap();
+        assert_eq!(account.signatures[0], office("s1", "<div>s1</div>"));
+        apply(&mut account, &changing(None, Some("Ivan\nAcme"), None)).unwrap();
+        assert_eq!(
+            account.signatures[0],
+            office("Ivan\nAcme", "<div>Ivan</div><div>Acme</div>")
+        );
+        apply(&mut account, &changing(None, Some("Ivan"), Some("<b>Ivan</b>"))).unwrap();
+        assert_eq!(account.signatures[0], office("Ivan", "<b>Ivan</b>"));
+        assert_eq!(account.signatures[1], sig("s2"));
+    }
+
+    #[test]
+    fn a_new_signature_without_a_name_or_a_text_is_refused() {
+        let empty = list_of(&mailbox(&[], None, None));
+        let new = asking(None, None, None);
+        for write in [
+            SignatureWrite {
+                name: None,
+                ..new.clone()
+            },
+            SignatureWrite {
+                text: None,
+                ..new.clone()
+            },
+            SignatureWrite {
+                text: None,
+                html: Some("<b>x</b>".into()),
+                ..new
+            },
+        ] {
+            let (html, _) = new_html(&write);
+            assert_eq!(
+                written(&empty, &write, html.as_deref(), "a@x.test"),
+                Err(INCOMPLETE.to_owned()),
+                "{write:?}"
+            );
+        }
+    }
+
+    #[test]
     fn a_replaced_signature_that_is_gone_is_refused_with_its_mailbox() {
         let account = mailbox(&["s1"], None, None);
         let unknown = Err("No signature s9 in a@x.test. read_settings lists them.".to_owned());
@@ -481,7 +583,7 @@ mod tests {
             written(
                 &list_of(&account),
                 &asking(Some("s9"), None, None),
-                "<b>x</b>",
+                Some("<b>x</b>"),
                 "a@x.test"
             ),
             unknown
@@ -579,11 +681,11 @@ mod tests {
         let made = written(
             &list_of(&account),
             &SignatureWrite {
-                name: "Name s1".into(),
-                text: "s1".into(),
+                name: Some("Name s1".into()),
+                text: Some("s1".into()),
                 ..asking(Some("s1"), None, None)
             },
-            "<div>s1</div>",
+            Some("<div>s1</div>"),
             "a@x.test",
         )
         .unwrap();

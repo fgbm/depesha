@@ -129,9 +129,11 @@ const CHANGE_SETTINGS_DESCRIPTION: &str = "Change settings of Depesha and switch
 the names and values read_settings gives. Up to 40 entries in one call; one wrong entry refuses the whole call. The \
 change works at once, the user sees it, and the answer says how to take it back with undo.";
 
-const WRITE_SIGNATURE_DESCRIPTION: &str = "Add a signature to a mailbox, or replace one by its id from \
-read_settings. text is what letters in plain text and Markdown get; html, when given, is what HTML letters get, else \
-it is made from text. for_new and for_replies say whether new letters and replies get this signature. Replies with no \
+const WRITE_SIGNATURE_DESCRIPTION: &str = "Add a signature to a mailbox, or change one by its id from \
+read_settings. A new signature needs name and text. A change takes only what you give and keeps the rest: to change \
+only a role, give the id with for_new or for_replies alone. text is what letters in plain text and Markdown get; \
+html, given only with text, is what HTML letters get. text without html makes the HTML from text, and the formatting \
+becomes plain text. for_new and for_replies say whether new letters and replies get this signature. Replies with no \
 signature of their own get the one of new letters, and a new signature becomes the one of new letters when the \
 mailbox has none. The answer says how to take it back with undo and which signatures new letters and replies get now.";
 

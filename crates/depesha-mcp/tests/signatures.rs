@@ -148,6 +148,115 @@ async fn a_name_text_or_html_out_of_limits_is_refused() {
 }
 
 #[tokio::test]
+async fn a_write_needs_what_it_changes_and_html_comes_with_text() {
+    let fake = Fake::settings(&["a"]);
+    let server = start(&fake).await;
+    let new = "name and text are needed for a new signature. Nothing was changed.";
+    let html = "Give text with html: the plain version goes into plain-text letters. Nothing was changed.";
+    let nothing = "Give what to change. Nothing was changed.";
+    for (arguments, refusal) in [
+        (json!({ "name": "N" }), new),
+        (json!({ "text": "T", "for_new": true }), new),
+        (json!({ "name": "N", "html": "<b>T</b>" }), new),
+        (json!({ "signature": "s1", "html": "<b>T</b>" }), html),
+        (json!({ "signature": "s1", "name": "Work", "html": "<b>T</b>" }), html),
+        (json!({ "signature": "s1" }), nothing),
+        (json!({ "signature": "s1", "html": " " }), nothing),
+    ] {
+        let said = call(&fake, &server, "write_signature", &arguments).await;
+        assert!(said.error, "{arguments}");
+        assert_eq!(said.text, refusal, "{arguments}");
+    }
+    nothing_asked(&fake);
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn a_signature_changed_keeps_what_is_left_out_and_says_when_its_formatting_went() {
+    let fake = Fake::settings(&["a"]);
+    let server = start(&fake).await;
+    let changed = |name: &str, plain: &str| {
+        format!(
+            "Changed the signature \"{name}\" of a@example.org.{plain} To take it back, call undo with action 5.{ROLES}"
+        )
+    };
+    let said = call(
+        &fake,
+        &server,
+        "write_signature",
+        &json!({ "signature": "s2", "for_replies": true }),
+    )
+    .await;
+    assert_eq!(said.text, changed("Short", ""));
+    let said = call(
+        &fake,
+        &server,
+        "write_signature",
+        &json!({ "signature": "s1", "name": "Office" }),
+    )
+    .await;
+    assert_eq!(said.text, changed("Office", ""));
+    let said = call(
+        &fake,
+        &server,
+        "write_signature",
+        &json!({ "signature": "s1", "text": "Ivan" }),
+    )
+    .await;
+    assert_eq!(said.text, changed("Work", " Its formatting is now plain text."));
+    let said = call(
+        &fake,
+        &server,
+        "write_signature",
+        &json!({ "signature": "s1", "text": "Ivan", "html": "<b>Ivan</b>" }),
+    )
+    .await;
+    assert_eq!(said.text, changed("Work", ""));
+    let said = call(
+        &fake,
+        &server,
+        "write_signature",
+        &json!({ "name": "Team", "text": "Ivan" }),
+    )
+    .await;
+    assert_eq!(
+        said.text,
+        format!(
+            "Added the signature \"Team\" to a@example.org. Its id is s3. To take it back, call undo with action 5.{ROLES}"
+        )
+    );
+    let asked: Vec<_> = fake
+        .signature_writes
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|(_, w)| w.clone())
+        .collect();
+    let changing = |id: &str, name: Option<&str>, text: Option<&str>, html: Option<&str>| SignatureWrite {
+        account_id: "a".into(),
+        id: Some(id.into()),
+        name: name.map(str::to_owned),
+        text: text.map(str::to_owned),
+        html: html.map(str::to_owned),
+        for_new: None,
+        for_replies: None,
+    };
+    assert_eq!(
+        asked[..4],
+        [
+            SignatureWrite {
+                for_replies: Some(true),
+                ..changing("s2", None, None, None)
+            },
+            changing("s1", Some("Office"), None, None),
+            changing("s1", None, Some("Ivan"), None),
+            changing("s1", None, Some("Ivan"), Some("<b>Ivan</b>")),
+        ]
+    );
+    server.stop().await;
+}
+
+#[tokio::test]
 async fn a_rule_needs_a_part_known_values_and_an_address() {
     let fake = Fake::settings(&["a"]);
     let server = start(&fake).await;
@@ -271,8 +380,8 @@ async fn a_signature_written_or_deleted_names_the_undo_and_is_journaled() {
             SignatureWrite {
                 account_id: "b".into(),
                 id: None,
-                name: "Team".into(),
-                text: "Ivan\nTeam".into(),
+                name: Some("Team".into()),
+                text: Some("Ivan\nTeam".into()),
                 html: None,
                 for_new: Some(true),
                 for_replies: None,

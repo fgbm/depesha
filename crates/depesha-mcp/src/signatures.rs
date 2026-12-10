@@ -16,19 +16,20 @@ const TEXT_MOST: usize = 5_000;
 const HTML_MOST: usize = 50_000;
 const PREVIEW: usize = 200;
 const PICTURES_DROPPED: &str = "Pictures that are not inline PNG, GIF, JPEG or WebP were removed.";
+const PLAIN_NOW: &str = "Its formatting is now plain text.";
 
 #[derive(Deserialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
 pub struct WriteSignatureArgs {
     /// The id, address or name of a mailbox from list_mailboxes. May be left out when you have one mailbox.
     pub mailbox: Option<String>,
-    /// The id of a signature to replace, as read_settings gives it. Left out, a new signature is added.
+    /// The id of a signature to change, as read_settings gives it. Left out, a new signature is added.
     pub signature: Option<String>,
-    /// The name the user sees in the list of signatures, up to 100 characters.
-    pub name: String,
-    /// The signature as plain text, up to 5000 characters: letters in plain text and Markdown get it.
-    pub text: String,
-    /// The signature as HTML for HTML letters, up to 50000 characters: formatting, paragraphs, lists, links and inline PNG, GIF, JPEG or WebP pictures; the rest is removed. Left out, it is made from text.
+    /// The name the user sees in the list of signatures, up to 100 characters. Needed for a new signature; left out, a changed one keeps its name.
+    pub name: Option<String>,
+    /// The signature as plain text, up to 5000 characters: letters in plain text and Markdown get it. Needed for a new signature; left out, a changed one keeps its text and its HTML. read_settings shows only the start of a text: do not give that back as text.
+    pub text: Option<String>,
+    /// The signature as HTML for HTML letters, up to 50000 characters: formatting, paragraphs, lists, links and inline PNG, GIF, JPEG or WebP pictures; the rest is removed. Only with text. Left out when text is given, it is made from text and the formatting becomes plain text.
     pub html: Option<String>,
     /// true: new letters of the mailbox get this signature. false: they no longer get it. Left out: no change, but a new signature becomes the one of new letters when the mailbox has none.
     pub for_new: Option<bool>,
@@ -145,7 +146,8 @@ fn roles(done: &SignatureDone) -> String {
     )
 }
 
-fn answer(done: &SignatureDone, email: &str) -> String {
+// `plain`: the HTML of a changed signature was made from its text.
+fn answer(done: &SignatureDone, email: &str, plain: bool) -> String {
     let name = letters::field(&done.name);
     let mut out = match done.change {
         None => "Nothing changed: the signature already is so.".to_owned(),
@@ -156,6 +158,10 @@ fn answer(done: &SignatureDone, email: &str) -> String {
         Some(SignatureChange::Changed) => format!("Changed the signature \"{name}\" of {email}."),
         Some(SignatureChange::Deleted) => format!("Deleted the signature \"{name}\" of {email}."),
     };
+    if plain && done.change == Some(SignatureChange::Changed) {
+        out.push(' ');
+        out.push_str(PLAIN_NOW);
+    }
     if done.pictures_dropped {
         out.push(' ');
         out.push_str(PICTURES_DROPPED);
@@ -169,7 +175,7 @@ fn answer(done: &SignatureDone, email: &str) -> String {
 }
 
 impl Env {
-    fn settled(&self, account_id: &str, done: &SignatureDone) -> Out {
+    fn settled(&self, account_id: &str, done: &SignatureDone, plain: bool) -> Out {
         let email = self.email_of(account_id);
         if let Some(change) = done.change {
             self.note.action(done.action);
@@ -179,15 +185,27 @@ impl Env {
                 change,
             });
         }
-        text(answer(done, &letters::field(&email)))
+        text(answer(done, &letters::field(&email), plain))
     }
 
     pub async fn write_signature(&self, args: WriteSignatureArgs) -> Out {
-        let name = clean_name(&args.name)?;
-        let text_of = clean_text(&args.text)?;
-        let html = given_html(args.html)?;
-        let account_id = self.mailbox_of_new(args.mailbox.as_deref())?;
         let id = args.signature.map(|id| id.trim().to_owned());
+        let name = args.name.as_deref().map(clean_name).transpose()?;
+        let text_of = args.text.as_deref().map(clean_text).transpose()?;
+        let html = given_html(args.html)?;
+        if id.is_none() && (name.is_none() || text_of.is_none()) {
+            return Err(refused("name and text are needed for a new signature."));
+        }
+        if html.is_some() && text_of.is_none() {
+            return Err(refused(
+                "Give text with html: the plain version goes into plain-text letters.",
+            ));
+        }
+        if name.is_none() && text_of.is_none() && args.for_new.is_none() && args.for_replies.is_none() {
+            return Err(refused("Give what to change."));
+        }
+        let plain = id.is_some() && text_of.is_some() && html.is_none();
+        let account_id = self.mailbox_of_new(args.mailbox.as_deref())?;
         self.note.mailbox(&account_id);
         let write = SignatureWrite {
             account_id: account_id.clone(),
@@ -199,7 +217,7 @@ impl Env {
             for_replies: args.for_replies,
         };
         let done = self.host.write_signature(&self.grant, write).await?;
-        self.settled(&account_id, &done)
+        self.settled(&account_id, &done, plain)
     }
 
     pub async fn delete_signature(&self, args: DeleteSignatureArgs) -> Out {
@@ -207,7 +225,7 @@ impl Env {
         let id = args.signature.trim().to_owned();
         self.note.mailbox(&account_id);
         let done = self.host.delete_signature(&self.grant, account_id.clone(), id).await?;
-        self.settled(&account_id, &done)
+        self.settled(&account_id, &done, false)
     }
 }
 
@@ -248,7 +266,7 @@ mod tests {
             replies: Some("Short".into()),
         };
         assert_eq!(
-            answer(&added, "a@x.org"),
+            answer(&added, "a@x.org", false),
             "Added the signature \"Team\" to a@x.org. Its id is s3. Pictures that are not inline PNG, GIF, JPEG or \
              WebP were removed. To take it back, call undo with action 5. Now new letters get \"Team\" and replies \
              get \"Short\"."
@@ -261,7 +279,7 @@ mod tests {
             ..SignatureDone::default()
         };
         assert_eq!(
-            answer(&deleted, "a@x.org"),
+            answer(&deleted, "a@x.org", true),
             "Deleted the signature \"Work\" of a@x.org. To take it back, call undo with action 6. Now new letters \
              get no signature and replies get no signature."
         );
@@ -273,8 +291,18 @@ mod tests {
             ..SignatureDone::default()
         };
         assert_eq!(
-            answer(&same, "a@x.org"),
+            answer(&same, "a@x.org", true),
             "Nothing changed: the signature already is so. Now new letters get \"Work\" and replies get \"Work\"."
+        );
+        let changed = SignatureDone {
+            action: Some(7),
+            change: Some(SignatureChange::Changed),
+            ..same
+        };
+        assert_eq!(
+            answer(&changed, "a@x.org", true),
+            "Changed the signature \"Work\" of a@x.org. Its formatting is now plain text. To take it back, call undo \
+             with action 7. Now new letters get \"Work\" and replies get \"Work\"."
         );
     }
 

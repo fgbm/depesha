@@ -495,7 +495,7 @@ impl Host for Fake {
             .as_ref()
             .map_or(Ok(None), |id| self.signature_named(&write.account_id, id).map(Some));
         let answer = self.signature_done.lock().unwrap().clone().unwrap_or_else(|| {
-            known.map(|_| SignatureDone {
+            known.map(|stored| SignatureDone {
                 action: Some(5),
                 change: Some(if write.id.is_some() {
                     SignatureChange::Changed
@@ -503,7 +503,7 @@ impl Host for Fake {
                     SignatureChange::Added
                 }),
                 id: write.id.clone().unwrap_or_else(|| "s3".into()),
-                name: write.name.clone(),
+                name: write.name.clone().or(stored).unwrap_or_default(),
                 ..roles()
             })
         });

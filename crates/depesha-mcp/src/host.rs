@@ -56,8 +56,8 @@ pub trait Host: Send + Sync + 'static {
     fn settings(&self, client: &Grant) -> BoxFuture<Result<SettingsView, String>>;
     /// Applies a change the server has checked, all of it or nothing, and answers what really changed.
     fn change_settings(&self, client: &Grant, change: SettingsChange) -> BoxFuture<Result<SettingsDone, String>>;
-    /// Adds or replaces a signature of a mailbox the server has checked, and answers what really changed; an id the
-    /// mailbox does not have is refused with `no_signature`.
+    /// Adds a signature to a mailbox the server has checked, or changes one keeping what the write leaves out, and
+    /// answers what really changed; an id the mailbox does not have is refused with `no_signature`.
     fn write_signature(&self, client: &Grant, write: SignatureWrite) -> BoxFuture<Result<SignatureDone, String>>;
     /// Deletes a signature by its mailbox and id, moving its roles as the window does; an id the mailbox does not have
     /// is refused with `no_signature`.
@@ -114,15 +114,17 @@ pub struct RuleView {
     pub view: String,
 }
 
-/// A signature to add or replace, with its text checked and its HTML not yet cleaned.
+/// A signature to add or change, with its name and text checked and its HTML not yet cleaned.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SignatureWrite {
     pub account_id: String,
-    /// The signature to replace; `None` adds one.
+    /// The signature to change; `None` adds one.
     pub id: Option<String>,
-    pub name: String,
-    pub text: String,
-    /// As the agent gave it; `None` makes it from `text`.
+    /// `None` keeps the name of the signature changed; the server gives it for a new one.
+    pub name: Option<String>,
+    /// `None` keeps the text and the HTML of the signature changed; the server gives it for a new one.
+    pub text: Option<String>,
+    /// As the agent gave it, and only with `text`; `None` makes it from `text`.
     pub html: Option<String>,
     /// `Some(true)` gives the signature this role, `Some(false)` takes the role from it when it has it.
     pub for_new: Option<bool>,
