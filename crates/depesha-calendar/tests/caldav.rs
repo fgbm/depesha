@@ -43,7 +43,8 @@ struct Fake {
     root: Option<(u16, String)>,
     /// Requests to this path, or every request when none, are answered with this status.
     refuse: Option<(u16, Option<&'static str>)>,
-    /// The body of a refused request.
+    /// The body of a refused request; `{authorization}` in it stands for the request's
+    /// `Authorization`, as a server that echoes the request back.
     refusal: &'static str,
     /// How many requests a connection answers; it drops the next one unanswered, as a server
     /// whose keep-alive ran out just as the request came. No limit when none.
@@ -166,7 +167,8 @@ fn answer(fake: &Fake, req: &Request) -> (u16, String, String) {
     if let Some((status, at)) = fake.refuse
         && at.is_none_or(|at| at == req.path)
     {
-        return (status, none(), fake.refusal.to_owned());
+        let echoed = req.authorization.as_deref().unwrap_or_default();
+        return (status, none(), fake.refusal.replace("{authorization}", echoed));
     }
     let first = fake.requests.is_empty();
     if fake.garbled && first {
@@ -496,7 +498,8 @@ async fn a_403_refuses_the_login_of_a_password_but_not_of_a_bearer() {
     }
 }
 
-// What Google answers when the project of the OAuth client has the CalDAV API off.
+// What Google answers when the project of the OAuth client has the CalDAV API off, with the
+// request's `Authorization` echoed in a field of its own.
 const GOOGLE_API_OFF: &str = r#"{
   "error": {
     "code": 403,
@@ -506,7 +509,8 @@ const GOOGLE_API_OFF: &str = r#"{
         "message": "CalDAV API has not been used in project 123456789012 before or it is disabled.",
         "domain": "usageLimits",
         "reason": "accessNotConfigured",
-        "extendedHelp": "https://console.developers.google.com"
+        "extendedHelp": "https://console.developers.google.com",
+        "debugInfo": "{authorization}"
       }
     ],
     "status": "PERMISSION_DENIED"
@@ -535,11 +539,12 @@ async fn a_refusal_under_a_bearer_says_the_reason_google_gives() {
 
     let (_, got) = calendars_as(&bearer, |f| {
         f.refuse = Some((403, None));
-        f.refusal = "<html><body><h1>403 Forbidden</h1></body></html>";
+        f.refusal = "<html><body><h1>403 Forbidden</h1><p>{authorization}</p></body></html>";
     })
     .await;
     let e = got.unwrap_err();
     assert!(bare_refusal(&e, 403), "{e}");
+    assert!(!e.to_string().contains("ya29"), "{e}");
 }
 
 #[tokio::test]

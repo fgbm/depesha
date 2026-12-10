@@ -33,6 +33,10 @@ pub struct Event {
     /// The CalDAV href or the EWS folder id of the calendar the meeting comes from, as given to
     /// [`caldav::CalDav::events`] or [`ews::events`].
     pub calendar: Option<String>,
+    /// The version of the meeting, its iCalendar `SEQUENCE`; none when the server gives none. Only
+    /// the check of cancelling letters reads it, so the plugin is not sent it.
+    #[serde(skip)]
+    pub sequence: Option<u32>,
 }
 
 /// What the mailbox's owner is to the meeting: its organizer, or what they answered the invitation with.

@@ -268,6 +268,8 @@ pub struct Entry {
     pub added: Vec<Wall>,
     /// `DURATION` as the file writes it, for a meeting without `DTEND`.
     pub duration: Option<String>,
+    /// `SEQUENCE`; none when the file has none, where `meeting.sequence` is 0.
+    pub sequence: Option<u32>,
     zone: Option<Zone>,
 }
 
@@ -404,10 +406,10 @@ pub fn from_message(raw: &[u8]) -> Option<Notice> {
     of_message(&msg)
 }
 
-/// The method of a letter's calendar and the `UID` of the meeting it is about as a whole: a single
-/// meeting or a series. A letter about one occurrence only (`RECURRENCE-ID`) has none, though it
-/// carries the series' `UID`.
-pub fn series_uid(raw: &[u8]) -> Option<(Method, String)> {
+/// The method of a letter's calendar and the meeting it is about as a whole: a single meeting or a
+/// series. A letter about one occurrence only (`RECURRENCE-ID`) has none, though it carries the
+/// series' `UID`.
+pub fn series(raw: &[u8]) -> Option<(Method, Meeting)> {
     let msg = MessageParser::default().parse(raw)?;
     let (text, _) = calendar_text(&msg)?;
     let lines = logical_lines(text.as_bytes());
@@ -417,7 +419,13 @@ pub fn series_uid(raw: &[u8]) -> Option<(Method, String)> {
         .iter()
         .filter(|props| !props.iter().any(|line| line.name.eq_ignore_ascii_case("RECURRENCE-ID")))
         .find_map(|props| meeting_of(props, &walk.zones))?;
-    Some((walk.method, series.uid?))
+    Some((walk.method, series))
+}
+
+/// The method of [`series`] and the `UID` of its meeting.
+pub fn series_uid(raw: &[u8]) -> Option<(Method, String)> {
+    let (method, meeting) = series(raw)?;
+    Some((method, meeting.uid?))
 }
 
 /// Whether the part is a calendar of the letter, and whether it came as a file of it — a name
@@ -973,6 +981,7 @@ fn entry_of(props: &[Line<'_>], zones: &[Zone]) -> Option<Entry> {
         except: listed("EXDATE"),
         added: listed("RDATE"),
         duration: raw("DURATION"),
+        sequence: raw("SEQUENCE").and_then(|value| value.parse().ok()),
         zone,
     })
 }

@@ -6,13 +6,14 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
 use chrono::{DateTime, Datelike, Local, MappedLocalTime, Months, NaiveDate, TimeDelta, TimeZone, Utc};
-use depesha_calendar::Event;
 use depesha_calendar::caldav::{self, Auth, CalDav, Calendar};
+use depesha_calendar::{Event, Mine};
 use depesha_core::account::{Account, OAuthProvider};
 use depesha_core::calendar::Wall;
 use depesha_core::ews::Session;
 use depesha_core::mail::Conn;
 use depesha_core::oauth::{self, Access, OAuthClient};
+use depesha_core::store::Store;
 use depesha_core::{Error, ErrorKind, Say, mailbox_tag};
 use serde::Serialize;
 use serde_json::Value;
@@ -230,7 +231,7 @@ pub async fn events(state: &Arc<AppState>, from: i64, to: i64) -> CmdResult<Span
     let (mailboxes, begun) = sources(state).await;
     let (mut span, refused_changed) = ask_all(&state.calendar, mailboxes, &begun, from, to, |_| true).await;
     tell_refused(state, refused_changed);
-    cancel_by_letters(state, &mut span.events).await;
+    cancel_by_letters(&state.store, &mut span.events).await;
     Ok(span)
 }
 
@@ -246,19 +247,19 @@ pub async fn background_events(
     let (mailboxes, begun) = sources(state).await;
     let (mut span, refused_changed) = ask_background(&state.calendar, mailboxes, &begun, from, to, running).await;
     tell_refused(state, refused_changed);
-    cancel_by_letters(state, &mut span.events).await;
+    cancel_by_letters(&state.store, &mut span.events).await;
     Ok(span)
 }
 
 // A meeting is cancelled when its server says so, else when the newest letter about its UID in
 // its mailbox is a cancellation: Exchange may leave a cancelled meeting unmarked. The cache is read
 // off the runtime. When the read fails, the meetings stay as their servers gave them.
-async fn cancel_by_letters(state: &Arc<AppState>, events: &mut [Event]) {
+async fn cancel_by_letters(store: &Arc<Store>, events: &mut [Event]) {
     let open = open_uids(events);
     if open.is_empty() {
         return;
     }
-    let store = state.store.clone();
+    let store = store.clone();
     let found = tokio::task::spawn_blocking(move || {
         open.into_iter()
             .filter_map(|(account_id, uids)| {
@@ -287,10 +288,12 @@ async fn cancel_by_letters(state: &Arc<AppState>, events: &mut [Event]) {
     }
 }
 
-// The UIDs of the meetings their server does not call cancelled, by mailbox id.
+// The UIDs of the meetings their server does not call cancelled, by mailbox id. For the organizer
+// only the server tells whether the meeting is on: a cancellation sent to one removed attendee
+// carries the meeting's UID too.
 fn open_uids(events: &[Event]) -> HashMap<String, HashSet<String>> {
     let mut open: HashMap<String, HashSet<String>> = HashMap::new();
-    for e in events.iter().filter(|e| !e.cancelled) {
+    for e in events.iter().filter(|e| !e.cancelled && e.mine != Mine::Organizer) {
         if let Some(uid) = &e.uid {
             open.entry(e.account_id.clone()).or_default().insert(uid.clone());
         }
@@ -298,13 +301,17 @@ fn open_uids(events: &[Event]) -> HashMap<String, HashSet<String>> {
     open
 }
 
-// `cancelled` holds, by mailbox id, the UIDs whose newest letter there is a cancellation.
-fn mark_cancelled(events: &mut [Event], cancelled: &HashMap<String, HashSet<String>>) {
+// `cancelled` holds, by mailbox id, the UIDs whose newest letter there is a cancellation, with that
+// letter's iCalendar `SEQUENCE`, a version number. A cancellation of an older version than the
+// server's does not cancel a re-invitation whose letter is gone. One of the same version does: the
+// server may have taken the cancellation without flagging the meeting.
+fn mark_cancelled(events: &mut [Event], cancelled: &HashMap<String, HashMap<String, u32>>) {
     for e in events {
         let by_letter = e
             .uid
             .as_ref()
-            .is_some_and(|uid| cancelled.get(&e.account_id).is_some_and(|uids| uids.contains(uid)));
+            .and_then(|uid| cancelled.get(&e.account_id)?.get(uid))
+            .is_some_and(|&version| e.sequence.is_none_or(|held| version >= held));
         e.cancelled |= by_letter;
     }
 }
@@ -1062,7 +1069,6 @@ mod tests {
     use std::time::Duration;
 
     use chrono::{FixedOffset, NaiveDateTime};
-    use depesha_calendar::Mine;
     use depesha_core::account::{AuthMethod, Credentials, EwsConfig};
     use depesha_core::tls::CertProblem;
     use serde_json::json;
@@ -1242,6 +1248,7 @@ mod tests {
             mine: Mine::Unknown,
             cancelled: false,
             calendar: None,
+            sequence: None,
         }
     }
 
@@ -1276,6 +1283,25 @@ mod tests {
         );
     }
 
+    /// Removing one attendee sends them a cancellation of the meeting's `UID`, and its copy lands
+    /// in the organizer's Sent.
+    #[test]
+    fn the_letters_are_not_asked_of_the_organizer_s_own_meeting() {
+        let mine = Event {
+            mine: Mine::Organizer,
+            ..with_uid("a", "1", Some("mine@x"), false)
+        };
+        let events = [mine, with_uid("a", "2", Some("theirs@x"), false)];
+        assert_eq!(
+            open_uids(&events),
+            HashMap::from([("a".to_owned(), uids(&["theirs@x"]))])
+        );
+    }
+
+    fn marks(events: &[Event]) -> Vec<(&str, bool)> {
+        events.iter().map(|e| (e.id.as_str(), e.cancelled)).collect()
+    }
+
     /// The letters of one mailbox say nothing of another's meeting with the same `UID`.
     #[test]
     fn a_meeting_is_cancelled_by_the_letters_of_its_own_mailbox() {
@@ -1286,10 +1312,10 @@ mod tests {
             with_uid("a", "bare", None, false),
             with_uid("a", "said", Some("said@x"), true),
         ];
-        mark_cancelled(&mut events, &HashMap::from([("a".to_owned(), uids(&["gone@x"]))]));
-        let marks: Vec<(&str, bool)> = events.iter().map(|e| (e.id.as_str(), e.cancelled)).collect();
+        let cancelled = HashMap::from([("a".to_owned(), HashMap::from([("gone@x".to_owned(), 0)]))]);
+        mark_cancelled(&mut events, &cancelled);
         assert_eq!(
-            marks,
+            marks(&events),
             [
                 ("held", false),
                 ("gone", true),
@@ -1298,6 +1324,90 @@ mod tests {
                 ("said", true)
             ]
         );
+    }
+
+    /// A re-invitation after the cancellation may have gone to Trash with its body.
+    #[test]
+    fn a_cancellation_of_an_older_version_leaves_the_meeting_held() {
+        let of = |id: &str, uid: &str, sequence: Option<u32>| Event {
+            sequence,
+            ..with_uid("a", id, Some(uid), false)
+        };
+        let mut events = [
+            of("newer", "one@x", Some(2)),
+            of("same", "two@x", Some(2)),
+            of("unknown", "three@x", None),
+        ];
+        let versions = HashMap::from([
+            ("one@x".to_owned(), 1),
+            ("two@x".to_owned(), 2),
+            ("three@x".to_owned(), 1),
+        ]);
+        mark_cancelled(&mut events, &HashMap::from([("a".to_owned(), versions)]));
+        assert_eq!(marks(&events), [("newer", false), ("same", true), ("unknown", true)]);
+    }
+
+    /// A letter of `account` in its inbox with a calendar of `method` about the meeting `uid`.
+    fn cached(store: &Store, account: &str, n: u32, method: &str, uid: &str) {
+        use depesha_core::domain::{Flags, Folder, FolderRole};
+        use depesha_core::message::Summary;
+        use depesha_core::store::NewMessage;
+
+        let inbox = Folder {
+            name: "INBOX".into(),
+            display_name: "INBOX".into(),
+            delimiter: Some("/".into()),
+            role: Some(FolderRole::Inbox),
+            selectable: true,
+            hidden: false,
+        };
+        store.replace_folders(account, &[inbox]).unwrap();
+        let summary = Summary {
+            message_id: Some(format!("m{n}@x")),
+            subject: "Встреча".into(),
+            date: Some(1_000 * i64::from(n)),
+            ..Summary::default()
+        };
+        let id = store
+            .insert_message(
+                account,
+                "INBOX",
+                &NewMessage {
+                    uid: n,
+                    summary: &summary,
+                    fallback_date: 1_000,
+                    size: 1,
+                    flags: Flags::default(),
+                    keywords: Vec::new(),
+                },
+            )
+            .unwrap();
+        let raw = format!(
+            "From: boss@example.org\r\nTo: me@example.org\r\nSubject: Встреча\r\nMIME-Version: 1.0\r\n\
+             Content-Type: text/calendar; charset=utf-8; method={method}\r\n\r\n\
+             BEGIN:VCALENDAR\r\nVERSION:2.0\r\nMETHOD:{method}\r\nBEGIN:VEVENT\r\nUID:{uid}\r\n\
+             SEQUENCE:1\r\nSUMMARY:Встреча\r\nDTSTART:20261209T090000Z\r\nDTEND:20261209T100000Z\r\n\
+             END:VEVENT\r\nEND:VCALENDAR\r\n"
+        );
+        store.save_body(id, raw.as_bytes(), "").unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_cancelling_letter_in_the_cache_cancels_the_meeting() {
+        let store = Store::open_in_memory().unwrap();
+        cached(&store, "a", 1, "REQUEST", "gone@x");
+        cached(&store, "a", 2, "CANCEL", "gone@x");
+        cached(&store, "a", 3, "REQUEST", "held@x");
+        let mut events = [
+            with_uid("a", "gone", Some("gone@x"), false),
+            with_uid("a", "held", Some("held@x"), false),
+            Event {
+                sequence: Some(2),
+                ..with_uid("a", "again", Some("gone@x"), false)
+            },
+        ];
+        cancel_by_letters(&Arc::new(store), &mut events).await;
+        assert_eq!(marks(&events), [("gone", true), ("held", false), ("again", false)]);
     }
 
     fn busy() -> Error {

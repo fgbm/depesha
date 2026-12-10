@@ -184,6 +184,7 @@ impl Object<'_> {
             mine: mine(m, self.me),
             cancelled: m.cancelled,
             calendar: None,
+            sequence: entry.sequence,
         });
     }
 

@@ -1,13 +1,13 @@
-//! The meeting a cached letter invites to or cancels, by the meeting's `UID`, and which of the two
-//! it does: the calendar answers a meeting through the letter that brought it, and knows a meeting
-//! as cancelled by its newest letter. The table and its `cancels` are made at open, as `snippets`
-//! is, so `user_version` does not move and an older Depesha still opens the cache. Bodies that an
-//! older Depesha saves after the backfill is done get no row, or one read as an invitation, until
-//! they are saved again.
+//! The meeting a cached letter invites to or cancels, by the meeting's `UID`, which of the two it
+//! does and the version (`SEQUENCE`) it is about: the calendar answers a meeting through the letter
+//! that brought it, and knows a meeting as cancelled by its newest letter. The table, its `cancels`
+//! and its `sequence` are made at open, as `snippets` is, so `user_version` does not move and an
+//! older Depesha still opens the cache. Bodies that an older Depesha saves behind the backfill's
+//! cursor get no row, or one read as an invitation of version 0, until they are saved again.
 //!
 //! A row goes with its letter: the foreign key cascades.
 
-use std::collections::HashSet;
+use std::collections::HashMap;
 
 use rusqlite::{Connection, OptionalExtension, params};
 
@@ -19,19 +19,21 @@ pub(super) const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS meeting_uids (
     message_id INTEGER PRIMARY KEY REFERENCES messages (id) ON DELETE CASCADE,
     uid        TEXT NOT NULL,
-    cancels    INTEGER NOT NULL DEFAULT 0
+    cancels    INTEGER NOT NULL DEFAULT 0,
+    sequence   INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS meeting_uids_by_uid ON meeting_uids (uid);";
 
 // The backfill's mark in `backfills`. The rows 0.9.0 wrote under its mark `meeting_uids` do not
-// say which letter cancels, so the backfill runs once more under a name of its own.
+// say which letter cancels nor its version, so the backfill runs once more under a name of its own.
 const BACKFILL: &str = "meeting_methods";
 const BACKFILL_0_9_0: &str = "meeting_uids";
 
 pub(super) fn schema(conn: &Connection) -> Result<()> {
     conn.execute_batch(SCHEMA)?;
-    // The table of 0.9.0 has no `cancels`.
+    // The table of 0.9.0 has neither.
     add_column(conn, "meeting_uids", "cancels", "INTEGER NOT NULL DEFAULT 0")?;
+    add_column(conn, "meeting_uids", "sequence", "INTEGER NOT NULL DEFAULT 0")?;
     Ok(())
 }
 
@@ -48,26 +50,41 @@ fn may_hold_calendar(raw: &[u8]) -> bool {
         .any(|mark| raw.windows(mark.len()).any(|w| w.eq_ignore_ascii_case(mark.as_bytes())))
 }
 
-/// The `UID` of the meeting or series the letter invites to or cancels, with which of the two it
-/// does. A reply carries the same `UID` and is left out: the reader's own answer in Sent would
-/// otherwise stand for the meeting. So is a letter about one occurrence of a series: the grid would
-/// answer only that occurrence from the card of any other.
-pub(super) fn uid_of(raw: &[u8]) -> Option<(Method, String)> {
+/// The row of a letter about a meeting.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct About {
+    pub(super) uid: String,
+    pub(super) cancels: bool,
+    pub(super) sequence: u32,
+}
+
+/// The meeting or series the letter invites to or cancels. A reply carries the same `UID` and is
+/// left out: the reader's own answer in Sent would otherwise stand for the meeting. So is a letter
+/// about one occurrence of a series: the grid would answer only that occurrence from the card of
+/// any other.
+pub(super) fn uid_of(raw: &[u8]) -> Option<About> {
     if !may_hold_calendar(raw) {
         return None;
     }
-    let (method, uid) = crate::calendar::series_uid(raw)?;
-    matches!(method, Method::Request | Method::Cancel).then_some((method, uid))
+    let (method, meeting) = crate::calendar::series(raw)?;
+    if !matches!(method, Method::Request | Method::Cancel) {
+        return None;
+    }
+    Some(About {
+        uid: meeting.uid?,
+        cancels: method == Method::Cancel,
+        sequence: meeting.sequence,
+    })
 }
 
 /// Keeps the meeting of a letter, or drops the row of a letter with none. A letter gone meanwhile
 /// gets no row.
-pub(super) fn save(conn: &Connection, id: i64, meeting: Option<&(Method, String)>) -> Result<()> {
+pub(super) fn save(conn: &Connection, id: i64, meeting: Option<&About>) -> Result<()> {
     match meeting {
-        Some((method, uid)) => conn.execute(
-            "INSERT OR REPLACE INTO meeting_uids (message_id, uid, cancels)
-             SELECT ?1, ?2, ?3 WHERE EXISTS (SELECT 1 FROM messages WHERE id = ?1)",
-            params![id, uid, *method == Method::Cancel],
+        Some(about) => conn.execute(
+            "INSERT OR REPLACE INTO meeting_uids (message_id, uid, cancels, sequence)
+             SELECT ?1, ?2, ?3, ?4 WHERE EXISTS (SELECT 1 FROM messages WHERE id = ?1)",
+            params![id, about.uid, about.cancels, about.sequence],
         )?,
         None => conn.execute("DELETE FROM meeting_uids WHERE message_id = ?1", [id])?,
     };
@@ -95,20 +112,24 @@ pub(super) fn letter(conn: &Connection, account_id: &str, uid: &str) -> Result<O
         .optional()?)
 }
 
-/// Of the meetings `uids`, those whose newest letter in the mailbox, in any folder, cancels them. Of
-/// two letters at one moment the invitation stands: a meeting shown as cancelled by mistake is
+/// Of the meetings `uids`, those whose newest letter received in the mailbox cancels them, with that
+/// letter's `SEQUENCE`. Trash and the archive count. Sent holds the organizer's own copy of a
+/// cancellation to one attendee, and drafts and junk are no word of the organizer, so they do not.
+/// Of two letters at one moment the invitation stands: a meeting shown as cancelled by mistake is
 /// missed, one shown as held by mistake costs only a look.
-pub(super) fn cancelled(conn: &Connection, account_id: &str, uids: &[&str]) -> Result<HashSet<String>> {
+pub(super) fn cancelled(conn: &Connection, account_id: &str, uids: &[&str]) -> Result<HashMap<String, u32>> {
     let mut stmt = conn.prepare_cached(
-        "SELECT uid FROM (
-             SELECT u.uid, u.cancels,
+        "SELECT uid, sequence FROM (
+             SELECT u.uid, u.cancels, u.sequence,
                     ROW_NUMBER() OVER (PARTITION BY u.uid ORDER BY m.date DESC, u.cancels, m.id DESC) AS newest
              FROM meeting_uids u JOIN messages m ON m.id = u.message_id
              WHERE u.uid IN (SELECT value FROM json_each(?2)) AND m.account_id = ?1
+               AND m.folder NOT IN
+                   (SELECT name FROM folders WHERE account_id = ?1 AND role IN ('sent', 'drafts', 'junk'))
          )
          WHERE newest = 1 AND cancels",
     )?;
-    let rows = stmt.query_map(params![account_id, json_list(uids)], |r| r.get(0))?;
+    let rows = stmt.query_map(params![account_id, json_list(uids)], |r| Ok((r.get(0)?, r.get(1)?)))?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
@@ -138,22 +159,22 @@ pub(super) fn backfill_round(conn: &Connection, cursor: i64, limit: u32) -> Resu
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
-/// Once done, the mark of 0.9.0 is set done too: a 0.9.0 opening the cache would otherwise run its
-/// own backfill and write its rows again without `cancels`.
+/// The mark of 0.9.0 is set done from the first round on: this backfill reads every body anyway,
+/// and a 0.9.0 opening the cache in the middle would run its own and write its rows again without
+/// `cancels` and `sequence`.
 pub(super) fn backfill_mark(conn: &Connection, cursor: i64, done: bool) -> Result<()> {
     let mut mark = conn.prepare_cached("INSERT OR REPLACE INTO backfills (name, cursor, done) VALUES (?1, ?2, ?3)")?;
     mark.execute(params![BACKFILL, cursor, done])?;
-    if done {
-        mark.execute(params![BACKFILL_0_9_0, cursor, true])?;
-    }
+    mark.execute(params![BACKFILL_0_9_0, cursor, true])?;
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashMap;
+
     use rusqlite::params;
 
-    use crate::calendar::Method;
     use crate::domain::{Flags, Folder, FolderRole};
     use crate::message::Summary;
     use crate::store::{NewMessage, Store};
@@ -178,6 +199,8 @@ mod tests {
                     folder("Archive", FolderRole::Archive),
                     folder("Sent", FolderRole::Sent),
                     folder("Drafts", FolderRole::Drafts),
+                    folder("Junk", FolderRole::Junk),
+                    folder("Trash", FolderRole::Trash),
                 ],
             )
             .unwrap();
@@ -449,7 +472,12 @@ mod tests {
     #[test]
     fn a_row_for_a_letter_gone_is_not_written() {
         let store = Store::open_in_memory().unwrap();
-        super::save(&store.conn(), 404, Some(&(Method::Request, "meet@x".to_owned()))).unwrap();
+        let about = super::About {
+            uid: "meet@x".to_owned(),
+            cancels: false,
+            sequence: 0,
+        };
+        super::save(&store.conn(), 404, Some(&about)).unwrap();
         assert_eq!(indexed(&store, 404), None);
     }
 
@@ -461,7 +489,7 @@ mod tests {
     }
 
     fn cancelled(store: &Store, account: &str, uids: &[&str]) -> Vec<String> {
-        let mut found: Vec<String> = store.cancelled_meetings(account, uids).unwrap().into_iter().collect();
+        let mut found: Vec<String> = store.cancelled_meetings(account, uids).unwrap().into_keys().collect();
         found.sort();
         found
     }
@@ -515,6 +543,118 @@ mod tests {
         about(&store, "a", "INBOX", 2, 1_000, "CANCEL", "meet@x");
         about(&store, "a", "INBOX", 1, 1_000, "REQUEST", "meet@x");
         assert!(cancelled(&store, "a", &["meet@x"]).is_empty());
+    }
+
+    /// A re-invitation after the cancellation has a larger `SEQUENCE`: the caller weighs it against
+    /// the meeting the server holds.
+    #[test]
+    fn a_cancellation_comes_with_its_version() {
+        let store = Store::open_in_memory().unwrap();
+        folders(&store, "a");
+        let request = letter(&store, "a", "INBOX", 1, "r@x", 1_000);
+        let cancel = letter(&store, "a", "INBOX", 2, "c@x", 2_000);
+        store
+            .save_body(
+                request,
+                &calendar_letter_of("REQUEST", &event("meet@x", "SEQUENCE:2\r\n")),
+                "",
+            )
+            .unwrap();
+        store
+            .save_body(
+                cancel,
+                &calendar_letter_of("CANCEL", &event("meet@x", "SEQUENCE:3\r\n")),
+                "",
+            )
+            .unwrap();
+        assert_eq!(
+            store.cancelled_meetings("a", &["meet@x"]).unwrap(),
+            HashMap::from([("meet@x".to_owned(), 3)])
+        );
+    }
+
+    /// The backfill keeps the version of what it reads.
+    #[test]
+    fn the_backfill_reads_the_version() {
+        let store = Store::open_in_memory().unwrap();
+        folders(&store, "a");
+        let id = letter(&store, "a", "INBOX", 1, "m1@x", 1_000);
+        old_body(
+            &store,
+            id,
+            &calendar_letter_of("CANCEL", &event("meet@x", "SEQUENCE:4\r\n")),
+        );
+        assert_eq!(store.backfill_meeting_uids(10).unwrap(), (1, true));
+        assert_eq!(
+            store.cancelled_meetings("a", &["meet@x"]).unwrap(),
+            HashMap::from([("meet@x".to_owned(), 4)])
+        );
+    }
+
+    /// The organizer's own copy of a cancellation to one attendee lands in Sent; a draft and junk
+    /// are no word of the organizer.
+    #[test]
+    fn a_cancellation_in_sent_drafts_or_junk_does_not_cancel() {
+        let store = Store::open_in_memory().unwrap();
+        folders(&store, "a");
+        about(&store, "a", "INBOX", 1, 1_000, "REQUEST", "meet@x");
+        for (uid, folder) in [(1, "Sent"), (2, "Drafts"), (3, "Junk")] {
+            about(&store, "a", folder, uid, 2_000 + i64::from(uid), "CANCEL", "meet@x");
+        }
+        assert!(cancelled(&store, "a", &["meet@x"]).is_empty());
+    }
+
+    /// A cancellation put away to Trash or the archive was still received.
+    #[test]
+    fn a_cancellation_in_trash_cancels() {
+        let store = Store::open_in_memory().unwrap();
+        folders(&store, "a");
+        about(&store, "a", "INBOX", 1, 1_000, "REQUEST", "meet@x");
+        about(&store, "a", "Trash", 1, 2_000, "CANCEL", "meet@x");
+        assert_eq!(cancelled(&store, "a", &["meet@x"]), ["meet@x"]);
+    }
+
+    /// 0.9.0 saves a body with `INSERT OR REPLACE` of the two columns it knows.
+    #[test]
+    fn a_row_written_by_0_9_0_neither_cancels_nor_has_a_version() {
+        let store = Store::open_in_memory().unwrap();
+        folders(&store, "a");
+        let id = letter(&store, "a", "INBOX", 1, "m1@x", 1_000);
+        store
+            .conn()
+            .execute(
+                "INSERT OR REPLACE INTO meeting_uids (message_id, uid) VALUES (?1, ?2)",
+                params![id, "meet@x"],
+            )
+            .unwrap();
+        let row: (bool, u32) = store
+            .conn()
+            .query_row(
+                "SELECT cancels, sequence FROM meeting_uids WHERE message_id = ?1",
+                [id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(row, (false, 0));
+    }
+
+    /// A 0.9.0 opened in the middle of the backfill would write its rows again without `cancels`.
+    #[test]
+    fn the_0_9_0_mark_is_done_after_the_first_round() {
+        let store = Store::open_in_memory().unwrap();
+        folders(&store, "a");
+        for uid in 1..=3 {
+            let id = letter(&store, "a", "INBOX", uid, &format!("m{uid}@x"), 1_000);
+            old_body(&store, id, &calendar_letter("CANCEL", "meet@x"));
+        }
+        assert_eq!(store.backfill_meeting_uids(2).unwrap(), (2, false));
+        let old_done: bool = store
+            .conn()
+            .query_row("SELECT done FROM backfills WHERE name = 'meeting_uids'", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert!(old_done);
     }
 
     #[test]

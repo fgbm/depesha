@@ -506,6 +506,25 @@ fn a_moved_occurrence_shows_at_its_new_time_in_and_out_of_the_window() {
 }
 
 #[test]
+fn a_meeting_keeps_its_sequence_and_one_without_has_none() {
+    let text = object(
+        "",
+        &[
+            &[
+                "UID:u1",
+                "SEQUENCE:3",
+                "DTSTART:20261102T100000Z",
+                "DTEND:20261102T110000Z",
+            ],
+            &["UID:u2", "DTSTART:20261103T100000Z", "DTEND:20261103T110000Z"],
+        ],
+    );
+    let found = events(&text, utc(2026, 11, 1), utc(2026, 11, 5));
+    let versions: Vec<(Option<&str>, Option<u32>)> = found.iter().map(|e| (e.uid.as_deref(), e.sequence)).collect();
+    assert_eq!(versions, [(Some("u1"), Some(3)), (Some("u2"), None)]);
+}
+
+#[test]
 fn a_cancelled_occurrence_stays_and_says_it_is_cancelled() {
     let text = moved(&[&[
         "UID:u1",

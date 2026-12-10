@@ -339,6 +339,7 @@ mod tests {
             mine: Mine::Accepted,
             cancelled: false,
             calendar: None,
+            sequence: None,
         }
     }
 

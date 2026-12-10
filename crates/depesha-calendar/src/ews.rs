@@ -14,7 +14,7 @@ use crate::{Event, Mine};
 // Exactly: `IPF.Appointment.Birthday` and the like are calendars of other kinds.
 const CALENDAR_CLASS: &str = "IPF.Appointment";
 
-const FIELDS: [&str; 10] = [
+const FIELDS: [&str; 11] = [
     "item:Subject",
     "calendar:Start",
     "calendar:End",
@@ -25,6 +25,7 @@ const FIELDS: [&str; 10] = [
     "calendar:IsCancelled",
     "calendar:AppointmentState",
     "calendar:UID",
+    "calendar:AppointmentSequenceNumber",
 ];
 
 // The cancelled bit of `AppointmentState`, a bit set (MS-OXOCAL `asfCanceled`). Exchange may set
@@ -163,6 +164,7 @@ fn event(it: Node<'_, '_>, account_id: &str, calendar: &str) -> Option<Event> {
                 .and_then(|s| s.trim().parse::<u32>().ok())
                 .is_some_and(|state| state & CANCELLED != 0),
         calendar: Some(calendar.to_owned()),
+        sequence: text(it, "AppointmentSequenceNumber").and_then(|s| s.trim().parse().ok()),
     })
 }
 

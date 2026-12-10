@@ -15,7 +15,8 @@ pub enum Class {
     Compose,
     /// Trouble that passes: worth another try.
     Transient,
-    /// The other side understood the request and plainly refused it: the phrase needs no frame.
+    /// The other side answered the request with a refusal or an error of its own, which the
+    /// phrase names: it needs no frame.
     Refused,
 }
 
@@ -36,7 +37,7 @@ pub enum Say {
     EwsUnavailable { status: u16 },
     #[error("the calendar server is temporarily unavailable (HTTP {status})")]
     CalendarUnavailable { status: u16 },
-    #[error("the calendar server refused (HTTP {status}){}", colon(.reason.as_deref()))]
+    #[error("the calendar server {} (HTTP {status}){}", answered(.status), colon(.reason.as_deref()))]
     CalendarHttp { status: u16, reason: Option<String> },
     #[error("EWS answered HTTP {status}; check the server address")]
     EwsHttp { status: u16 },
@@ -106,7 +107,7 @@ pub enum Say {
 }
 
 impl Say {
-    /// A refusal of the calendar server, with the reason Google's JSON error body gives, if any.
+    /// An error status of the calendar server, with the reason Google's JSON error body gives, if any.
     pub fn calendar_http(status: u16, body: &str) -> Self {
         Self::CalendarHttp {
             status,
@@ -213,6 +214,23 @@ fn colon(reason: Option<&str>) -> String {
     reason.map(|r| format!(": {r}")).unwrap_or_default()
 }
 
+// Only a 403 is a refusal; a 404 or a 500 is a fault of the address or of the server.
+fn answered(status: &u16) -> &'static str {
+    if *status == 403 {
+        "refused"
+    } else {
+        "answered with an error"
+    }
+}
+
+// Zero-width and bidi marks: they hide or turn round the words around them on the screen.
+fn invisible(c: char) -> bool {
+    matches!(
+        c,
+        '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2069}' | '\u{FEFF}'
+    )
+}
+
 // In characters.
 const REASON_CHARS: usize = 200;
 
@@ -221,7 +239,11 @@ const REASON_CHARS: usize = 200;
 fn google_reason(body: &str) -> Option<String> {
     let answer: serde_json::Value = serde_json::from_str(body).ok()?;
     let message = answer.get("error")?.get("message")?.as_str()?;
-    let flat: String = message.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
+    let flat: String = message
+        .chars()
+        .filter(|&c| !invisible(c))
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
     let line = flat.split_whitespace().collect::<Vec<_>>().join(" ");
     if line.is_empty() {
         return None;
@@ -308,5 +330,34 @@ mod tests {
         ] {
             assert_eq!(reason(other), None, "{other}");
         }
+    }
+
+    #[test]
+    fn only_a_403_is_called_a_refusal() {
+        assert_eq!(
+            Say::calendar_http(403, "").english(),
+            "the calendar server refused (HTTP 403)"
+        );
+        for status in [404, 405, 500] {
+            assert_eq!(
+                Say::calendar_http(status, "").english(),
+                format!("the calendar server answered with an error (HTTP {status})")
+            );
+        }
+        assert_eq!(
+            Say::calendar_http(404, r#"{"error":{"message":"Not found."}}"#).english(),
+            "the calendar server answered with an error (HTTP 404): Not found."
+        );
+    }
+
+    /// Zero-width and bidi marks hide or turn round the words of the reason on the screen.
+    #[test]
+    fn the_reason_loses_its_invisible_marks() {
+        let body = |message: &str| serde_json::json!({ "error": { "message": message } }).to_string();
+        assert_eq!(
+            reason(&body("Calendar\u{200B} access\u{202E} denied\u{FEFF}.\u{2066}")).as_deref(),
+            Some("Calendar access denied.")
+        );
+        assert_eq!(reason(&body("\u{200F}\u{2060}")), None);
     }
 }

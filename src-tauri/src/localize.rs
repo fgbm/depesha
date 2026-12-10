@@ -220,11 +220,15 @@ fn say_ru(say: &Say) -> String {
         Say::EwsEmptyAnswer => "пустой ответ EWS".into(),
         Say::EwsNoFolderRoot => "у ящика нет корня папок".into(),
         Say::CalendarUnavailable { status } => format!("сервер календаря временно недоступен (HTTP {status})"),
-        Say::CalendarHttp { status, reason: None } => format!("сервер календаря отказал (HTTP {status})"),
-        Say::CalendarHttp {
-            status,
-            reason: Some(reason),
-        } => format!("сервер календаря отказал (HTTP {status}): {reason}"),
+        Say::CalendarHttp { status, reason } => {
+            let answered = if *status == 403 {
+                "отказал"
+            } else {
+                "ответил ошибкой"
+            };
+            let reason = reason.as_deref().map(|r| format!(": {r}")).unwrap_or_default();
+            format!("сервер календаря {answered} (HTTP {status}){reason}")
+        }
         Say::SearchCharset { info } => {
             format!("сервер не выполнил поиск по-русски (нет поддержки CHARSET UTF-8): {info}")
         }
@@ -473,8 +477,24 @@ mod tests {
                     status: 404,
                     reason: None,
                 },
-                "the calendar server refused (HTTP 404)",
-                "сервер календаря отказал (HTTP 404)",
+                "the calendar server answered with an error (HTTP 404)",
+                "сервер календаря ответил ошибкой (HTTP 404)",
+            ),
+            (
+                Say::CalendarHttp {
+                    status: 500,
+                    reason: Some(s("Backend Error")),
+                },
+                "the calendar server answered with an error (HTTP 500): Backend Error",
+                "сервер календаря ответил ошибкой (HTTP 500): Backend Error",
+            ),
+            (
+                Say::CalendarHttp {
+                    status: 403,
+                    reason: None,
+                },
+                "the calendar server refused (HTTP 403)",
+                "сервер календаря отказал (HTTP 403)",
             ),
             (
                 Say::CalendarHttp {

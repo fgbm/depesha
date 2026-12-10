@@ -2306,9 +2306,9 @@ impl Store {
         meeting_uids::letter(&self.read(), account_id, uid)
     }
 
-    /// Of the calendar's meetings `uids` of the mailbox, those its newest letter about them cancels;
-    /// see `meeting_uids::cancelled`.
-    pub fn cancelled_meetings(&self, account_id: &str, uids: &[&str]) -> Result<HashSet<String>> {
+    /// Of the calendar's meetings `uids` of the mailbox, those its newest letter about them cancels,
+    /// with that letter's `SEQUENCE`; see `meeting_uids::cancelled`.
+    pub fn cancelled_meetings(&self, account_id: &str, uids: &[&str]) -> Result<HashMap<String, u32>> {
         meeting_uids::cancelled(&self.read(), account_id, uids)
     }
 
@@ -2320,7 +2320,7 @@ impl Store {
         };
         // Bodies are read and parsed outside the writer's lock; the write is one short transaction.
         let found = meeting_uids::backfill_round(&self.read(), cursor, batch)?;
-        let meetings: Vec<(i64, (crate::calendar::Method, String))> = found
+        let meetings: Vec<(i64, meeting_uids::About)> = found
             .iter()
             .filter_map(|(id, raw)| Some((*id, meeting_uids::uid_of(raw.as_deref()?)?)))
             .collect();

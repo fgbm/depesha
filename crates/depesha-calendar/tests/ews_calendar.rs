@@ -324,6 +324,7 @@ async fn asks_the_calendar_for_exactly_the_window_in_utc() {
             "calendar:IsCancelled",
             "calendar:AppointmentState",
             "calendar:UID",
+            "calendar:AppointmentSequenceNumber",
         ]
     );
     assert!(el(&doc, "Restriction").is_none() && el(&doc, "IndexedPageItemView").is_none());
@@ -336,7 +337,7 @@ async fn a_meeting_parses_into_an_event() {
         "2026-12-09T07:00:00Z",
         "2026-12-09T08:30:00Z",
         &format!(
-            "<t:Subject>Планёрка &amp; итоги</t:Subject><t:UID>040000008200E00074C5B7101A82E008</t:UID><t:IsAllDayEvent>false</t:IsAllDayEvent><t:Location>Переговорная 3</t:Location><t:IsCancelled>false</t:IsCancelled><t:MyResponseType>Accept</t:MyResponseType>{}",
+            "<t:Subject>Планёрка &amp; итоги</t:Subject><t:UID>040000008200E00074C5B7101A82E008</t:UID><t:IsAllDayEvent>false</t:IsAllDayEvent><t:Location>Переговорная 3</t:Location><t:IsCancelled>false</t:IsCancelled><t:MyResponseType>Accept</t:MyResponseType><t:AppointmentSequenceNumber>2</t:AppointmentSequenceNumber>{}",
             organizer("Анна Петрова", "anna@corp.example", "SMTP")
         ),
     );
@@ -359,6 +360,7 @@ async fn a_meeting_parses_into_an_event() {
             mine: Mine::Accepted,
             cancelled: false,
             calendar: Some(CALENDAR.into()),
+            sequence: Some(2),
         }]
     );
 }
@@ -492,6 +494,7 @@ async fn a_bare_meeting_parses_with_nones() {
             mine: Mine::Unknown,
             cancelled: false,
             calendar: Some(CALENDAR.into()),
+            sequence: None,
         }]
     );
 }
