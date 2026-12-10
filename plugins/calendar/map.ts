@@ -98,6 +98,9 @@ export function shade(color: string, index: number): string {
   return `light-dark(${mixed(full, nth(SHADES))}, ${mixed(full, nth(DARK_SHADES))})`;
 }
 
+// The grid, the menu «Calendars» and the settings paint a calendar alike.
+export const calendarColor = (accountColor: string, index: number) => shade(safeColor(accountColor), index);
+
 // The local midnights an all-day meeting runs between, `end` the first after it: the ones nearest
 // to its ends, as Exchange gives the midnights of the mailbox's own zone.
 export function allDaySpan(e: Event): { start: number; end: number } {
@@ -170,7 +173,7 @@ export function shown(events: Event[], colorOf: (accountId: string) => string, l
     const time = e.all_day ? "" : short ? clock.format(t.start) : hours(clock, lang, t.start, t.end);
     const classNames = e.cancelled ? ["pale"] : e.mine === "unanswered" ? ["ask"] : [];
     if (short) classNames.push("short");
-    const styles = [`--c: ${shade(safeColor(colorOf(e.account_id)), nth(e))}`];
+    const styles = [`--c: ${calendarColor(colorOf(e.account_id), nth(e))}`];
     const on = layer.get(t);
     const level = Math.min(on?.level ?? 0, LAST_LEVEL);
     if (on?.level === 0) classNames.push("under");

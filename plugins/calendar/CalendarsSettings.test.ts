@@ -288,6 +288,15 @@ describe("the ticks of a connected Exchange mailbox", () => {
     expect(set).toHaveBeenLastCalledWith("hidden", { y: ["/work/"], w: [TEAM.href] });
     expect(ticks(exchange).map((t) => t.checked)).toEqual([true, false]);
   });
+
+  it("follow a calendar shown again and another hidden from the menu «Календари» of the page", async () => {
+    const { set } = await draw({ statuses: [EXCHANGE], settings: { hidden: { w: [TEAM.href] } } });
+    const exchange = row("Работа");
+    expect(ticks(exchange).map((t) => t.checked)).toEqual([true, false]);
+    set("hidden", { w: [OWN.href] });
+    await settle();
+    expect(ticks(exchange).map((t) => t.checked)).toEqual([false, true]);
+  });
 });
 
 describe("the mailbox calendars from the keyboard (2.1 А, 4.1 А)", () => {
@@ -499,8 +508,8 @@ describe("the end of Google's consent (3.1 А)", () => {
 });
 
 describe("a failure after Google's token was kept (3.1 А)", () => {
-  const FORBIDDEN = { kind: "other", message: "сервер ответил непонятно: сервер календаря ответил HTTP 403" };
-  const LIST_FAILED = "Не удалось получить список календарей: сервер ответил непонятно: сервер календаря ответил HTTP 403";
+  const FORBIDDEN = { kind: "other", message: "сервер календаря отказал (HTTP 403)" };
+  const LIST_FAILED = "Не удалось получить список календарей: сервер календаря отказал (HTTP 403)";
 
   it("says the list that did not come under «Подключён», not the access, and does not ask the list again", async () => {
     const calendars = deferred<CalendarOf[]>();

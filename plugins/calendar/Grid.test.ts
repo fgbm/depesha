@@ -22,8 +22,9 @@ import { beside } from "./card";
 import Grid from "./Grid.svelte";
 import { workHoursKey } from "./hours";
 import Page from "./Page.svelte";
-import type { Event, Failed, MeetingLetter, Span, Status, Wall } from "./events";
+import type { CalendarOf, Event, Failed, MeetingLetter, Span, Status, Wall } from "./events";
 import { shade } from "./map";
+import { calendarsKey } from "./page";
 import { followStatus } from "./status.svelte";
 
 // The observers of sizes, kept so a test can tell the page its width changed.
@@ -106,7 +107,7 @@ function fakeContext(given: Given, rows: MessageRow[] = [], letter: LetterOf = a
     t: (text: { ru: string }, params: Record<string, string> = {}) => text.ru.replace(/\{(\w+)\}/g, (m, k) => params[k] ?? m),
     plural: (n: number, forms: { ru: Record<string, string> }) => (forms.ru[new Intl.PluralRules("ru").select(n)] ?? forms.ru.other).replace("{n}", String(n)),
     workTime: () => work.get("now")!,
-    keyTitle: (text: string, id: string) => (id === "calendar.work-hours" ? `${text} (Ctrl+0)` : text),
+    keyTitle: (text: string, id: string) => `${text}${{ "calendar.work-hours": " (Ctrl+0)", "calendar.calendars": " (v)" }[id] ?? ""}`,
     // As the core reads keys: a modifier makes another key.
     isKey: (e: KeyboardEvent, command: string) => command === "core.meeting-answer" && e.key === "y" && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey,
     backend,
@@ -365,7 +366,7 @@ describe("the toggle «Рабочие часы»", () => {
     await open({ events: [], failed: [] });
     sized(800);
     await settle();
-    expect([...target.querySelectorAll(".bar button")].map((b) => b.textContent)).toEqual(["Рабочие часы", "Сегодня", "‹", "›"]);
+    expect([...target.querySelectorAll(".bar button")].map((b) => b.textContent)).toEqual(["Календари", "Рабочие часы", "Сегодня", "‹", "›"]);
     expect(workHours().getAttribute("aria-pressed")).toBe("false");
     expect([slotPx(), hourPx()]).toEqual(["24px", "48px"]);
   });
@@ -449,6 +450,136 @@ describe("the toggle «Рабочие часы»: the window, the working time a
     unmount(shown!);
     shown = undefined;
     expect(key.when?.()).toBe(false);
+  });
+});
+
+// Two folders of the Exchange mailbox «Работа» and a calendar of a Yandex mailbox, in the server's order.
+const CALENDARS: CalendarOf[] = [
+  { account_id: "a", href: "/a/work/", name: "Календарь" },
+  { account_id: "a", href: "/a/projects/", name: "Проекты" },
+  { account_id: "y", href: "/y/home/", name: "Мои события" },
+];
+const BOTH: Status[] = [
+  { account_id: "a", kind: "exchange", state: "ready" },
+  { account_id: "y", kind: "yandex", state: "ready" },
+];
+
+const calendarsButton = () => target.querySelector<HTMLButtonElement>(".bar button[aria-haspopup=menu]")!;
+const calendarsList = () => target.querySelector<HTMLElement>("[role=menu]");
+const items = () => [...target.querySelectorAll<HTMLElement>("[role=menuitemcheckbox]")];
+const item = (name: string) => items().find((i) => i.textContent?.trim() === name)!;
+const ticked = (within: Element) => [...within.querySelectorAll("[role=menuitemcheckbox]")].map((i) => `${i.textContent?.trim()} ${i.getAttribute("aria-checked")}`);
+const groupLabel = (g: Element) => document.getElementById(g.getAttribute("aria-labelledby") ?? "")?.textContent?.trim();
+const dots = (within: Element) => [...within.querySelectorAll<HTMLElement>(".dot")].map((d) => d.style.getPropertyValue("--c"));
+
+describe("the button «Календари»", () => {
+  it("stands first in the bar as a menu button, and says how many calendars of the page are hidden, a stale one not counted", async () => {
+    const { kept } = await open({ events: WEEK, failed: [], calendars: CALENDARS }, { statuses: BOTH });
+    expect(calendarsButton().textContent).toBe("Календари");
+    expect([calendarsButton().getAttribute("aria-expanded"), calendarsButton().getAttribute("aria-disabled")]).toEqual(["false", "false"]);
+    kept.set("hidden", { a: ["/a/projects/", "/a/gone/"] });
+    await settle();
+    expect(calendarsButton().textContent).toBe("Календари · скрыт 1");
+    kept.set("hidden", { a: ["/a/projects/", "/a/gone/"], y: ["/y/home/"] });
+    await settle();
+    expect(calendarsButton().textContent).toBe("Календари · скрыто 2");
+  });
+
+  it("lists the connected mailboxes in a menu, each with its kind and its calendars ticked as shown, in their shades", async () => {
+    const { boxes, colors, kept } = await open({ events: WEEK, failed: [], calendars: CALENDARS }, { statuses: [...BOTH, { account_id: "w", kind: "yandex", state: "needs_password" }] });
+    boxes.set("y", { id: "y", email: "ivan@yandex.ru", display_name: "", label: "Дом" });
+    boxes.set("w", { id: "w", email: "petr@yandex.ru", display_name: "", label: "" });
+    colors.set("y", "#c77d1a");
+    kept.set("hidden", { a: ["/a/projects/"] });
+    await settle();
+    calendarsButton().click();
+    await settle();
+    expect(calendarsButton().getAttribute("aria-expanded")).toBe("true");
+    const groups = [...calendarsList()!.querySelectorAll("[role=group]")];
+    expect(groups.map(groupLabel)).toEqual(["Работа Exchange", "Дом Яндекс"]);
+    expect(groups.map(ticked)).toEqual([["Календарь true", "Проекты false"], ["Мои события true"]]);
+    expect(groups.map(dots)).toEqual([["#3f7cc4", "#3f7cc4", shade("#3f7cc4", 1)], ["#c77d1a", "#c77d1a"]]);
+    expect(groups.map((g) => g.querySelectorAll("[tabindex], button:not([role=menuitemcheckbox])").length)).toEqual([0, 0]);
+  });
+
+  it("hides a calendar on a click on its row, saved, keeps the menu open, and shows it again", async () => {
+    const { backend, kept } = await open({ events: WEEK, failed: [], calendars: CALENDARS });
+    calendarsButton().click();
+    await settle();
+    item("Проекты").click();
+    await settle();
+    expect(kept.get("hidden")).toEqual({ a: ["/a/projects/"] });
+    expect(asked(backend)).toBe(2);
+    expect(calendarsList()).not.toBeNull();
+    expect([item("Проекты").getAttribute("aria-checked"), calendarsButton().textContent]).toEqual(["false", "Календари · скрыт 1"]);
+    item("Проекты").click();
+    await settle();
+    expect(kept.get("hidden")).toEqual({ a: [] });
+    expect([item("Проекты").getAttribute("aria-checked"), calendarsButton().textContent]).toEqual(["true", "Календари"]);
+  });
+
+  it("leaves the count out of a page of one day, whose bar puts the buttons it has no room for on a second row", async () => {
+    const { kept } = await open({ events: [], failed: [], calendars: CALENDARS }, { width: 600 });
+    kept.set("hidden", { a: ["/a/projects/"] });
+    await settle();
+    expect(calendarsButton().textContent).toBe("Календари");
+    const rule = (selector: string, prop: string) => gridRules().find((r) => r.selectorText === selector)?.style.getPropertyValue(prop);
+    expect([rule(".bar", "flex-wrap"), rule("h2", "flex")]).toEqual(["wrap", "1 1 0"]);
+  });
+
+  it("is not available while the page has no calendar, and its key opens nothing", async () => {
+    const { ctx } = await open({ events: [], failed: [] });
+    expect(calendarsButton().getAttribute("aria-disabled")).toBe("true");
+    calendarsButton().click();
+    calendarsKey(ctx).run();
+    await settle();
+    expect([calendarsList(), calendarsButton().getAttribute("aria-expanded")]).toEqual([null, "false"]);
+  });
+});
+
+describe("the button «Календари» from the keyboard", () => {
+  afterEach(() => {
+    delete document.documentElement.dataset.input;
+  });
+
+  it("opens on its key «v» at the button, with the focus on the first calendar, only while the grid is shown", async () => {
+    expect(calendarsKey({} as PluginContext).when?.()).toBe(false);
+    const { ctx } = await open({ events: WEEK, failed: [], calendars: CALENDARS });
+    const key = calendarsKey(ctx);
+    expect(key).toMatchObject({ id: "calendar.calendars", key: "v" });
+    expect([key.title(), key.when?.()]).toEqual(["Календари", true]);
+    document.documentElement.dataset.input = "keyboard";
+    meeting("Созвон")!.focus();
+    key.run();
+    await settle();
+    expect(calendarsList()?.parentElement?.contains(calendarsButton())).toBe(true);
+    expect(document.activeElement).toBe(item("Календарь"));
+    unmount(shown!);
+    shown = undefined;
+    expect(key.when?.()).toBe(false);
+  });
+
+  it("toggles from the keys, which stay in the menu; Esc closes it and gives the focus back to the meeting drawn anew", async () => {
+    const { ctx, kept, colors } = await open({ events: WEEK, failed: [], calendars: CALENDARS });
+    document.documentElement.dataset.input = "keyboard";
+    const was = meeting("Созвон")!;
+    was.focus();
+    calendarsKey(ctx).run();
+    await settle();
+    press(document.activeElement!, "ArrowDown");
+    press(document.activeElement!, "ArrowRight");
+    press(document.activeElement!, "PageDown");
+    await settle();
+    expect([document.activeElement, title()]).toEqual([item("Проекты"), "7 — 13 декабря"]);
+    item("Проекты").click();
+    colors.set("a", "#c77d1a");
+    await settle();
+    expect([kept.get("hidden"), document.activeElement]).toEqual([{ a: ["/a/projects/"] }, item("Проекты")]);
+    expect(was.isConnected).toBe(false);
+    press(document.activeElement!, "Escape");
+    await settle();
+    expect(calendarsList()).toBeNull();
+    expect(focusedTitle()).toBe("Созвон");
   });
 });
 
@@ -1268,7 +1399,7 @@ describe("the bar of the page", () => {
   it("names the keys of the bar's buttons in their titles", async () => {
     await open({ events: [], failed: [] });
     const titles = [...target.querySelectorAll(".bar button")].map((b) => b.getAttribute("title"));
-    expect(titles).toEqual(["Рабочие часы (Ctrl+0)", "Сегодня (Home)", "Назад (PageUp)", "Вперёд (PageDown)"]);
+    expect(titles).toEqual(["Календари (v)", "Рабочие часы (Ctrl+0)", "Сегодня (Home)", "Назад (PageUp)", "Вперёд (PageDown)"]);
   });
 
   it("shows the next week on «›» and names it", async () => {

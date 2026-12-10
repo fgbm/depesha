@@ -8,6 +8,18 @@ export const S = {
   retry: { en: "Retry", ru: "Повторить" },
 };
 
+// The menu «Calendars» of the bar (decision 1.1 А of 04-week-of-use.html): how many calendars it
+// hides, and the kind of a mailbox.
+export const MENU = {
+  hidden: {
+    en: { other: "{n} hidden" },
+    ru: { one: "скрыт {n}", few: "скрыто {n}", many: "скрыто {n}", other: "скрыто {n}" },
+  },
+  exchange: { en: "Exchange", ru: "Exchange" },
+  yandex: { en: "Yandex", ru: "Яндекс" },
+  google: { en: "Google", ru: "Google" },
+};
+
 // The quiet line over the grid (decision 1.1 А): the mailboxes whose calendars are not connected.
 // `{names}` is drawn as their names with the dots of their colours.
 export const QUIET = {

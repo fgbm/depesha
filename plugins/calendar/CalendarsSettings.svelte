@@ -2,7 +2,8 @@
   import { onDestroy, tick } from "svelte";
   import type { PluginContext } from "@depesha/plugin-api";
   import { calendarAllow, calendarConnect, calendarList, oauthCancel, type CalendarOf, type Kind } from "./events";
-  import { shade } from "./map";
+  import { isHidden, showCalendar } from "./hidden";
+  import { calendarColor } from "./map";
   import { ready, waiting } from "./status.svelte";
   import { BOXES } from "./strings";
 
@@ -40,7 +41,6 @@
       return status ? [{ id: a.id, name: a.label?.trim() || a.email, email: a.email, status }] : [];
     });
   });
-  const hidden = $derived(ctx.settings.get<Record<string, string[]>>("hidden", {}));
 
   const fault = (e: unknown): Fault => {
     const f = e as Partial<Fault> | null;
@@ -129,12 +129,6 @@
     return f.kind === "bad-request" ? f.message : ctx.t(BOXES.notAllowed, { message: f.message });
   }
 
-  function show(id: string, href: string, on: boolean) {
-    const all = ctx.settings.get<Record<string, string[]>>("hidden", {});
-    const rest = (all[id] ?? []).filter((h) => h !== href);
-    ctx.settings.set("hidden", { ...all, [id]: on ? rest : [...rest, href] });
-  }
-
   type Row = (typeof rows)[number];
   const asking = (r: Row) => r.status.kind === "google" && !!busy[r.id];
 
@@ -201,9 +195,10 @@
           <span class="state ok">{ctx.t(BOXES.ready)}</span>
           {#if Array.isArray(list)}
             {#each list as c, i (c.href)}
+              {@const of = { account_id: r.id, href: c.href }}
               <label class="tick">
-                <input type="checkbox" checked={!(hidden[r.id] ?? []).includes(c.href)} onchange={(e) => show(r.id, c.href, e.currentTarget.checked)} />
-                <span class="dot" style:--c={shade(color, i)}></span>{c.name}
+                <input type="checkbox" checked={!isHidden(ctx, of)} onchange={(e) => showCalendar(ctx, of, e.currentTarget.checked)} />
+                <span class="dot" style:--c={calendarColor(color, i)}></span>{c.name}
               </label>
             {/each}
           {:else if list}

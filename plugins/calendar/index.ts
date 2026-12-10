@@ -4,6 +4,7 @@ import CalendarPage from "./CalendarPage.svelte";
 import CalendarsShell from "./CalendarsShell.svelte";
 import OverlapShell from "./OverlapShell.svelte";
 import { workHoursKey } from "./hours";
+import { calendarsKey } from "./page";
 import { followReminders } from "./remind";
 import RemindShell from "./RemindShell.svelte";
 import { SHELL } from "./shell";
@@ -32,6 +33,7 @@ export default {
     // The backend reminds of a meeting (decision 6.1 А); the toast is for the main window in front.
     ctx.ui.settingsSection({ title: () => ctx.t(SHELL.reminders), component: RemindShell, props: { ctx } });
     ctx.ui.keybinding(workHoursKey(ctx));
+    ctx.ui.keybinding(calendarsKey(ctx));
     followReminders(ctx);
     return followStatus(ctx);
   },

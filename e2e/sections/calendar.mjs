@@ -63,6 +63,9 @@ export async function run() {
   const meetingText = (id) => d.exec("return [...document.querySelectorAll('.week .ec-event')].find((e) => e.dataset.id === arguments[0])?.innerText ?? null", id);
   const pill = () => d.exec("return [...document.querySelectorAll('.week .mailp')].find((p) => p.innerText.includes(arguments[0]))?.innerText.trim() ?? null", letter);
   const activeView = () => d.exec("return document.querySelector('nav.side .item.active .name')?.innerText.trim() ?? ''");
+  const hiddenHere = async () => (await invoke("settings_get")).plugin_settings?.calendar?.hidden?.[EXCHANGE] ?? [];
+  // The page follows a calendar hidden or shown again without a reload.
+  const projectShown = async (on) => ((await meetingText(P)) !== null) === on && (await meetingText(A)) !== null;
   // Where the page lands (plugins/calendar/nav.ts, `upcoming`): the first meeting not over yet, else the first.
   const landing = () => ([...week, project].find((m) => m.end.getTime() > Date.now()) ?? week[0]).id;
 
@@ -94,6 +97,14 @@ export async function run() {
     if (calendar === undefined) delete plugins.calendar;
     else plugins.calendar = calendar;
     await invoke("settings_set", { settings: { ...s, plugin_settings: plugins } });
+  }
+
+  // `hidden` as the section found it: a calendar hidden and shown again leaves an empty list of the mailbox.
+  async function hiddenAsFound() {
+    const now = { ...(await invoke("settings_get")).plugin_settings?.calendar };
+    if (found?.hidden === undefined) delete now.hidden;
+    else now.hidden = found.hidden;
+    await calendarSettings(now);
   }
 
   async function takeAway() {
@@ -292,9 +303,6 @@ export async function run() {
       const ticks = `.prefs .boxes .rw[aria-label='${LABEL}'] .tick`;
       const listed = () => d.exec("return [...document.querySelectorAll(arguments[0])].map((l) => `${l.innerText.trim()} ${l.querySelector('input').checked ? 'on' : 'off'}`).join(', ')", ticks);
       const tick = () => d.xpath(`//div[@aria-label=${JSON.stringify(LABEL)}]//label[contains(@class,'tick') and normalize-space(.)=${JSON.stringify(PROJECTS)}]/input`);
-      const hiddenHere = async () => (await invoke("settings_get")).plugin_settings?.calendar?.hidden?.[EXCHANGE] ?? [];
-      // The page stays under the settings and follows a tick without a reload.
-      const projectShown = async (on) => ((await meetingText(P)) !== null) === on && (await meetingText(A)) !== null;
       await openPage();
       await d.until("the meeting of «Проекты»", () => meetingText(P), 20000);
       try {
@@ -314,11 +322,38 @@ export async function run() {
       } finally {
         await closeSettings();
       }
-      // `hidden` as the section found it: the tick given back leaves an empty list of the mailbox.
-      const now = { ...(await invoke("settings_get")).plugin_settings?.calendar };
-      if (found?.hidden === undefined) delete now.hidden;
-      else now.hidden = found.hidden;
-      await calendarSettings(now);
+      await hiddenAsFound();
+    });
+
+    await step("10.11.7.1", "кнопка «Календари» на странице: v открывает меню с фокусом на первом календаре; пробел на «Проекты» пишет id папки в hidden и убирает её встречу из сетки, меню остаётся открытым; второй пробел возвращает; Esc закрывает меню и возвращает фокус на встречу", async () => {
+      const at = () => d.exec("const a = document.activeElement; return a?.getAttribute('role') === 'menuitemcheckbox' ? `${a.innerText.trim()} ${a.getAttribute('aria-checked')}` : null");
+      const count = () => textOf(".week .bar button[aria-haspopup='menu']");
+      await openPage();
+      await d.until("the meeting of «Проекты»", () => meetingText(P), 20000);
+      await d.exec("[...document.querySelectorAll('.week .ec-event')].find((e) => e.dataset.id === arguments[0]).focus()", A);
+      await d.pressKey("v");
+      await d.until("the menu with the focus on «Календарь»", async () => (await at()) === "Календарь true", 5000).catch(async () => {
+        throw new Error(`после v фокус: ${await at()}`);
+      });
+      await screenshot("calendar-calendars-menu");
+      await d.pressKey(DOWN);
+      await d.until(`«${PROJECTS}»`, async () => (await at()) === `${PROJECTS} true`, 5000);
+      await d.pressKey(" ");
+      await d.until("F-cal-1 in hidden", async () => (await hiddenHere()).includes("F-cal-1"), 10000).catch(async () => {
+        throw new Error(`hidden ящика: ${JSON.stringify(await hiddenHere())}`);
+      });
+      await d.until("the meeting of «Проекты» gone", () => projectShown(false), 20000);
+      if ((await at()) !== `${PROJECTS} false`) throw new Error(`меню после пробела: ${await at()}`);
+      if (!(await count()).includes("скрыт 1")) throw new Error(`кнопка: ${await count()}`);
+      await d.pressKey(" ");
+      await d.until("F-cal-1 out of hidden", async () => !(await hiddenHere()).includes("F-cal-1"), 10000);
+      await d.until("the meeting of «Проекты» back", () => projectShown(true), 20000);
+      await d.pressKey(ESC);
+      await d.until("the menu closed", async () => (await d.findAll(".week [role='menu']")).length === 0, 5000);
+      await d.until("the focus back on the meeting", async () => (await focused()) === A, 5000).catch(async () => {
+        throw new Error(`после Esc фокус не на встрече: ${await focused()}`);
+      });
+      await hiddenAsFound();
     });
 
     await step("10.11.8", "ящик Exchange убран: записи «Календарь» нет, настройки календаря такие, какими раздел их нашёл", async () => {

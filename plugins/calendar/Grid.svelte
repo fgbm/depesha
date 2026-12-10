@@ -3,13 +3,16 @@
   import { anchorOf, MeetingCard, openAnswerMenu, type Clock, type Lang, type Notice, type PluginContext, type WorkTime } from "@depesha/plugin-api";
   import { onDestroy, onMount, tick, untrack } from "svelte";
   import { rangeTitle, showsToday, stepFrom, type GridView, type Range } from "./bar";
+  import CalendarsMenu from "./CalendarsMenu.svelte";
   import { beside, noticeOf } from "./card";
   import { eventsBetween, meetingLetter, onAnswered, type Event, type Span } from "./events";
-  import { gridShown, toggleWorkHours, WORK_HOURS_KEY, workHoursOn } from "./hours";
+  import { hiddenOf } from "./hidden";
+  import { toggleWorkHours, WORK_HOURS_KEY, workHoursOn } from "./hours";
   import { letterLabel, lettersAsked, lettersKey, onChanged, pillLabel, pillsIn, VIEW, type Letter } from "./letters";
   import { latest } from "./loader";
   import { fittedSlot, SLOT, shown, shownId, shownPills, workSpan, type Shown } from "./map";
   import { across, entering, pageDate, spots, upcoming, vertical, type Dir } from "./nav";
+  import { gridShown } from "./page";
   import Quiet from "./Quiet.svelte";
   import { SHELL } from "./shell";
   import { ready } from "./status.svelte";
@@ -31,6 +34,7 @@
   let heading: HTMLHeadingElement;
   // Holds the focus while a range has no meetings or its meetings are on their way, so the keys go on working.
   let area: HTMLDivElement;
+  let calendarsMenu: ReturnType<typeof CalendarsMenu> | undefined;
   let showing: Shown[] = [];
 
   // A meeting's card, or the list of the letters of a pill, read from the pill as it is now.
@@ -80,7 +84,7 @@
   const sizes = new ResizeObserver(measure);
   onMount(() => {
     sizes.observe(area);
-    return gridShown();
+    return gridShown({ calendars: () => calendarsMenu?.show() });
   });
   onDestroy(() => {
     loader.stop();
@@ -127,7 +131,7 @@
     `${ready()
       .map((s) => s.account_id)
       .sort()
-      .join(" ")} ${JSON.stringify(ctx.settings.get("hidden", {}))}`,
+      .join(" ")} ${JSON.stringify(hiddenOf(ctx))}`,
   );
   let sourcesAsked: string | null = null;
   $effect(() => {
@@ -187,6 +191,14 @@
 
   function focusEntry(id: string, scroll = true) {
     (entryEl(id) ?? area).focus({ preventScroll: !scroll });
+  }
+
+  // The meeting the menu «Calendars» was opened from is found again by its id; one hidden with its
+  // calendar leaves the focus to the grid.
+  function backFromCalendars(from: Element) {
+    const id = from.closest<HTMLElement>(ENTRY)?.dataset.id;
+    if (id) focusEntry(id, false);
+    else area.focus({ preventScroll: true });
   }
 
   const focusTarget = (box: HTMLElement) => box.querySelector<HTMLElement>(".letter") ?? box;
@@ -399,6 +411,9 @@
 
   const typing = (el: HTMLElement) => el.matches("input, textarea, select") || el.isContentEditable;
 
+  // The menu «Calendars» moves through its rows itself: ← → and the pages would move the grid under it.
+  const ownKeys = (el: HTMLElement) => typing(el) || !!el.closest("[role=menu]");
+
   // The library opens a meeting's card itself on Enter and Space; a pill is not its event.
   function enter(e: KeyboardEvent, entry: HTMLElement) {
     e.stopPropagation();
@@ -421,7 +436,7 @@
     } else if (e.key === "Escape") {
       if (!card) return;
       closeCard();
-    } else if (typing(target)) {
+    } else if (ownKeys(target)) {
       return;
     } else if (e.key === "PageUp" || e.key === "PageDown" || e.key === "Home") {
       turn(pageDate(range, e.key), "first");
@@ -496,6 +511,7 @@
 <div class="week" bind:this={root} role="presentation" onkeydown={onKey}>
   <div class="bar" data-tauri-drag-region>
     <h2 bind:this={heading} tabindex="-1" aria-live="polite" data-tauri-drag-region>{range ? rangeTitle(range, ctx.lang()) : ""}</h2>
+    <CalendarsMenu bind:this={calendarsMenu} {ctx} calendars={span?.calendars ?? []} narrow={view === "timeGridDay"} onlost={backFromCalendars} />
     <button class="btn" type="button" aria-pressed={fitted} title={ctx.keyTitle(ctx.t(SHELL.workHours), WORK_HOURS_KEY)} onclick={() => toggleWorkHours(ctx)}>{ctx.t(SHELL.workHours)}</button>
     <!-- Not `disabled`: a disabled button drops the focus to the body. -->
     <button class="btn" type="button" title="{ctx.t(S.today)} (Home)" aria-disabled={!range || showsToday(range)} onclick={() => range && !showsToday(range) && (options.date = new Date())}>{ctx.t(S.today)}</button>
@@ -571,15 +587,20 @@
     min-height: 0;
   }
 
+  /* The buttons a narrow page has no room for beside an empty title go to a second row: under the
+     window's controls they could not be pressed. */
   .bar {
     flex: none;
     display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
     align-items: center;
     gap: 6px;
     padding: 10px var(--wincontrols-room) 10px 14px;
   }
 
   h2 {
+    flex: 1 1 0;
     min-width: 0;
     margin: 0 auto 0 4px;
     font-size: 16px;
@@ -593,18 +614,21 @@
     outline: none;
   }
 
-  .btn[aria-disabled="true"] {
+  .bar :global(.btn[aria-disabled="true"]) {
     opacity: 0.5;
     cursor: default;
   }
 
-  .btn[aria-disabled="true"]:hover {
+  .bar :global(.btn[aria-disabled="true"]:hover) {
     background: var(--paper);
   }
 
-  /* The app's buttons have no pressed look: this one is the mockup's `.b.on` (04-week-of-use.html). */
-  .btn[aria-pressed="true"],
-  .btn[aria-pressed="true"]:hover {
+  /* The app's buttons have no pressed look: a toggle on and a menu open take the mockup's `.b.on`
+     (04-week-of-use.html). */
+  .bar :global(.btn[aria-pressed="true"]),
+  .bar :global(.btn[aria-pressed="true"]:hover),
+  .bar :global(.btn[aria-expanded="true"]),
+  .bar :global(.btn[aria-expanded="true"]:hover) {
     border-color: color-mix(in srgb, var(--link) 45%, var(--line));
     background: var(--selected);
   }

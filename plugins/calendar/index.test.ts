@@ -103,10 +103,21 @@ describe("the key of the toggle «Рабочие часы»", () => {
     const keys: KeyBinding[] = [];
     const { ctx } = fakeContext({ keybinding: (b: KeyBinding) => keys.push(b) });
     await activate(ctx);
-    expect(keys).toHaveLength(1);
     expect(keys[0]).toMatchObject({ id: "calendar.work-hours", key: "Mod+0" });
     expect(keys[0].title()).toBe("Рабочие часы");
     expect(keys[0].when?.()).toBe(false);
+  });
+});
+
+describe("the key of the menu «Календари»", () => {
+  it("is v, on the «Keys» page from the start, and acts only while the page is shown", async () => {
+    const keys: KeyBinding[] = [];
+    const { ctx } = fakeContext({ keybinding: (b: KeyBinding) => keys.push(b) });
+    await activate(ctx);
+    expect(keys.map((k) => k.id)).toEqual(["calendar.work-hours", "calendar.calendars"]);
+    expect(keys[1]).toMatchObject({ key: "v" });
+    expect(keys[1].title()).toBe("Календари");
+    expect(keys[1].when?.()).toBe(false);
   });
 });
 
