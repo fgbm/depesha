@@ -19,6 +19,8 @@ class MeetingAnswers {
   private offers = new Map<string, () => void>();
   /** The menu of the key: where it hangs and the letter it answers; null when closed. */
   menu = $state<{ at: Anchor; row: Invitation } | null>(null);
+  /** Where the focus was as the menu opened, and what its opener does once it goes. */
+  private opener: { back: Element | null; onclose?: () => void } | null = null;
 
   /** The answer that stands for the letter: the last one told, otherwise the one the letter was read with. */
   answerOf(row: Invitation, notice: Pick<Notice, "answer">): Answer | null {
@@ -69,17 +71,39 @@ class MeetingAnswers {
   }
 
   /** Opens the menu for a letter a plugin shows instead: the invitation of a meeting in the calendar. */
-  openFor(row: Invitation, at: Anchor) {
+  openFor(row: Invitation, at: Anchor, onclose?: () => void) {
+    this.close();
+    // Read before the menu takes the focus, which goes back here however the menu goes.
+    this.opener = { back: document.activeElement, onclose };
     this.menu = { at, row };
   }
 
-  close() {
+  // Every way the menu goes comes here: a pick, Esc, a modifier, Tab, a press outside, the wheel.
+  // `box` is the menu's element. Its buttons go with it, and a focus left on one would drop to
+  // the body, so it goes back where it was. A focus the user put on another control stays there.
+  close(box?: Element | null) {
+    const opener = this.opener;
     this.menu = null;
+    this.opener = null;
+    if (!opener) return;
+    const at = document.activeElement;
+    if (!at || at === document.body || box?.contains(at)) {
+      if (opener.back instanceof HTMLElement && opener.back.isConnected) opener.back.focus({ preventScroll: true });
+      // The place it came from is gone: the opener finds it again, from the body.
+      else if (at instanceof HTMLElement && box?.contains(at)) at.blur();
+    }
+    opener.onclose?.();
+    // A press outside closes the menu before it moves the focus, and a press on nothing that
+    // takes the focus drops it to the body: it comes back a frame later.
+    const kept = document.activeElement;
+    if (kept instanceof HTMLElement && kept !== document.body) {
+      requestAnimationFrame(() => document.activeElement === document.body && kept.isConnected && kept.focus({ preventScroll: true }));
+    }
   }
 
-  pick(answer: Answer) {
+  pick(answer: Answer, box?: Element | null) {
     const row = this.menu?.row;
-    this.menu = null;
+    this.close(box);
     if (row) void this.give(row, answer);
   }
 }

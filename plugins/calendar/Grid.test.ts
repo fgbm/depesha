@@ -104,7 +104,8 @@ function fakeContext(given: Given, rows: MessageRow[] = [], letter: LetterOf = a
     t: (text: { ru: string }, params: Record<string, string> = {}) => text.ru.replace(/\{(\w+)\}/g, (m, k) => params[k] ?? m),
     plural: (n: number, forms: { ru: Record<string, string> }) => (forms.ru[new Intl.PluralRules("ru").select(n)] ?? forms.ru.other).replace("{n}", String(n)),
     workTime: () => ({ day: { h: 9, m: 0 }, evening: { h: 18, m: 0 }, days: [1, 2, 3, 4, 5] }),
-    isKey: (e: KeyboardEvent, command: string) => command === "core.meeting-answer" && e.key === "y",
+    // As the core reads keys: a modifier makes another key.
+    isKey: (e: KeyboardEvent, command: string) => command === "core.meeting-answer" && e.key === "y" && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey,
     backend,
     onBackend: (event: string, run: (payload: unknown) => void) => heard.set(event, [...(heard.get(event) ?? []), run]),
     fail: vi.fn(),
@@ -882,6 +883,125 @@ describe("the key of the answer to an invitation in the grid: the lookup, the ca
     expect(document.activeElement).toBe(dialog());
     expect(invoke).not.toHaveBeenCalled();
     expect(heard).toEqual([]);
+  });
+});
+
+// The focus goes to a control outside the page.
+function leavePage() {
+  const away = document.body.appendChild(document.createElement("button"));
+  away.focus();
+  flushSync();
+  away.remove();
+}
+
+describe("the key of the answer to an invitation in the grid: the grid drawn anew under the menu", () => {
+  withAnswerMenu();
+
+  it("gives the focus to the meeting drawn anew after «1», when another meeting's answer asked the range again", async () => {
+    const { tell } = await open({ events: [INVITED(), WEEK[0]], failed: [] }, { letter: async () => LETTER });
+    await answerKey("Ретро");
+    const drawn = meeting("Ретро");
+    tell("meeting-answered", { account_id: "a", message_id: "<p1@example.org>", answer: "accepted" });
+    await settle();
+    expect(meeting("Ретро")).not.toBe(drawn);
+    expect(menu()!.contains(document.activeElement)).toBe(true);
+    press(document.activeElement!, "1");
+    flushSync();
+    expect(menu()).toBeNull();
+    expect(document.activeElement).toBe(meeting("Ретро"));
+    expect(heard).toEqual([]);
+  });
+
+  it("gives the focus to the meeting drawn anew after Esc, when a colour changed", async () => {
+    const { colors } = await open({ events: [INVITED()], failed: [] }, { letter: async () => LETTER });
+    await answerKey("Ретро");
+    const drawn = meeting("Ретро");
+    colors.set("a", "#c77d1a");
+    flushSync();
+    expect(meeting("Ретро")).not.toBe(drawn);
+    press(document.activeElement!, "Escape");
+    flushSync();
+    expect(menu()).toBeNull();
+    expect(document.activeElement).toBe(meeting("Ретро"));
+  });
+});
+
+describe("the key of the answer to an invitation in the grid: the card under the menu", () => {
+  withAnswerMenu();
+
+  it("keeps the card and its focus after «1» pressed before the menu is shown, and closes it once the focus leaves the page", async () => {
+    await open({ events: [INVITED()], failed: [] }, { letter: async () => LETTER });
+    await openMeeting("Ретро");
+    const card = dialog()!;
+    press(card, "y");
+    press(card, "1");
+    flushSync();
+    expect(invoke).toHaveBeenCalledWith("meeting_answer", { accountId: "a", messageId: "<m1@example.org>", answer: "accepted" });
+    expect(menu()).toBeNull();
+    expect(dialog()).toBe(card);
+    expect(document.activeElement).toBe(card);
+    leavePage();
+    expect(dialog()).toBeNull();
+  });
+
+  it("gives the focus back to the card after a lone Ctrl, and the card still closes once the focus leaves it", async () => {
+    await open({ events: [INVITED()], failed: [] }, { letter: async () => LETTER });
+    await openMeeting("Ретро");
+    press(dialog()!, "y");
+    await settle();
+    expect(menu()!.contains(document.activeElement)).toBe(true);
+    document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key: "Control", ctrlKey: true, bubbles: true, cancelable: true }));
+    flushSync();
+    expect(menu()).toBeNull();
+    expect(document.activeElement).toBe(dialog());
+    leavePage();
+    expect(dialog()).toBeNull();
+  });
+
+  it("leaves «y» typed in a field of the page to the field", async () => {
+    await open({ events: [INVITED()], failed: [] }, { letter: async () => LETTER });
+    await openMeeting("Ретро");
+    const field = dialog()!.appendChild(document.createElement("input"));
+    field.focus();
+    const y = new KeyboardEvent("keydown", { key: "y", bubbles: true, cancelable: true });
+    field.dispatchEvent(y);
+    await settle();
+    expect(y.defaultPrevented).toBe(false);
+    expect(menu()).toBeNull();
+    expect(heard).toEqual(["y"]);
+  });
+});
+
+describe("the key of the answer to an invitation in the grid: the focus outside the card", () => {
+  withAnswerMenu();
+
+  async function askFromCard() {
+    await open({ events: [INVITED(), WEEK[0]], failed: [] }, { letter: async () => LETTER });
+    await openMeeting("Ретро");
+    press(dialog()!, "y");
+    await settle();
+    expect(menu()!.contains(document.activeElement)).toBe(true);
+  }
+
+  it("closes the card when a press outside it closes the menu and takes the focus", async () => {
+    await askFromCard();
+    const other = meeting("Планёрка")!;
+    other.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true }));
+    other.focus();
+    await settle();
+    expect(menu()).toBeNull();
+    expect(dialog()).toBeNull();
+    expect(focusedTitle()).toBe("Планёрка");
+  });
+
+  it("closes the card when the focus is outside it as the menu goes", async () => {
+    await askFromCard();
+    meeting("Планёрка")!.focus();
+    document.body.dispatchEvent(new WheelEvent("wheel", { bubbles: true }));
+    await settle();
+    expect(menu()).toBeNull();
+    expect(dialog()).toBeNull();
+    expect(focusedTitle()).toBe("Планёрка");
   });
 });
 

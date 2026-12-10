@@ -736,7 +736,7 @@ export declare function listDate(unix: number, now?: Date): string;
 
 export declare function matches(label: string, query: string): boolean;
 
-export declare function openAnswerMenu(letter: { account_id: string; message_id: string; }, at: Anchor): void;
+export declare function openAnswerMenu(request: { letter: { account_id: string; message_id: string; }; at: Anchor; onclose?: () => void; }): void;
 
 export declare function openWhenMenu(request: WhenMenuRequest): void;
 

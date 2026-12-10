@@ -18,7 +18,7 @@ let view: ReturnType<typeof mount> | null = null;
 
 function open() {
   view = mount(MeetingMenu, { target: document.body });
-  meetingAnswers.menu = { at: { x: 10, y: 10 }, row: row(7) };
+  meetingAnswers.openFor(row(7), { x: 10, y: 10 });
   flushSync();
 }
 
@@ -36,7 +36,7 @@ beforeEach(() => {
 afterEach(() => {
   if (view) unmount(view);
   view = null;
-  meetingAnswers.menu = null;
+  meetingAnswers.close();
   document.body.innerHTML = "";
 });
 
@@ -106,7 +106,7 @@ describe("the menu of the key «y»", () => {
 describe("the menu of the key «y» for a letter a plugin shows", () => {
   it("opens by the anchor given, and answers through that letter", async () => {
     view = mount(MeetingMenu, { target: document.body });
-    openAnswerMenu({ account_id: "b", message_id: "<r1@example.org>" }, { x: 116, y: 200, h: 40 });
+    openAnswerMenu({ letter: { account_id: "b", message_id: "<r1@example.org>" }, at: { x: 116, y: 200, h: 40 } });
     flushSync();
     expect(items().map((b) => b.textContent?.trim())).toEqual(["Принять1", "Под вопросом2", "Отклонить3"]);
     expect(document.querySelector<HTMLElement>(".pop")!.style.top).toBe("244px");
@@ -114,26 +114,76 @@ describe("the menu of the key «y» for a letter a plugin shows", () => {
     press("3");
     expect(api.meetingAnswer).toHaveBeenCalledWith("b", "<r1@example.org>", "declined");
   });
+
+  it("opens nothing for a letter without a Message-ID: no answer could go", () => {
+    view = mount(MeetingMenu, { target: document.body });
+    openAnswerMenu({ letter: { account_id: "b", message_id: "" }, at: { x: 116, y: 200 } });
+    flushSync();
+    expect(meetingAnswers.menu).toBeNull();
+    expect(items()).toEqual([]);
+  });
 });
 
-describe("the focus after an answer", () => {
-  // Enter on a button clicks it.
-  it("goes back to where it was before the menu opened, after a digit or a click", async () => {
-    const row = document.createElement("button");
-    const picks = [() => press("2"), () => items()[0]!.click(), () => items()[2]!.click()];
-    for (const pick of picks) {
-      document.body.append(row);
-      row.focus();
-      open();
-      await shown();
-      expect(document.activeElement).toBe(items()[0]);
-      pick();
+describe("the focus as the menu goes", () => {
+  const letter = { account_id: "b", message_id: "<r1@example.org>" };
+  const at = { x: 10, y: 10 };
+  const key = (init: KeyboardEventInit) => document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, cancelable: true, ...init }));
+
+  // The engine moves the focus after the pointerdown: to the element pressed when it takes the
+  // focus, otherwise to the body.
+  function pressOn(el: HTMLElement) {
+    el.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true }));
+    if (el.tabIndex >= 0) el.focus();
+    else (document.activeElement as HTMLElement | null)?.blur();
+  }
+
+  // Enter on a button clicks it: `click` stands for it.
+  const WAYS: Record<string, () => void> = {
+    digit: () => press("2"),
+    click: () => items()[2]!.click(),
+    Escape: () => press("Escape"),
+    "a lone Ctrl": () => key({ key: "Control", ctrlKey: true }),
+    "a key with Alt": () => key({ key: "x", altKey: true }),
+    Tab: () => press("Tab"),
+    wheel: () => document.body.dispatchEvent(new WheelEvent("wheel", { bubbles: true })),
+    "a press on nothing that takes the focus": () => pressOn(document.body.appendChild(document.createElement("div"))),
+  };
+
+  async function openAt(from: HTMLElement, onclose: () => void) {
+    from.focus();
+    openAnswerMenu({ letter, at, onclose });
+    flushSync();
+    await shown();
+    expect(document.activeElement).toBe(items()[0]);
+  }
+
+  it("goes back to where it was, whatever the way, and the opener hears once that the menu went", async () => {
+    view = mount(MeetingMenu, { target: document.body });
+    const opener = document.body.appendChild(document.createElement("button"));
+    for (const [way, close] of Object.entries(WAYS)) {
+      const onclose = vi.fn();
+      await openAt(opener, onclose);
+      close();
       flushSync();
-      expect(items()).toEqual([]);
-      expect(document.activeElement).toBe(row);
-      if (view) unmount(view);
-      view = null;
+      await shown();
+      expect(items(), way).toEqual([]);
+      expect(document.activeElement, way).toBe(opener);
+      expect(onclose, way).toHaveBeenCalledTimes(1);
     }
-    expect(api.meetingAnswer).toHaveBeenCalledTimes(3);
+    expect(api.meetingAnswer).toHaveBeenCalledTimes(2);
+  });
+
+  it("stays on the control a press outside gave it to", async () => {
+    view = mount(MeetingMenu, { target: document.body });
+    const opener = document.body.appendChild(document.createElement("button"));
+    const other = document.body.appendChild(document.createElement("button"));
+    const onclose = vi.fn();
+    await openAt(opener, onclose);
+    pressOn(other);
+    flushSync();
+    await shown();
+    expect(items()).toEqual([]);
+    expect(document.activeElement).toBe(other);
+    expect(onclose).toHaveBeenCalledTimes(1);
   });
 });

@@ -82,6 +82,12 @@ describe("whether a press is a command's key", () => {
     expect(cal.isKey(press("y", "KeyY"), "core.reply")).toBe(false);
   });
 
+  it("is not the key with a modifier: Ctrl+y and Shift+y are other keys", () => {
+    const cal = contexts.get("cal")!;
+    expect(cal.isKey(new KeyboardEvent("keydown", { key: "y", code: "KeyY", ctrlKey: true }), "core.meeting-answer")).toBe(false);
+    expect(cal.isKey(new KeyboardEvent("keydown", { key: "Y", code: "KeyY", shiftKey: true }), "core.meeting-answer")).toBe(false);
+  });
+
   it("follows a key the user gave the command", () => {
     switchTo({ keybindings: { custom: { "core.meeting-answer": ["g"] }, dismissed: [] } });
     const cal = contexts.get("cal")!;

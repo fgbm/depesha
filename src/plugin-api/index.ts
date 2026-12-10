@@ -24,9 +24,11 @@ import type { Anchor } from "../lib/anchor";
 import type { WorkTime } from "../lib/workTime";
 import { meetingAnswers } from "../lib/meetingAnswers.svelte";
 
-/** Opens the core's menu of answers at `at` for an invitation letter, the one «Answer the invitation» opens in the reader, with the same toast, undo and `z`. */
-export function openAnswerMenu(letter: { account_id: string; message_id: string }, at: Anchor): void {
-  meetingAnswers.openFor(letter, at);
+/** Opens the core's menu of answers at `at` for an invitation letter, the one «Answer the invitation» opens in the reader, with the same toast, undo and `z`; `onclose` runs once the menu goes, whatever the way. */
+export function openAnswerMenu(request: { letter: { account_id: string; message_id: string }; at: Anchor; onclose?: () => void }): void {
+  // A letter without a Message-ID takes no answer: the menu would take the pick and send nothing.
+  if (!request.letter.message_id) return;
+  meetingAnswers.openFor(request.letter, request.at, request.onclose);
 }
 
 export type Lang = "en" | "ru";

@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 // The answers to invitations: what the backend told, the undo of an answer, and when the key's menu opens.
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -121,7 +122,7 @@ describe("the menu of the key", () => {
   it("opens for the invitation the pane shows", () => {
     const msg = invite();
     meetingAnswers.openMenu(at);
-    expect(meetingAnswers.menu?.row).toBe(msg.row);
+    expect(meetingAnswers.menu?.row).toEqual(msg.row);
   });
 
   it("does nothing for a letter that cannot be answered, or no letter", () => {

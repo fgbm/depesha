@@ -189,21 +189,30 @@
     return id && byId.has(id) ? id : undefined;
   }
 
-  // The core's menu takes the focus from the card and gives it back with an answer or Esc: the card
-  // stays open meanwhile. The focus coming back anywhere else closes it, as leaving it does.
+  // The core's menu takes the focus from the card and gives it back as it goes: the card stays open
+  // meanwhile.
   let asking = false;
 
-  function backFromMenu(e: FocusEvent) {
-    if (!asking) return;
+  // The core gives the focus back where it was. A meeting the grid drew anew meanwhile has a new
+  // entry, and the focus goes there, or into the card it came from. A focus the user put outside
+  // the card closes it, as leaving it does.
+  function backFromMenu(id: string, fromCard: boolean) {
     asking = false;
-    if (!cardEl?.contains(e.target as Node)) card = null;
+    const at = document.activeElement;
+    if (at && at !== document.body && at.isConnected) {
+      if (fromCard && !cardEl?.contains(at)) card = null;
+    } else if (fromCard && card?.id === id && cardEl) {
+      cardEl.focus({ preventScroll: true });
+    } else {
+      focusEntry(id, false);
+    }
   }
 
   // The core's key «Answer the invitation» answers a meeting through its invitation letter, in the
   // core's menu under the meeting. A meeting with no letter to answer takes the press too and does
-  // nothing, as such a letter does in the reader.
+  // nothing, as such a letter does in the reader. A field of the page keeps its letters.
   function answerKey(e: KeyboardEvent, target: HTMLElement): boolean {
-    const id = ctx.isKey(e, "core.meeting-answer") ? meetingOf(target) : undefined;
+    const id = !typing(target) && ctx.isKey(e, "core.meeting-answer") ? meetingOf(target) : undefined;
     if (!id) return false;
     e.preventDefault();
     e.stopPropagation();
@@ -218,10 +227,11 @@
     const known = card && "notice" in card && card.id === id && card.row.message_id ? card.row : null;
     const letter = known ?? (await answerable(e.account_id, uid));
     // A user who went on to another meeting meanwhile is not called back.
-    const at = document.activeElement;
-    if (!letter || meetingOf(at) !== id) return;
-    asking = !!cardEl?.contains(at);
-    openAnswerMenu(letter, anchorOf((entryEl(id) ?? area).getBoundingClientRect()));
+    const focus = document.activeElement;
+    if (!letter || meetingOf(focus) !== id) return;
+    const fromCard = !!cardEl?.contains(focus);
+    asking = fromCard;
+    openAnswerMenu({ letter, at: anchorOf((entryEl(id) ?? area).getBoundingClientRect()), onclose: () => backFromMenu(id, fromCard) });
   }
 
   async function answerable(accountId: string, uid: string) {
@@ -438,7 +448,7 @@
 
 <svelte:window onresize={() => card && closeCard()} />
 
-<div class="week" bind:this={root} role="presentation" onkeydown={onKey} onfocusin={backFromMenu}>
+<div class="week" bind:this={root} role="presentation" onkeydown={onKey}>
   <div class="bar" data-tauri-drag-region>
     <h2 bind:this={heading} tabindex="-1" aria-live="polite" data-tauri-drag-region>{range ? rangeTitle(range, ctx.lang()) : ""}</h2>
     <!-- Not `disabled`: a disabled button drops the focus to the body. -->
