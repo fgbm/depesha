@@ -8,6 +8,8 @@ let told = $state.raw<Status[]>([]);
 
 export const ready = () => told.filter((s) => s.state === "ready");
 export const connected = () => told.some((s) => s.state === "ready");
+// A mailbox of a calendar kind counts whatever its state, one waiting for its password or consent too.
+export const possible = () => told.length > 0;
 export const waiting = () => told.filter((s) => s.state !== "ready");
 
 // Asked at the start, for another set of mailboxes, and on the backend's word. Only the answer to

@@ -68,27 +68,6 @@ describe("the calendar plugin", () => {
     expect(pages[0].title()).toBe("Календарь");
   });
 
-  it("is there while a mailbox's calendar is connected, a Yandex one without Exchange too, and not while none is", async () => {
-    const pages: Page[] = [];
-    const { ctx, changed } = fakeContext({ page: (p: Page) => pages.push(p) }, [yandex("needs_password")]);
-    await activate(ctx);
-    expect(pages[0].shown?.()).toBe(false);
-    await changed([yandex("ready")]);
-    expect(pages[0].shown?.()).toBe(true);
-    await changed([yandex("refused")]);
-    expect(pages[0].shown?.()).toBe(false);
-  });
-
-  it("is there while only a Google mailbox's calendar is connected, and not while it waits for the consent", async () => {
-    const pages: Page[] = [];
-    const google = (state: Status["state"]): Status => ({ account_id: "y", kind: "google", state });
-    const { ctx, changed } = fakeContext({ page: (p: Page) => pages.push(p) }, [google("needs_access")]);
-    await activate(ctx);
-    expect(pages[0].shown?.()).toBe(false);
-    await changed([google("ready")]);
-    expect(pages[0].shown?.()).toBe(true);
-  });
-
   it("adds a line to the card of a timed meeting still to come while a mailbox's calendar is connected", async () => {
     const notes: Note[] = [];
     const { ctx, changed } = fakeContext({ meetingNote: (n: Note) => notes.push(n) }, [yandex("needs_password")]);
@@ -116,5 +95,30 @@ describe("the calendar plugin", () => {
     expect(sections[1]).toMatchObject({ component: RemindShell, props: { ctx } });
     expect(sections[1].title()).toBe("Напоминания о встречах");
     expect([...heard.keys()]).toContain("calendar-reminder");
+  });
+});
+
+describe("the entry of the calendar page", () => {
+  it("is there while a mailbox can have a calendar, a Yandex one waiting for its password or refused too", async () => {
+    const pages: Page[] = [];
+    const { ctx, changed } = fakeContext({ page: (p: Page) => pages.push(p) }, [yandex("needs_password")]);
+    await activate(ctx);
+    expect(pages[0].shown?.()).toBe(true);
+    await changed([yandex("refused")]);
+    expect(pages[0].shown?.()).toBe(true);
+    await changed([yandex("ready")]);
+    expect(pages[0].shown?.()).toBe(true);
+  });
+
+  it("is there while only a Google mailbox waits for the consent, and not while no mailbox can have a calendar", async () => {
+    const pages: Page[] = [];
+    const google = (state: Status["state"]): Status => ({ account_id: "y", kind: "google", state });
+    const { ctx, changed } = fakeContext({ page: (p: Page) => pages.push(p) });
+    await activate(ctx);
+    expect(pages[0].shown?.()).toBe(false);
+    await changed([google("needs_access")]);
+    expect(pages[0].shown?.()).toBe(true);
+    await changed([]);
+    expect(pages[0].shown?.()).toBe(false);
   });
 });

@@ -6,11 +6,11 @@ import OverlapShell from "./OverlapShell.svelte";
 import { followReminders } from "./remind";
 import RemindShell from "./RemindShell.svelte";
 import { SHELL } from "./shell";
-import { connected, followStatus } from "./status.svelte";
+import { connected, followStatus, possible } from "./status.svelte";
 
 // On from the start: nothing else in the app shows the meetings one is due at, of Exchange and of a
-// connected Yandex, and a missed meeting is harm, not taste. While no mailbox's calendar is
-// connected, the page has no entry.
+// connected Yandex, and a missed meeting is harm, not taste. The page has an entry while a mailbox
+// can have a calendar, connected or not: the page offers to connect it. With no such mailbox it has none.
 export default {
   manifest: { id: "calendar", name: SHELL.name, description: SHELL.about },
   activate(ctx) {
@@ -20,7 +20,7 @@ export default {
       icon: CalendarDays,
       component: CalendarPage,
       props: { ctx },
-      shown: connected,
+      shown: possible,
     });
     // The note of a card's meeting (decision 5.1 А). A whole day clashes with no hour of it, and a meeting
     // that is over needs no warning.

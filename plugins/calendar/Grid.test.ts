@@ -78,10 +78,10 @@ type LetterOf = (uid: string) => Promise<MeetingLetter | null>;
 // The backend answers with the meetings that start in the range asked, as Exchange does, with the
 // letters of a list, with the calendars of the mailboxes and with the invitation letter of a meeting.
 // The colours, the mailboxes, the settings, the language and the plugins switched on change under the
-// grid as the core's do.
-function fakeContext(given: Given, rows: MessageRow[] = [], letter: LetterOf = async () => null) {
+// grid as the core's do. The mailboxes' calendars are told as `first` holds them, else as one Exchange connected.
+function fakeContext(given: Given, rows: MessageRow[] = [], letter: LetterOf = async () => null, first?: Status[]) {
   const span: Span = { calendars: [], ...given };
-  let statuses: Status[] = [{ account_id: "a", kind: "exchange", state: "ready" }];
+  let statuses: Status[] = first ?? [{ account_id: "a", kind: "exchange", state: "ready" }];
   const inRange = (e: Event, from: number, to: number) => {
     const at = Date.UTC(e.start.year, e.start.month - 1, e.start.day, e.start.hour, e.start.minute) / 1000;
     return from <= at && at < to;
@@ -140,10 +140,10 @@ afterEach(() => {
 });
 
 // `width` opens the whole page, which picks the view by the width it measures.
-async function open(span: Given, { focused = false, width = 0, rows = [] as MessageRow[], letter = undefined as LetterOf | undefined } = {}) {
+async function open(span: Given, { focused = false, width = 0, rows = [] as MessageRow[], letter = undefined as LetterOf | undefined, statuses = undefined as Status[] | undefined } = {}) {
   vi.useFakeTimers({ now: new Date(2026, 11, 9, 12, 0), toFake: ["setTimeout", "clearTimeout", "Date", "requestAnimationFrame"] });
   i18n.lang = "ru";
-  const made = fakeContext(span, rows, letter);
+  const made = fakeContext(span, rows, letter, statuses);
   // The plugin follows the calendars of the mailboxes from its start, before the page opens.
   stopStatus = followStatus(made.ctx);
   flushSync();
@@ -338,6 +338,16 @@ describe("the grid and the calendars of the mailboxes", () => {
       "Календарь «Праздники» ящика Работа не ответил: слишком много запросов Повторить",
       "Ящик b не ответил: нет связи Повторить",
     ]);
+  });
+
+  it("opens with no mailbox's calendar connected: the week, and the line that offers to connect one", async () => {
+    const { ctx, backend } = await open({ events: [], failed: [] }, { width: 1000, statuses: [{ account_id: "a", kind: "yandex", state: "needs_password" }] });
+    expect(title()).not.toBe("");
+    expect(target.querySelectorAll(".ec-day").length).toBeGreaterThan(0);
+    expect(target.querySelector(".lines .quiet")?.textContent).toContain("Не подключён календарь ящика Работа.");
+    expect([...target.querySelectorAll(".quiet button")].map((b) => b.textContent)).toContain("Подключить");
+    expect(asked(backend)).toBe(1);
+    expect(ctx.fail).not.toHaveBeenCalled();
   });
 
   it("puts the line of the mailboxes not connected above the failures, in the region read out", async () => {
