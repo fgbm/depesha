@@ -1015,13 +1015,13 @@ mod tests {
         fixed_login: bool,
         // Sessions are numbered from 1 in the order they are opened.
         opened: usize,
-        // What the mailbox answers, in the order of asking: one for each calendar it asks when it
-        // has `calendars`. Then an empty calendar.
+        // What the mailbox answers, in the order of asking: one for each calendar it asks. Then an
+        // empty calendar.
         answers: VecDeque<depesha_core::Result<Vec<Event>>>,
         // The session each ask went over.
         asked: Vec<usize>,
-        // As the server lists them; none for a mailbox that answers without a list.
-        calendars: Option<Vec<Calendar>>,
+        // As the server lists them.
+        calendars: Vec<Calendar>,
         hidden: HashSet<String>,
         // The hrefs of the calendars asked.
         asked_calendars: Vec<String>,
@@ -1054,7 +1054,7 @@ mod tests {
         async fn list(&mut self) -> depesha_core::Result<Vec<Calendar>> {
             let mut script = lock(&self.0);
             script.listed += 1;
-            Ok(script.calendars.clone().unwrap_or_default())
+            Ok(script.calendars.clone())
         }
 
         async fn read(
@@ -1099,28 +1099,24 @@ mod tests {
             })
         }
 
-        // A mailbox with calendars answers as `Exchange`, `Yandex` and `Google` do.
+        // Through a `Listing`, as `Exchange`, `Yandex` and `Google` do.
         async fn answer(&self, seat: &mut Seat, ask: Ask) -> depesha_core::Result<Answer> {
             let (hidden, now) = {
                 let mut script = lock(&self.script);
                 script.asked.push(seat.number);
-                if script.calendars.is_none() {
-                    return Ok(Answer {
-                        events: script.next()?,
-                        ..Answer::default()
-                    });
-                }
                 (script.hidden.clone(), script.now)
             };
             seat.listing.answer(ask, &hidden, self.id, &[], now).await
         }
     }
 
+    // A mailbox with its one calendar `cal`, which `answers` go to.
     fn fake(id: &'static str, answers: Vec<depesha_core::Result<Vec<Event>>>) -> Fake {
         Fake {
             id,
             script: Arc::new(Mutex::new(Script {
                 answers: answers.into(),
+                calendars: listing(&[("cal", "Календарь")]),
                 ..Script::default()
             })),
         }
@@ -1136,7 +1132,7 @@ mod tests {
         let mailbox = fake(id, answers);
         {
             let mut script = lock(&mailbox.script);
-            script.calendars = Some(listing(calendars));
+            script.calendars = listing(calendars);
             script.hidden = hidden.iter().map(|&h| h.to_owned()).collect();
         }
         mailbox
@@ -1446,7 +1442,7 @@ mod tests {
         let a = caldav("a", &[("/home/", "Дом")], &[], Vec::new());
         lock(&a.script).now = 1_796_590_800;
         ask_once(&service, &[&a]).await;
-        lock(&a.script).calendars = Some(listing(&[("/home/", "Дом"), ("/work/", "Работа")]));
+        lock(&a.script).calendars = listing(&[("/home/", "Дом"), ("/work/", "Работа")]);
         lock(&a.script).now += LISTED_FOR - 1;
         assert_eq!(ask_once(&service, &[&a]).await.calendars.len(), 1);
         lock(&a.script).now += 1;
@@ -1476,7 +1472,7 @@ mod tests {
         );
         let first = ask_once(&service, &[&a]).await;
         assert_eq!(failed_calendars(&first), [("a", Some("Дом"), Some("/home/"))]);
-        lock(&a.script).calendars = Some(listing(&[("/work/", "Работа")]));
+        lock(&a.script).calendars = listing(&[("/work/", "Работа")]);
         let second = ask_once(&service, &[&a]).await;
         assert!(second.failed.is_empty());
         assert_eq!(ids(&second), ["m"]);
@@ -1502,7 +1498,15 @@ mod tests {
             .iter()
             .map(|c| (c.account_id.as_str(), c.href.as_str(), c.name.as_str()))
             .collect();
-        assert_eq!(listed, [("a", "/c/", "Ц"), ("a", "/a/", "А"), ("a", "/b/", "Б")]);
+        assert_eq!(
+            listed,
+            [
+                ("a", "/c/", "Ц"),
+                ("a", "/a/", "А"),
+                ("a", "/b/", "Б"),
+                ("x", "cal", "Календарь")
+            ]
+        );
         assert_eq!(ids(&span), ["c", "b", "x"]);
         assert_eq!(lock(&a.script).asked_calendars, ["/c/", "/b/"]);
     }
@@ -1646,7 +1650,7 @@ mod tests {
         let a = caldav("a", &[("/home/", "Дом")], &[], Vec::new());
         lock(&a.script).now = 1_796_590_800;
         ask_once(&service, &[&a]).await;
-        lock(&a.script).calendars = Some(listing(&[("/home/", "Дом"), ("/work/", "Работа")]));
+        lock(&a.script).calendars = listing(&[("/home/", "Дом"), ("/work/", "Работа")]);
         let answer = ask(&service.slot("a"), &a, Ask::Calendars).await.unwrap();
         let hrefs: Vec<&str> = answer.calendars.iter().map(|c| c.href.as_str()).collect();
         assert_eq!(hrefs, ["/home/", "/work/"]);

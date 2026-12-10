@@ -158,7 +158,7 @@ struct Meeting {
     location: Option<String>,
     start: i64,
     end: i64,
-    // The href of its CalDAV calendar.
+    // The href of its CalDAV calendar or the id of its EWS folder.
     calendar: Option<String>,
 }
 
