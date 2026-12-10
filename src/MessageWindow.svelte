@@ -38,9 +38,15 @@
     let asking = false;
     // The Tauri API destroys the window once this handler settles, unless it prevents that. An
     // undo still on offer goes with the window: what it holds back, as a meeting's removal from
-    // the calendar, is done first. A slow server does not hold the window up.
+    // the calendar, is done first, for up to 4 s. The window waits hidden: an answer begun in it
+    // meanwhile would go with it unasked.
     const off = win.onCloseRequested(async (e) => {
-      if (!app.compose.unsaved) return app.actions.flush(4000);
+      if (!app.compose.unsaved) {
+        if (!app.actions.ending) return;
+        // A window that failed to hide still sends the removal to the server.
+        await win.hide().catch(() => {});
+        return app.actions.flush(4000);
+      }
       e.preventDefault();
       // A second question would answer the first with a refusal, and the quit would be called off.
       if (asking) return;

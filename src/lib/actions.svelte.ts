@@ -434,8 +434,9 @@ export class ActionRunner {
   /**
    * Offers to take back something that is not a move of letters (a merge of people, #104): the
    * toast's button and "z" run `run`, for `ms`, then it is no longer on offer. `done` runs when the
-   * time is out with nothing taken back, or at once when the window closes (`flush`); it must not
-   * reject. The returned function withdraws the offer early, and then `done` does not run.
+   * time is out with nothing taken back, or at once when the window closes (`flush`); a rejection is
+   * only logged, so a caller that must tell the user catches it itself. The returned function
+   * withdraws the offer early, and then `done` does not run.
    */
   offer(text: string, run: () => Promise<void>, ms = 10_000, done?: () => void | Promise<void>): () => void {
     const u: Undoable = { moved: [], text };
@@ -461,6 +462,8 @@ export class ActionRunner {
         expire();
         try {
           if (kept) await done?.();
+        } catch (e) {
+          console.error("the end of an undo offer failed:", e);
         } finally {
           this.ends.delete(end);
         }
@@ -486,8 +489,10 @@ export class ActionRunner {
   /** Ends the offers at once, as their timeouts would, for a window that closes; waits for their `done` up to `ms`. */
   async flush(ms: number): Promise<void> {
     if (!this.ends.size) return;
-    const patience = new Promise<void>((r) => setTimeout(r, ms));
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const patience = new Promise<void>((r) => (timer = setTimeout(r, ms)));
     await Promise.race([Promise.allSettled([...this.ends].map((end) => end())), patience]);
+    clearTimeout(timer);
   }
 
   /**

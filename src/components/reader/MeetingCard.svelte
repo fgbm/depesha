@@ -133,9 +133,11 @@
   }
 
   let attendeesOpen = $state(false);
-  // Another description, as the grid's card gets for another meeting, starts folded and is measured anew.
+  // Another description, as the grid's card gets for another meeting, starts folded and is measured
+  // anew. The same text, as the reader reads the letter again (`checkSender`), keeps its fold.
+  const description = $derived(meeting?.description ?? null);
   let descriptionOpen = $derived.by(() => {
-    void meeting?.description;
+    void description;
     return false;
   });
   let menu = $state(false);
@@ -144,11 +146,11 @@
   // it keeps what it measured last.
   let descriptionText = $state<HTMLParagraphElement | null>(null);
   let clipped = $derived.by(() => {
-    void meeting?.description;
+    void description;
     return false;
   });
   $effect(() => {
-    void meeting?.description;
+    void description;
     const p = descriptionText;
     if (!p) return;
     const fit = () => {

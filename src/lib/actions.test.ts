@@ -636,6 +636,36 @@ describe("an offer ended by its window closing: the wait for `done`", () => {
   });
 });
 
+// The core's own `done` is not guarded as a plugin's is (host.svelte.ts): its failure has nobody to reject to.
+describe("an offer whose `done` fails", () => {
+  beforeEach(() => vi.useFakeTimers());
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  it("logs the failure at its timeout and at a flush, and the offer ends", async () => {
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    const s = new AppStore();
+    const failure = new Error("сервер не ответил");
+    s.actions.offer("Удалена", async () => {}, 10_000, async () => Promise.reject(failure));
+    await vi.advanceTimersByTimeAsync(10_001);
+    s.actions.offer("Удалена", async () => {}, 10_000, async () => Promise.reject(failure));
+    await s.actions.flush(4000);
+    expect(logged.mock.calls.map((c) => c.at(-1))).toEqual([failure, failure]);
+    expect(s.actions.ending).toBe(false);
+  });
+
+  it("leaves no wait behind once the ends settle before the bound", async () => {
+    const s = new AppStore();
+    const before = vi.getTimerCount();
+    s.actions.offer("Удалена", async () => {}, 10_000, async () => {});
+    await s.actions.flush(4000);
+    // The offer's own timeout is left: it finds the offer ended.
+    expect(vi.getTimerCount()).toBe(before + 1);
+  });
+});
+
 describe("the toast of an offer takes back its own offer", () => {
   it("also after another action, and leaves that action's undo on offer", async () => {
     const s = await inbox();

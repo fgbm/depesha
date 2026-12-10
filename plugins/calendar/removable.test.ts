@@ -1,7 +1,15 @@
 // @vitest-environment jsdom
 // The plugin follows the calendars in an effect: only the browser build of Svelte runs it.
-import { afterEach, describe, expect, it, vi } from "vitest";
-import { flushSync, mount, unmount } from "svelte";
+import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
+
+// The reader's own midnight places a day of a whole-day meeting: pinned, as on any machine the test runs on.
+const TZ = process.env.TZ;
+process.env.TZ = "Europe/Moscow";
+afterAll(() => {
+  if (TZ === undefined) delete process.env.TZ;
+  else process.env.TZ = TZ;
+});
+import { flushSync, mount, tick, unmount } from "svelte";
 import { MeetingCard, type Meeting, type MeetingCardAt, type Notice, type PluginContext, type Wall } from "@depesha/plugin-api";
 import { i18n } from "../../src/lib/i18n.svelte";
 import { meetingAction } from "../../src/lib/testing";
@@ -245,6 +253,36 @@ async function letterCardShown(ctx: PluginContext, uid: string) {
   };
 }
 
+// Exchange starts a whole-day meeting at the mailbox's midnight, here in Yekaterinburg (UTC+5); the
+// letter's `VALUE=DATE` at the reader's, in Moscow (UTC+3).
+describe("the button of a cancelled whole-day meeting's card", () => {
+  const date = (day: number): Wall => ({ year: 2026, month: 12, day, hour: 0, minute: 0, all_day: true, zone: null, offset: null });
+  const utc = (day: number, hour: number): Wall => ({ year: 2026, month: 12, day, hour, minute: 0, all_day: false, zone: "UTC", offset: 0 });
+  const wholeDay = (uid: string) => notice({ uid, start: date(11), end: date(12), all_day: true });
+
+  it("is there for the meeting of the same day, though its midnight is another zone's", async () => {
+    const uid = "allday@corp.example";
+    const found = item({ uid, id: "AAMkAllDay", start: utc(10, 19), end: utc(11, 19), all_day: true });
+    const { ctx } = await given([box("exchange")], [found]);
+    const provide = removeAction(ctx);
+    const card = letterCard(wholeDay(uid));
+    provide(card);
+    await settled();
+    expect(provide(card)?.props).toEqual({ ctx, event: found });
+  });
+
+  it("is not there for the meeting of the next day", async () => {
+    const uid = "nextday@corp.example";
+    const { ctx, backend } = await given([box("exchange")], [item({ uid, id: "AAMkNextDay", start: utc(11, 19), end: utc(12, 19), all_day: true })]);
+    const provide = removeAction(ctx);
+    const card = letterCard(wholeDay(uid));
+    provide(card);
+    await settled();
+    expect(lookups(backend)).toHaveLength(1);
+    expect(provide(card)).toBeNull();
+  });
+});
+
 describe("the button in the card of the cancellation letter: the server's answer", () => {
   it("looks the meeting up again after a refusal, and the next press sends the version the server has now", async () => {
     i18n.lang = "ru";
@@ -320,5 +358,28 @@ describe("the button in the card of the cancellation letter: the focus", () => {
     await offers[0].run();
     await settled();
     expect(document.activeElement).toBe(elsewhere);
+  });
+});
+
+describe("the button in the card of the cancellation letter: the focus after a refusal", () => {
+  it("comes back in place of the line with its focus, and keeps it while the meeting is looked up again", async () => {
+    i18n.lang = "ru";
+    const uid = "refusedfocus@corp.example";
+    const events = [item({ uid, id: "AAMkRefusedFocus", change_key: "ck-old" })];
+    const refusal = { kind: "conflict", message: "встреча изменилась на сервере" };
+    const { ctx, backend, offers } = await given([box("exchange")], events, () => Promise.reject(refusal));
+    const { button, line } = await letterCardShown(ctx, uid);
+    button()!.focus();
+    button()!.click();
+    await settled();
+    expect(document.activeElement).toBe(line());
+    events[0] = item({ uid, id: "AAMkRefusedFocus", change_key: "ck-new" });
+    await offers[0].done?.();
+    flushSync();
+    await tick();
+    expect(document.activeElement).toBe(button());
+    await settled();
+    expect(lookups(backend)).toHaveLength(2);
+    expect(document.activeElement).toBe(button());
   });
 });

@@ -20,6 +20,7 @@ vi.mock("@tauri-apps/api/window", () => {
       if (!kept) order.push("destroy");
     },
     destroy: async () => void order.push("destroy"),
+    hide: async () => void order.push("hide"),
   };
   const win = new Proxy(own, { get: (o, name: string) => o[name] ?? (async () => (name.startsWith("on") ? () => {} : false)) });
   return { getCurrentWindow: () => win };
@@ -36,6 +37,9 @@ import MessageWindow from "./MessageWindow.svelte";
 import { app } from "./lib/store.svelte";
 import { i18n } from "./lib/i18n.svelte";
 import { api, deferred, flush, opened, resetFakes, row, settings } from "./lib/testing";
+import { getCurrentWindow } from "@tauri-apps/api/window";
+
+const win = () => getCurrentWindow() as unknown as { close(): Promise<void> };
 
 let view: ReturnType<typeof mount> | null = null;
 
@@ -80,19 +84,34 @@ it("removes the meeting before the window goes when the letter is archived from 
   const { server, removal } = removalHeldBack();
   api.archive.mockResolvedValue([{ account_id: "a", from: "INBOX", to: "Archive", message_ids: ["<m1@example.org>"], unseen: [], snoozed: [], waits: [] }]);
   const archived = app.actions.archive([1]);
-  await vi.waitFor(() => expect(order).toEqual(["calendar_remove"]));
+  await vi.waitFor(() => expect(order).toEqual(["hide", "calendar_remove"]));
   server.resolve();
   await archived;
-  expect(order).toEqual(["calendar_remove", "removed", "destroy"]);
+  expect(order).toEqual(["hide", "calendar_remove", "removed", "destroy"]);
   expect(removal).toHaveBeenCalledTimes(1);
 });
 
 it("removes the meeting before the window goes on Esc", async () => {
   const { server } = removalHeldBack();
   window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
-  await vi.waitFor(() => expect(order).toEqual(["calendar_remove"]));
+  await vi.waitFor(() => expect(order).toEqual(["hide", "calendar_remove"]));
   server.resolve();
-  await vi.waitFor(() => expect(order).toEqual(["calendar_remove", "removed", "destroy"]));
+  await vi.waitFor(() => expect(order).toEqual(["hide", "calendar_remove", "removed", "destroy"]));
+});
+
+// Hidden, the window takes no key while it waits: an answer begun there would go with it unasked.
+it("hides the window first also when a quit closes it, and destroys it once the server answers", async () => {
+  const { server } = removalHeldBack();
+  const closed = win().close();
+  await vi.waitFor(() => expect(order).toEqual(["hide", "calendar_remove"]));
+  server.resolve();
+  await closed;
+  expect(order).toEqual(["hide", "calendar_remove", "removed", "destroy"]);
+});
+
+it("closes at once, without hiding first, when nothing is held back", async () => {
+  await win().close();
+  expect(order).toEqual(["destroy"]);
 });
 
 it("goes after four seconds when the server does not answer", async () => {
@@ -100,9 +119,9 @@ it("goes after four seconds when the server does not answer", async () => {
   const { server } = removalHeldBack();
   window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
   await vi.advanceTimersByTimeAsync(3_999);
-  expect(order).toEqual(["calendar_remove"]);
+  expect(order).toEqual(["hide", "calendar_remove"]);
   await vi.advanceTimersByTimeAsync(2);
-  expect(order).toEqual(["calendar_remove", "destroy"]);
+  expect(order).toEqual(["hide", "calendar_remove", "destroy"]);
   // The next test's window starts with nothing held back.
   server.resolve();
 });

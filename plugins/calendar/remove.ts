@@ -18,7 +18,7 @@ export function removeMeeting(ctx: PluginContext, e: Event) {
   gone.add(id);
   const refused = (err: unknown) => {
     gone.delete(id);
-    forget(e);
+    forget(e, true);
     ctx.fail(err);
   };
   const remove = () => calendarRemove(ctx, e).then(() => forget(e), refused);

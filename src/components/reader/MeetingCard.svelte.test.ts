@@ -310,6 +310,28 @@ describe("the fold of the description of another meeting in the same card", () =
   });
 });
 
+// The reader reads the letter again a second after it opens (`checkSender`): the card gets a new meeting with the same text.
+describe("the fold of the description across a refresh of the same meeting", () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  it("stays unfolded for the same text, and folds for another", () => {
+    app.settingsCtl.settings = settings();
+    heights(90);
+    const t = document.body.appendChild(document.createElement("div"));
+    const props = $state({ notice: notice(), row: letter });
+    view = mount(MeetingCard, { target: t, props });
+    flushSync();
+    more(t)!.click();
+    flushSync();
+    props.notice = notice();
+    flushSync();
+    expect([folded(t), more(t)?.textContent?.trim()]).toEqual([false, "Свернуть"]);
+    props.notice = notice({ events: [meeting({ description: "Другая повестка.\nВторое.\nТретье.\nЧетвёртое." })] });
+    flushSync();
+    expect([folded(t), more(t)?.textContent?.trim()]).toEqual([true, "Ещё"]);
+  });
+});
+
 describe("a cancelled meeting", () => {
   it("is framed in red with the time struck through, and offers no visit to the calendar", () => {
     const cancelled = meeting({ cancelled: true });
