@@ -5,7 +5,8 @@ use std::collections::{HashMap, HashSet};
 use chrono::{DateTime, Datelike, TimeDelta, TimeZone, Timelike, Utc};
 use depesha_core::calendar::{Party, Wall, description, item_title, meeting_link};
 use depesha_core::ews::{
-    RawFolder, Session, child, distinguished, escape, folder_tree, parse, responses, single, text,
+    RawFolder, Session, change_key_of, child, distinguished, escape, folder_tree, item_ref, parse, responses, single,
+    text,
 };
 use depesha_core::{Error, Result, mailbox_tag};
 use roxmltree::Node;
@@ -47,6 +48,9 @@ const KEPT: usize = 2_000;
 // The cancelled bit of `AppointmentState`, a bit set (MS-OXOCAL `asfCanceled`). Exchange may set
 // it on a meeting whose `IsCancelled` stays false.
 const CANCELLED: u32 = 4;
+
+// The answer about an item that is not there.
+const GONE: &str = "ErrorItemNotFound";
 
 /// The calendar folders of the mailbox: the default one first, then the others in the server's
 /// order, without those in Deleted Items. `href` holds the folder's EWS id.
@@ -168,6 +172,13 @@ impl Bodies {
             }
         }
     }
+
+    fn drop_meeting(&mut self, id: &str) {
+        for known in self.0.values_mut() {
+            known.remove(id);
+        }
+        self.0.retain(|_, known| !known.is_empty());
+    }
 }
 
 /// The meetings of the calendar folder `calendar` (its EWS id) between `from` and `to`, with the
@@ -191,6 +202,63 @@ pub async fn events(
     read_bodies(s, account_id, known, &mut events).await?;
     bodies.forget(calendar, &events, (from, to), now);
     Ok(events)
+}
+
+/// Takes the meeting `id`, an [`Event::id`], off its calendar into Deleted Items and tells nobody.
+/// Exchange makes a cancelled occurrence an exception of its own, so an occurrence is cancelled
+/// only with its series, and the series goes. A meeting gone already is no error.
+pub async fn remove(s: &mut Session, bodies: &mut Bodies, id: &str) -> Result<()> {
+    let text_ = s.call(&get_kind(id)).await?;
+    let doc = parse(&text_)?;
+    let target = match single(&doc) {
+        Ok(message) => Some(removed(message, id)?),
+        Err(Error::Ews { code, .. }) if code == GONE => None,
+        Err(e) => return Err(e),
+    };
+    if let Some(target) = target {
+        let text_ = s.call(&delete_body(&target)).await?;
+        match single(&parse(&text_)?) {
+            Ok(_) => {}
+            Err(Error::Ews { code, .. }) if code == GONE => {}
+            Err(e) => return Err(e),
+        }
+    }
+    bodies.drop_meeting(id);
+    Ok(())
+}
+
+fn get_kind(id: &str) -> String {
+    format!(
+        r#"<m:GetItem><m:ItemShape><t:BaseShape>IdOnly</t:BaseShape><t:AdditionalProperties><t:FieldURI FieldURI="calendar:CalendarItemType"/></t:AdditionalProperties></m:ItemShape><m:ItemIds>{}</m:ItemIds></m:GetItem>"#,
+        item_ref(id, None)
+    )
+}
+
+// What `DeleteItem` names for the item `id` whose kind `message` gave: the item, or the series of
+// an occurrence. The id comes from the plugin, so anything but a meeting stays.
+fn removed(message: Node<'_, '_>, id: &str) -> Result<String> {
+    let item = child(message, "Items")
+        .and_then(|items| items.first_element_child())
+        .filter(|item| item.tag_name().name() == "CalendarItem")
+        .ok_or_else(|| Error::Protocol("EWS: the item to remove is not a meeting".into()))?;
+    if text(item, "CalendarItemType").map(str::trim) != Some("Occurrence") {
+        return Ok(item_ref(id, None));
+    }
+    let key = change_key_of(item)
+        .map(|key| format!(r#" ChangeKey="{}""#, escape(&key)))
+        .unwrap_or_default();
+    Ok(format!(
+        r#"<t:RecurringMasterItemId OccurrenceId="{}"{key}/>"#,
+        escape(id)
+    ))
+}
+
+// `MoveToDeletedItems` leaves the meeting where the user can find it. The meeting is off already,
+// so nobody is sent a cancellation.
+fn delete_body(target: &str) -> String {
+    format!(
+        r#"<m:DeleteItem DeleteType="MoveToDeletedItems" SendMeetingCancellations="SendToNone" AffectedTaskOccurrences="AllOccurrences"><m:ItemIds>{target}</m:ItemIds></m:DeleteItem>"#
+    )
 }
 
 // Fills in the link and the description of each meeting: from `known` when it holds the meeting's

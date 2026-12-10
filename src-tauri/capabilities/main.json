@@ -177,6 +177,7 @@
     "allow-calendar-status",
     "allow-calendar-connect",
     "allow-calendar-list",
-    "allow-calendar-allow"
+    "allow-calendar-allow",
+    "allow-calendar-remove"
   ]
 }

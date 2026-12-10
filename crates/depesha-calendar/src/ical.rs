@@ -151,12 +151,7 @@ impl Object<'_> {
         let Some(id) = one.recurrence_id.as_ref() else {
             return;
         };
-        // Named in the clock of the repeat, so that the occurrence keeps its name when it moves.
-        let original = match master {
-            Some(master) => in_clock(id, master).map(|at| key(at, &master.meeting.start)),
-            None => naive(id).map(|at| key(at, id)),
-        };
-        let (Some(original), Some(start)) = (original, naive(&one.meeting.start)) else {
+        let (Some((_, original)), Some(start)) = (original(id, master), naive(&one.meeting.start)) else {
             return;
         };
         // Google numbers a moved occurrence on its own, but a letter about the repeat carries the
@@ -355,6 +350,205 @@ fn key(at: NaiveDateTime, base: &Wall) -> String {
         "%Y%m%dT%H%M%S"
     };
     at.format(form).to_string()
+}
+
+// The occurrence an override replaces (its `RECURRENCE-ID` is `id`), in the wall clock of its
+// repeat, and its name there, so that the occurrence keeps its name when it moves.
+fn original(id: &Wall, master: Option<&Entry>) -> Option<(NaiveDateTime, String)> {
+    match master {
+        Some(master) => in_clock(id, master).map(|at| (at, key(at, &master.meeting.start))),
+        None => naive(id).map(|at| (at, key(at, id))),
+    }
+}
+
+// The calendar object `ics` without its occurrence `key`, the part of an `Event::id` after `#`,
+// when that occurrence alone was cancelled: its overriding `VEVENT` is `STATUS:CANCELLED` and its
+// series is not. The override goes, and an `EXDATE` in the form of the series' `DTSTART` keeps the
+// occurrence out; every other byte stays. None when the whole object is to go.
+pub(crate) fn without_occurrence(ics: &[u8], key: &str) -> Option<Vec<u8>> {
+    let lines: Vec<&[u8]> = ics.split_inclusive(|&b| b == b'\n').collect();
+    let props = unfolded(&lines);
+    let blocks = meetings(&props);
+    let read: Vec<(&Block, Entry)> = blocks
+        .iter()
+        .filter_map(|block| Some((block, alone(&lines, &blocks, block)?)))
+        .collect();
+    let master_of = |one: &Entry| {
+        read.iter()
+            .find(|(_, m)| m.recurrence_id.is_none() && m.meeting.uid == one.meeting.uid)
+    };
+    let (gone, one, master, at) = read.iter().find_map(|(block, one)| {
+        let master = master_of(one);
+        let (at, name) = original(one.recurrence_id.as_ref()?, master.map(|(_, m)| m))?;
+        (name == key).then_some((*block, one, master, at))
+    })?;
+    if !one.meeting.cancelled || master.is_some_and(|(_, m)| m.meeting.cancelled) {
+        return None;
+    }
+    // An override without its series: the object keeps its other overrides, if any.
+    let exdate = match master {
+        Some((master, _)) => Some(exdate(&lines, &props, master, at)?),
+        None if blocks.len() == 1 => return None,
+        None => None,
+    };
+    let mut out = Vec::with_capacity(ics.len() + 80);
+    for (n, line) in lines.iter().enumerate() {
+        if !(gone.first..=gone.last).contains(&n) {
+            out.extend_from_slice(line);
+        }
+        if let Some((after, text)) = &exdate
+            && *after == n
+        {
+            out.extend_from_slice(text.as_bytes());
+        }
+    }
+    Some(out)
+}
+
+// A line as RFC 5545 means it: the physical lines it spans, and its text with the folds undone.
+struct Prop {
+    first: usize,
+    last: usize,
+    text: String,
+}
+
+// The bytes of a fold are joined before they are read as text: a fold may part a letter's bytes.
+fn unfolded(lines: &[&[u8]]) -> Vec<Prop> {
+    let mut joined: Vec<(usize, usize, Vec<u8>)> = Vec::new();
+    for (n, line) in lines.iter().enumerate() {
+        let bare = line.strip_suffix(b"\n").unwrap_or(line);
+        let bare = bare.strip_suffix(b"\r").unwrap_or(bare);
+        match (bare.split_first(), joined.last_mut()) {
+            (Some((b' ' | b'\t', rest)), Some(prop)) => {
+                prop.1 = n;
+                prop.2.extend_from_slice(rest);
+            }
+            _ => joined.push((n, n, bare.to_vec())),
+        }
+    }
+    joined
+        .into_iter()
+        .map(|(first, last, text)| Prop {
+            first,
+            last,
+            text: String::from_utf8_lossy(&text).into_owned(),
+        })
+        .collect()
+}
+
+// A `VEVENT` of the object: the physical lines it spans and its own properties by their index in
+// the props, those of its `VALARM`s left out.
+struct Block {
+    first: usize,
+    last: usize,
+    props: Vec<usize>,
+}
+
+fn meetings(props: &[Prop]) -> Vec<Block> {
+    let mut blocks = Vec::new();
+    // The block being read, and how deep in components inside it the walk is.
+    let mut open: Option<(Block, u32)> = None;
+    for (n, prop) in props.iter().enumerate() {
+        let name = name(&prop.text).to_ascii_uppercase();
+        let Some((block, nested)) = open.as_mut() else {
+            let value = head_and_value(&prop.text).map(|(_, v)| v.trim());
+            if name == "BEGIN" && value.is_some_and(|v| v.eq_ignore_ascii_case("VEVENT")) {
+                let block = Block {
+                    first: prop.first,
+                    last: prop.last,
+                    props: Vec::new(),
+                };
+                open = Some((block, 0));
+            }
+            continue;
+        };
+        match name.as_str() {
+            "BEGIN" => *nested += 1,
+            "END" if *nested > 0 => *nested -= 1,
+            "END" => {
+                block.last = prop.last;
+                blocks.extend(open.take().map(|(block, _)| block));
+            }
+            _ if *nested == 0 => block.props.push(n),
+            _ => {}
+        }
+    }
+    blocks
+}
+
+// The meeting of `block`, read with what stands outside every `VEVENT`: the zones it names.
+fn alone(lines: &[&[u8]], blocks: &[Block], block: &Block) -> Option<Entry> {
+    let within = |b: &Block, n: usize| (b.first..=b.last).contains(&n);
+    let text: Vec<u8> = lines
+        .iter()
+        .enumerate()
+        .filter(|&(n, _)| within(block, n) || !blocks.iter().any(|b| within(b, n)))
+        .flat_map(|(_, line)| line.iter().copied())
+        .collect();
+    entries(&text).into_iter().next()
+}
+
+// The `EXDATE` that leaves `at` out of the series `master`, in the parameters and the value form
+// of its `DTSTART`, and the physical line it goes after: the last of that `DTSTART`.
+fn exdate(lines: &[&[u8]], props: &[Prop], master: &Block, at: NaiveDateTime) -> Option<(usize, String)> {
+    let start = master
+        .props
+        .iter()
+        .filter_map(|&n| props.get(n))
+        .find(|p| name(&p.text).eq_ignore_ascii_case("DTSTART"))?;
+    let (head, value) = head_and_value(&start.text)?;
+    let params = head.find(';').map_or("", |i| &head[i..]);
+    let value = value.trim();
+    let form = if !value.contains(['T', 't']) {
+        "%Y%m%d"
+    } else if value.ends_with(['Z', 'z']) {
+        "%Y%m%dT%H%M%SZ"
+    } else {
+        "%Y%m%dT%H%M%S"
+    };
+    let ending = if lines.get(start.last)?.ends_with(b"\r\n") {
+        "\r\n"
+    } else {
+        "\n"
+    };
+    let line = format!("EXDATE{params}:{}", at.format(form));
+    Some((start.last, folded(&line, ending)))
+}
+
+// RFC 5545 §3.1: a line is at most 75 octets, and a longer one goes on in lines that begin with a
+// space. A letter is not parted.
+fn folded(line: &str, ending: &str) -> String {
+    const OCTETS: usize = 75;
+    let mut out = String::with_capacity(line.len() + 8);
+    let mut width = 0;
+    for c in line.chars() {
+        if width + c.len_utf8() > OCTETS {
+            out.push_str(ending);
+            out.push(' ');
+            width = 1;
+        }
+        out.push(c);
+        width += c.len_utf8();
+    }
+    out.push_str(ending);
+    out
+}
+
+fn name(text: &str) -> &str {
+    text.split([';', ':']).next().unwrap_or_default().trim()
+}
+
+// Split at the first `:` outside a quoted parameter value.
+fn head_and_value(text: &str) -> Option<(&str, &str)> {
+    let mut quoted = false;
+    for (i, c) in text.char_indices() {
+        match c {
+            '"' => quoted = !quoted,
+            ':' if !quoted => return Some((&text[..i], &text[i + 1..])),
+            _ => {}
+        }
+    }
+    None
 }
 
 fn naive(wall: &Wall) -> Option<NaiveDateTime> {

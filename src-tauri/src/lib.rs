@@ -504,6 +504,7 @@ pub fn run() {
             commands::calendar_connect,
             commands::calendar_list,
             commands::calendar_allow,
+            commands::calendar_remove,
         ])
         .build(context())
         .expect("error while running Depesha")
@@ -722,8 +723,9 @@ mod tests {
             assert!(message.contains(needed), "a letter's window may not call {needed}");
         }
         // The card of an invitation in a letter's own window asks the calendar what else is on
-        // then, and the calendar plugin loads there too.
-        for needed in ["calendar_events", "calendar_status"] {
+        // then, and the calendar plugin loads there too. The card of a cancellation takes the
+        // meeting off the calendar there.
+        for needed in ["calendar_events", "calendar_status", "calendar_remove"] {
             assert!(message.contains(needed), "a letter's window may not call {needed}");
         }
     }

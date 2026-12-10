@@ -39,6 +39,11 @@ pub enum Say {
     CalendarUnavailable { status: u16 },
     #[error("the calendar server {} (HTTP {status}){}", answered(.status), colon(.reason.as_deref()))]
     CalendarHttp { status: u16, reason: Option<String> },
+    #[error("the meeting changed on the server; the calendar will refresh")]
+    CalendarChanged,
+    /// A change of a meeting went out and no answer came: the server may have made it.
+    #[error("the calendar server did not confirm the change; the calendar will refresh")]
+    CalendarUnconfirmed,
     #[error("EWS answered HTTP {status}; check the server address")]
     EwsHttp { status: u16 },
     #[error("wrong user name or password, or the server takes Kerberos only (the login is often DOMAIN\\user)")]
@@ -128,6 +133,8 @@ impl Say {
             EwsNoFolderRoot => "say/ews-no-folder-root",
             CalendarUnavailable { .. } => "say/calendar-unavailable",
             CalendarHttp { .. } => "say/calendar-http",
+            CalendarChanged => "say/calendar-changed",
+            CalendarUnconfirmed => "say/calendar-unconfirmed",
             SearchCharset { .. } => "say/search-charset",
             UnsubscribeNoSafeWay => "say/unsubscribe-no-safe-way",
             UnsubscribeHttpsOnly => "say/unsubscribe-https-only",
@@ -161,7 +168,9 @@ impl Say {
     pub fn class(&self) -> Class {
         use Say::*;
         match self {
-            EwsUnavailable { .. } | CalendarUnavailable { .. } | AccountNotRunning => Class::Transient,
+            EwsUnavailable { .. } | CalendarUnavailable { .. } | CalendarUnconfirmed | AccountNotRunning => {
+                Class::Transient
+            }
             EwsKerberos
             | EwsWrongLogin
             | SignInTimeout
@@ -180,7 +189,7 @@ impl Say {
             | InvalidAddress { .. }
             | NoSender
             | NoRecipients => Class::Compose,
-            CalendarHttp { .. } => Class::Refused,
+            CalendarHttp { .. } | CalendarChanged => Class::Refused,
             EwsHttp { .. }
             | EwsEmptyAnswer
             | EwsNoFolderRoot

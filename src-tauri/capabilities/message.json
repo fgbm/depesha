@@ -95,6 +95,7 @@
     "allow-draft-cache-put",
     "allow-draft-cache-drop",
     "allow-calendar-events",
-    "allow-calendar-status"
+    "allow-calendar-status",
+    "allow-calendar-remove"
   ]
 }

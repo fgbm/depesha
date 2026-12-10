@@ -19,7 +19,8 @@ pub struct Event {
     /// EWS `ItemId`, or the CalDAV href with `#` and the `RECURRENCE-ID` of the occurrence; for a
     /// repeated meeting, of this occurrence.
     pub id: String,
-    /// The version of the item `id` names, which an answer to the meeting must refer to.
+    /// The version of the item `id` names, which a change of the meeting must refer to: the EWS
+    /// `ChangeKey`, or the ETag of the CalDAV object that holds the meeting.
     pub change_key: Option<String>,
     pub uid: Option<String>,
     pub title: String,

@@ -165,6 +165,7 @@ const COMMANDS: &[&str] = &[
     "calendar_connect",
     "calendar_list",
     "calendar_allow",
+    "calendar_remove",
 ];
 
 #[allow(

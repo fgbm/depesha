@@ -11,14 +11,17 @@
 //   });
 //   …the account's `ews.url` is ews.url…
 //   ews.failCalendar();   the next calendar view gets an error of Exchange, whatever the folder
+//   ews.removed           the ids `DeleteItem` took off the calendar, in order
 //   await ews.stop();
 //
 // A meeting: `subject`, `start` and `end` (a Date, ms or an ISO instant), `allDay` (its ends are
 // the mailbox's midnights), `location`, `organizer` ({ name, email }), `response` (EWS
 // `MyResponseType`: Organizer, NoResponseReceived, Accept, Tentative, Decline), `cancelled`, `id`,
-// `uid`, `body` (its text, which `GetItem` gives). A meeting at «Teams» or «Zoom» without a `body`
-// has the one Outlook writes, with a link into the call. Node's `http` only: the e2e machines have
-// nothing else.
+// `uid`, `body` (its text, which `GetItem` gives), `type` (EWS `CalendarItemType`: Single, the
+// default, Occurrence or Exception). `DeleteItem` takes a meeting off its folder, and by
+// `RecurringMasterItemId` every meeting of its folder with the occurrence's `uid`: its series.
+// A meeting at «Teams» or «Zoom» without a `body` has the one Outlook writes, with a link into the
+// call. Node's `http` only: the e2e machines have nothing else.
 
 import { createServer } from "node:http";
 
@@ -117,16 +120,35 @@ const BODIES = {
   Zoom: "Повестка встречи.\r\nПодключиться к конференции Zoom: https://us02web.zoom.us/j/0000000000\r\n",
 };
 
-// The app reads the bodies of the meetings a `CalendarView` gave, as text; the mailbox has no
-// letters, so any other item is not found.
+// The app reads the bodies of the meetings a `CalendarView` gave, as text, and the kind of one it
+// removes; the mailbox has no letters, so any other item is not found.
 function getItem(body, folders) {
   const meetings = folders.flatMap((f) => f.meetings ?? []);
+  const kind = body.includes('FieldURI="calendar:CalendarItemType"');
   return all(body, /<t:ItemId Id="([^"]+)"/g)
     .map((id) => {
       const m = meetings.find((x) => esc(x.id) === id);
       if (!m) return err("GetItem", "ErrorItemNotFound");
-      const text = m.body ?? BODIES[m.location] ?? "";
-      return ok("GetItem", `<m:Items><t:CalendarItem><t:ItemId Id="${esc(m.id)}" ChangeKey="DwAAAB"/><t:Body BodyType="Text">${esc(text)}</t:Body></t:CalendarItem></m:Items>`);
+      const inner = kind
+        ? `<t:CalendarItemType>${m.type ?? "Single"}</t:CalendarItemType>`
+        : `<t:Body BodyType="Text">${esc(m.body ?? BODIES[m.location] ?? "")}</t:Body>`;
+      return ok("GetItem", `<m:Items><t:CalendarItem><t:ItemId Id="${esc(m.id)}" ChangeKey="DwAAAB"/>${inner}</t:CalendarItem></m:Items>`);
+    })
+    .join("");
+}
+
+// Takes each meeting named off its folder: by `ItemId` the meeting, by `RecurringMasterItemId`
+// its series. One gone already is not found, as on Exchange.
+function deleteItem(body, folders, removed) {
+  return [...body.matchAll(/<t:(ItemId Id|RecurringMasterItemId OccurrenceId)="([^"]+)"/g)]
+    .map(([, how, id]) => {
+      const folder = folders.find((f) => (f.meetings ?? []).some((x) => esc(x.id) === id));
+      if (!folder) return err("DeleteItem", "ErrorItemNotFound");
+      const m = folder.meetings.find((x) => esc(x.id) === id);
+      const gone = how.startsWith("Recurring") ? folder.meetings.filter((x) => x.uid === m.uid) : [m];
+      folder.meetings = folder.meetings.filter((x) => !gone.includes(x));
+      removed.push(...gone.map((x) => x.id));
+      return ok("DeleteItem");
     })
     .join("");
 }
@@ -144,7 +166,7 @@ function findItem(body, folders) {
   return ok("FindItem", `<m:RootFolder TotalItemsInView="${inside.length}" IncludesLastItemInRange="true"><t:Items>${inside.map(calendarItem).join("")}</t:Items></m:RootFolder>`);
 }
 
-function answer(op, body, folders) {
+function answer(op, body, folders, removed) {
   switch (op) {
     case "GetFolder":
       return wrap(op, getFolder(body, folders));
@@ -156,6 +178,8 @@ function answer(op, body, folders) {
       return wrap(op, ok(op, "<m:SyncState>fake-1</m:SyncState><m:IncludesLastItemInRange>true</m:IncludesLastItemInRange><m:Changes/>"));
     case "GetItem":
       return wrap(op, getItem(body, folders));
+    case "DeleteItem":
+      return wrap(op, deleteItem(body, folders, removed));
     case "ResolveNames":
       return wrap(op, err(op, "ErrorNameResolutionNoResults"));
     // No streaming notifications: the app checks the inbox on a timer instead.
@@ -174,6 +198,7 @@ function answer(op, body, folders) {
 export async function startFakeEws({ meetings = [], calendars = [], deleted = [] } = {}) {
   const folders = mailbox(meetings, calendars, deleted);
   const ops = [];
+  const removed = [];
   let refusals = 0;
   const server = createServer((req, res) => {
     const chunks = [];
@@ -190,7 +215,7 @@ export async function startFakeEws({ meetings = [], calendars = [], deleted = []
       ops.push(op);
       const refused = op === "FindItem" && refusals > 0 && body.includes("<m:CalendarView ");
       if (refused) refusals--;
-      const reply = refused ? wrap(op, err(op, "ErrorServerBusy")) : answer(op, body, folders);
+      const reply = refused ? wrap(op, err(op, "ErrorServerBusy")) : answer(op, body, folders, removed);
       if (reply) return send(200, reply);
       console.error(`fake EWS: no answer for ${op}`);
       send(500, fault(op));
@@ -207,6 +232,7 @@ export async function startFakeEws({ meetings = [], calendars = [], deleted = []
   return {
     url: `http://127.0.0.1:${port}/EWS/Exchange.asmx`,
     ops,
+    removed,
     /** The next `times` calendar views get `ErrorServerBusy`; the mail folders are answered as before. */
     failCalendar: (times = 1) => {
       refusals = times;

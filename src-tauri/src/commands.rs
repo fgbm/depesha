@@ -2656,6 +2656,18 @@ pub async fn calendar_list(state: St<'_>, account_id: String) -> CmdResult<Vec<c
     crate::calendar::list(state.inner(), &account_id).await
 }
 
+/// `id` and `change_key` are those of the meeting as `calendar_events` gave it: the version is
+/// what a CalDAV server removes the meeting at.
+#[tauri::command]
+pub async fn calendar_remove(
+    state: St<'_>,
+    account_id: String,
+    id: String,
+    change_key: Option<String>,
+) -> CmdResult<()> {
+    crate::calendar::remove(state.inner(), &account_id, &id, change_key.as_deref()).await
+}
+
 // Google's consent page for the calendar of a Google mailbox. `oauth_cancel` stops the wait, as
 // for a sign-in.
 #[tauri::command]

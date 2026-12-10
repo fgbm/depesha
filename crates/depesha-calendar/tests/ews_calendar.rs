@@ -72,6 +72,14 @@ struct Server {
     get_short: bool,
     /// Each `GetItem` as it came.
     gets: Vec<String>,
+    /// The `CalendarItemType` `GetItem` gives, by item id; an item not here has none.
+    types: Vec<(String, &'static str)>,
+    /// Items `GetItem` gives as letters, not meetings.
+    letters: Vec<String>,
+    /// Items `DeleteItem` refuses, each with its code.
+    undeletable: Vec<(String, &'static str)>,
+    /// Each `DeleteItem` as it came.
+    deletes: Vec<String>,
 }
 
 type Shared = Arc<Mutex<Server>>;
@@ -150,11 +158,33 @@ fn get_item(server: &Server, doc: &Document<'_>) -> String {
                 ),
                 None => String::new(),
             };
+            let kind = match server.types.iter().find(|(of, _)| of == id) {
+                Some((_, kind)) => format!("<t:CalendarItemType>{kind}</t:CalendarItemType>"),
+                None => String::new(),
+            };
+            let tag = if server.letters.iter().any(|of| of == id) {
+                "Message"
+            } else {
+                "CalendarItem"
+            };
             let id = escape(id);
             ok(
                 op,
-                &format!(r#"<m:Items><t:CalendarItem><t:ItemId Id="{id}" ChangeKey="CK-{id}"/>{body}{teams}</t:CalendarItem></m:Items>"#),
+                &format!(r#"<m:Items><t:{tag}><t:ItemId Id="{id}" ChangeKey="CK-{id}"/>{body}{teams}{kind}</t:{tag}></m:Items>"#),
             )
+        })
+        .collect()
+}
+
+/// One message for each item a `DeleteItem` names, by `ItemId` or by the occurrence of a series.
+fn delete_item(server: &Server, doc: &Document<'_>) -> String {
+    let op = "DeleteItem";
+    doc.descendants()
+        .filter(|n| n.is_element() && matches!(n.tag_name().name(), "ItemId" | "RecurringMasterItemId"))
+        .filter_map(|n| n.attribute("Id").or_else(|| n.attribute("OccurrenceId")))
+        .map(|id| match server.undeletable.iter().find(|(of, _)| of == id) {
+            Some((_, code)) => err(op, code),
+            None => ok(op, ""),
         })
         .collect()
 }
@@ -245,6 +275,10 @@ fn answer(server: &mut Server, request: &str) -> String {
             }
             get_item(server, &doc)
         }
+        "DeleteItem" => {
+            server.deletes.push(request.to_owned());
+            delete_item(server, &doc)
+        }
         other => panic!("unexpected EWS operation {other}"),
     };
     wrap(op, &message)
@@ -301,6 +335,10 @@ async fn exchange(find: Find) -> (Shared, Session) {
         get_fault: None,
         get_short: false,
         gets: Vec::new(),
+        types: Vec::new(),
+        letters: Vec::new(),
+        undeletable: Vec::new(),
+        deletes: Vec::new(),
     }));
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let config = EwsConfig {
@@ -1310,4 +1348,146 @@ async fn the_link_teams_writes_into_the_meeting_wins_whatever_its_host() {
     let events = read(&mut session, &mut Bodies::default(), CALENDAR).await;
     let links: Vec<_> = events.iter().map(|e| (e.id.as_str(), e.link.as_deref())).collect();
     assert_eq!(links, [("teams", Some(intranet)), ("wrapped", None)]);
+}
+
+/// A mailbox whose items have these `CalendarItemType`s, by id.
+async fn exchange_of(types: &[(&str, &'static str)]) -> (Shared, Session) {
+    let (server, session) = exchange(Find::Items(String::new())).await;
+    server.lock().unwrap().types = types.iter().map(|&(id, kind)| (id.to_owned(), kind)).collect();
+    (server, session)
+}
+
+/// An item a `DeleteItem` names: its element, its id and its `ChangeKey`.
+type Named = (String, String, Option<String>);
+/// A `DeleteItem`: its attributes, then the items it names.
+type Deletion = (Vec<Option<String>>, Vec<Named>);
+
+fn deleted(server: &Shared) -> Vec<Deletion> {
+    let server = server.lock().unwrap();
+    server
+        .deletes
+        .iter()
+        .map(|request| {
+            let doc = Document::parse(request).unwrap();
+            let delete = el(&doc, "DeleteItem").unwrap();
+            let how = ["DeleteType", "SendMeetingCancellations", "AffectedTaskOccurrences"]
+                .map(|name| delete.attribute(name).map(str::to_owned))
+                .to_vec();
+            let items = el(&doc, "ItemIds")
+                .unwrap()
+                .children()
+                .filter(Node::is_element)
+                .map(|n| {
+                    let id = n.attribute("Id").or_else(|| n.attribute("OccurrenceId")).unwrap();
+                    (
+                        n.tag_name().name().to_owned(),
+                        id.to_owned(),
+                        n.attribute("ChangeKey").map(str::to_owned),
+                    )
+                })
+                .collect();
+            (how, items)
+        })
+        .collect()
+}
+
+/// Into Deleted Items, where the user can still find it, and nobody is told.
+fn to_deleted_items() -> Vec<Option<String>> {
+    ["MoveToDeletedItems", "SendToNone", "AllOccurrences"]
+        .map(|v| Some(v.to_owned()))
+        .to_vec()
+}
+
+#[tokio::test]
+async fn a_single_meeting_or_an_exception_is_removed_by_its_own_id() {
+    for kind in ["Single", "Exception"] {
+        let (server, mut session) = exchange_of(&[("one", kind)]).await;
+        ews::remove(&mut session, &mut Bodies::default(), "one").await.unwrap();
+        assert_eq!(
+            server.lock().unwrap().ops,
+            ["GetFolder", "GetItem", "DeleteItem"],
+            "{kind}"
+        );
+        assert_eq!(
+            deleted(&server),
+            [(to_deleted_items(), vec![("ItemId".to_owned(), "one".to_owned(), None)])],
+            "{kind}"
+        );
+        let server = server.lock().unwrap();
+        let doc = Document::parse(&server.gets[0]).unwrap();
+        assert_eq!(el(&doc, "BaseShape").and_then(|n| n.text()), Some("IdOnly"));
+        let fields: Vec<_> = doc
+            .descendants()
+            .filter(|n| n.tag_name().name() == "FieldURI")
+            .filter_map(|n| n.attribute("FieldURI"))
+            .collect();
+        assert_eq!(fields, ["calendar:CalendarItemType"]);
+        assert_eq!(item_ids(&doc), ["one"]);
+    }
+}
+
+/// Exchange makes a single cancelled occurrence an exception, so an occurrence is cancelled with
+/// its series.
+#[tokio::test]
+async fn an_occurrence_is_removed_with_its_series() {
+    let (server, mut session) = exchange_of(&[("occ", "Occurrence")]).await;
+    ews::remove(&mut session, &mut Bodies::default(), "occ").await.unwrap();
+    assert_eq!(
+        deleted(&server),
+        [(
+            to_deleted_items(),
+            vec![(
+                "RecurringMasterItemId".to_owned(),
+                "occ".to_owned(),
+                Some("CK-occ".to_owned())
+            )]
+        )]
+    );
+}
+
+#[tokio::test]
+async fn a_meeting_gone_already_is_removed() {
+    let (server, mut session) = exchange_of(&[]).await;
+    server.lock().unwrap().refused = vec![("gone".to_owned(), "ErrorItemNotFound")];
+    ews::remove(&mut session, &mut Bodies::default(), "gone").await.unwrap();
+    assert_eq!(server.lock().unwrap().ops, ["GetFolder", "GetItem"]);
+
+    let (server, mut session) = exchange_of(&[("late", "Single")]).await;
+    server.lock().unwrap().undeletable = vec![("late".to_owned(), "ErrorItemNotFound")];
+    ews::remove(&mut session, &mut Bodies::default(), "late").await.unwrap();
+    assert_eq!(server.lock().unwrap().ops, ["GetFolder", "GetItem", "DeleteItem"]);
+}
+
+#[tokio::test]
+async fn a_refused_removal_is_an_ews_error_with_its_code() {
+    let (server, mut session) = exchange_of(&[("one", "Single")]).await;
+    server.lock().unwrap().undeletable = vec![("one".to_owned(), "ErrorAccessDenied")];
+    match ews::remove(&mut session, &mut Bodies::default(), "one").await {
+        Err(Error::Ews { code, .. }) => assert_eq!(code, "ErrorAccessDenied"),
+        other => panic!("expected an EWS error, got {other:?}"),
+    }
+}
+
+/// The id comes from the plugin: an item that is not a meeting, a letter say, stays where it is.
+#[tokio::test]
+async fn only_a_meeting_is_removed() {
+    let (server, mut session) = exchange_of(&[]).await;
+    server.lock().unwrap().letters = vec!["letter".to_owned()];
+    match ews::remove(&mut session, &mut Bodies::default(), "letter").await {
+        Err(Error::Protocol(_)) => {}
+        other => panic!("expected a protocol error, got {other:?}"),
+    }
+    assert_eq!(server.lock().unwrap().ops, ["GetFolder", "GetItem"]);
+}
+
+#[tokio::test]
+async fn a_removed_meeting_s_body_is_forgotten() {
+    let (server, mut session) = exchange_with(&meeting("one", START, END, ""), &[("one", TEAMS_BODY)]).await;
+    server.lock().unwrap().types = vec![("one".to_owned(), "Single")];
+    let mut bodies = Bodies::default();
+    read(&mut session, &mut bodies, CALENDAR).await;
+    ews::remove(&mut session, &mut bodies, "one").await.unwrap();
+    // The fake still lists it: its body is asked again, after the `GetItem` of the removal.
+    read(&mut session, &mut bodies, CALENDAR).await;
+    assert_eq!(asked_bodies(&server), [vec!["one"], vec!["one"], vec!["one"]]);
 }

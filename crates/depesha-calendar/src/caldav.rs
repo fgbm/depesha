@@ -7,6 +7,7 @@ use depesha_core::{Error, Result, Say, mailbox_tag};
 use roxmltree::{Document, Node};
 use serde::Serialize;
 
+use crate::ical::without_occurrence;
 use crate::{Event, events_in};
 
 /// Yandex Calendar: the user is the full address, the password an app password of the «Calendar» kind.
@@ -187,8 +188,18 @@ impl CalDav {
         for r in responses(&doc) {
             let href = child(r, DAV, "href").and_then(|h| resolve(&self.base, &reply.path, &text(h)));
             let data = prop(r, CALDAV, "calendar-data").map(text);
+            let etag = prop(r, DAV, "getetag")
+                .map(|e| text(e).trim().to_owned())
+                .filter(|e| !e.is_empty());
             match (href, data) {
-                (Some(href), Some(ics)) => events.extend(events_in(&ics, account_id, &href, me, from, to)),
+                (Some(href), Some(ics)) => events.extend(
+                    events_in(&ics, account_id, &href, me, from, to)
+                        .into_iter()
+                        .map(|e| Event {
+                            change_key: etag.clone(),
+                            ..e
+                        }),
+                ),
                 _ => tracing::debug!(
                     account = %mailbox_tag(account_id),
                     status = failure(r),
@@ -200,6 +211,73 @@ impl CalDav {
             event.calendar = Some(calendar.to_owned());
         }
         Ok(events)
+    }
+
+    /// Takes the meeting `id`, an [`Event::id`] of one of `calendars`, off the server. `version` is
+    /// its [`Event::change_key`]: a write is made only to that version of the object, and an
+    /// object changed since is [`Say::CalendarChanged`]. An occurrence cancelled alone, by an
+    /// overriding `VEVENT` of `STATUS:CANCELLED` in a series that is not, leaves its series by an
+    /// `EXDATE`; otherwise the whole object goes. An object gone already is no error.
+    pub async fn remove(&mut self, calendars: &[Calendar], id: &str, version: Option<&str>) -> Result<()> {
+        let (href, key) = match id.split_once('#') {
+            Some((href, key)) => (href, Some(key)),
+            None => (id, None),
+        };
+        let path = self.here(&self.base.path, href)?;
+        // The id comes from the plugin: a collection or anything outside the mailbox's calendars
+        // stays.
+        let inside = calendars
+            .iter()
+            .filter_map(|c| resolve(&self.base, &self.base.path, &c.href))
+            .any(|calendar| holds(&calendar, &path));
+        if !inside {
+            return Err(Error::Protocol(
+                "CalDAV: the meeting is in no calendar of the mailbox".into(),
+            ));
+        }
+        let Some(key) = key else {
+            return self.delete(&path, version).await;
+        };
+        let Some((etag, ics)) = self.object(&path).await? else {
+            return Ok(());
+        };
+        let version = version.or(etag.as_deref());
+        match without_occurrence(&ics, key) {
+            Some(edited) => self.put(&path, version, edited).await,
+            None => self.delete(&path, version).await,
+        }
+    }
+
+    // The object at `path` and its ETag; none when it is gone.
+    async fn object(&mut self, path: &str) -> Result<Option<(Option<String>, Vec<u8>)>> {
+        let resp = self.send("GET", path, &[], &[]).await?;
+        Ok(self.settled(resp)?.map(|resp| {
+            let etag = resp.header_all("ETag").into_iter().next();
+            (etag, resp.body.to_vec())
+        }))
+    }
+
+    async fn delete(&mut self, path: &str, version: Option<&str>) -> Result<()> {
+        let resp = self.write("DELETE", path, &if_match(version), Vec::new()).await?;
+        self.settled(resp).map(drop)
+    }
+
+    async fn put(&mut self, path: &str, version: Option<&str>, ics: Vec<u8>) -> Result<()> {
+        let mut headers = if_match(version);
+        headers.push(("Content-Type", "text/calendar; charset=utf-8".to_owned()));
+        let resp = self.write("PUT", path, &headers, ics).await?;
+        self.settled(resp).map(drop)
+    }
+
+    // What the read or a write of an object came to: its answer, or none when the object is gone
+    // (404, 410), which a removal wants anyway.
+    fn settled(&self, resp: Response) -> Result<Option<Response>> {
+        match resp.status {
+            200..=299 => Ok(Some(resp)),
+            404 | 410 => Ok(None),
+            412 => Err(Error::Said(Say::CalendarChanged)),
+            status => Err(self.refusal(status, &resp.text(), Forbidden::Calendar)),
+        }
     }
 
     // The calendars in the answer of a home, and how many other collections it holds.
@@ -268,25 +346,35 @@ impl CalDav {
         resolve(&self.base, path, href).ok_or_else(elsewhere)
     }
 
-    // A bearer is refused with 401 (RFC 6750 §3.1), and a 403 under it refuses the resource:
-    // Google answers so when its project has the CalDAV API off or does not take the scope, and
-    // its JSON body says which. Held as a refused login, that would look like a revoked grant.
     fn checked(&self, reply: Reply, forbidden: Forbidden) -> Result<Reply> {
         match reply.status {
             200..=299 => Ok(reply),
-            401 => Err(Error::Auth("CalDAV: HTTP 401".into())),
-            403 if forbidden == Forbidden::Login && !self.bearer => Err(Error::Auth("CalDAV: HTTP 403".into())),
+            status => Err(self.refusal(status, &reply.body, forbidden)),
+        }
+    }
+
+    // A bearer is refused with 401 (RFC 6750 §3.1), and a 403 under it refuses the resource:
+    // Google answers so when its project has the CalDAV API off or does not take the scope, and
+    // its JSON body says which. Held as a refused login, that would look like a revoked grant.
+    fn refusal(&self, status: u16, body: &str, forbidden: Forbidden) -> Error {
+        match status {
+            401 => Error::Auth("CalDAV: HTTP 401".into()),
+            403 if forbidden == Forbidden::Login && !self.bearer => Error::Auth("CalDAV: HTTP 403".into()),
             // 500 is the server's own fault and may well repeat, as on EWS.
-            status @ (429 | 502..=504) => Err(Error::Said(Say::CalendarUnavailable { status })),
-            status => Err(Error::Said(Say::calendar_http(status, &reply.body))),
+            429 | 502..=504 => Error::Said(Say::CalendarUnavailable { status }),
+            status => Error::Said(Say::calendar_http(status, body)),
         }
     }
 
     // Follows redirects within the server only: the login must not go elsewhere.
     async fn call(&mut self, method: &str, path: &str, depth: &str, body: &str) -> Result<Reply> {
+        let headers = [
+            ("Content-Type", "application/xml; charset=utf-8".to_owned()),
+            ("Depth", depth.to_owned()),
+        ];
         let mut path = path.to_owned();
         for _ in 0..=REDIRECTS {
-            let resp = self.send(method, &path, depth, body).await?;
+            let resp = self.send(method, &path, &headers, body.as_bytes()).await?;
             if !matches!(resp.status, 301 | 302 | 307 | 308) {
                 return Ok(Reply {
                     path,
@@ -305,30 +393,92 @@ impl CalDav {
         Err(Error::Protocol("CalDAV: too many redirects".into()))
     }
 
-    async fn send(&mut self, method: &str, path: &str, depth: &str, body: &str) -> Result<Response> {
-        let headers = [
-            ("Authorization", self.authorization.clone()),
-            ("Content-Type", "application/xml; charset=utf-8".to_owned()),
-            ("Depth", depth.to_owned()),
-        ];
+    // A read: PROPFIND, REPORT or GET.
+    async fn send(
+        &mut self,
+        method: &str,
+        path: &str,
+        own: &[(&'static str, String)],
+        body: &[u8],
+    ) -> Result<Response> {
+        let headers = self.headers(own);
         let kept = self.conn.take().filter(|c| !c.is_closed());
         let reused = kept.is_some();
         let mut conn = match kept {
             Some(c) => c,
             None => Connection::open(&self.base, self.pinned.as_deref()).await?,
         };
-        let mut resp = conn.send(method, path, &headers, body.as_bytes().to_vec()).await;
-        // A server may close a kept-alive connection just as the request goes out. PROPFIND and
-        // REPORT change nothing, so one more try on a new connection is safe.
+        let mut resp = conn.send(method, path, &headers, body.to_vec()).await;
+        // A server may close a kept-alive connection just as the request goes out. A read changes
+        // nothing, so one more try on a new connection is safe; a write goes through `write`.
         if reused && resp.as_ref().is_err_and(dropped) {
             conn = Connection::open(&self.base, self.pinned.as_deref()).await?;
-            resp = conn.send(method, path, &headers, body.as_bytes().to_vec()).await;
+            resp = conn.send(method, path, &headers, body.to_vec()).await;
         }
         if resp.is_ok() {
             self.conn = Some(conn);
         }
         resp
     }
+
+    // A write is sent again only when it cannot have reached the server whole: its body did not
+    // go out. A request without a body may have been read at once, so it is never sent again. A
+    // write done twice would meet its own change and fail as one made by another.
+    async fn write(
+        &mut self,
+        method: &str,
+        path: &str,
+        own: &[(&'static str, String)],
+        body: Vec<u8>,
+    ) -> Result<Response> {
+        let headers = self.headers(own);
+        let kept = self.conn.take().filter(|c| !c.is_closed());
+        let reused = kept.is_some();
+        let mut conn = match kept {
+            Some(c) => c,
+            None => Connection::open(&self.base, self.pinned.as_deref()).await?,
+        };
+        let unsent = |conn: &Connection| !body.is_empty() && !conn.request_went_out();
+        let mut resp = conn.send(method, path, &headers, body.clone()).await;
+        if reused && resp.as_ref().is_err_and(dropped) && unsent(&conn) {
+            conn = Connection::open(&self.base, self.pinned.as_deref()).await?;
+            resp = conn.send(method, path, &headers, body.clone()).await;
+        }
+        match resp {
+            Ok(resp) => {
+                self.conn = Some(conn);
+                Ok(resp)
+            }
+            Err(e) if unsent(&conn) => Err(e),
+            Err(e) => {
+                tracing::debug!(
+                    kind = e.kind().as_str(),
+                    tag = e.tag(),
+                    "CalDAV: a {method} got no answer"
+                );
+                Err(Error::Said(Say::CalendarUnconfirmed))
+            }
+        }
+    }
+
+    fn headers(&self, own: &[(&'static str, String)]) -> Vec<(&'static str, String)> {
+        let mut headers = vec![("Authorization", self.authorization.clone())];
+        headers.extend_from_slice(own);
+        headers
+    }
+}
+
+// Directly inside the collection `calendar`, as a calendar object is. Compared decoded: a server
+// may write `@` in one href and `%40` in another.
+fn holds(calendar: &str, path: &str) -> bool {
+    decoded(path)
+        .strip_prefix(decoded(calendar).trim_end_matches('/'))
+        .and_then(|rest| rest.strip_prefix('/'))
+        .is_some_and(|name| !name.is_empty() && !name.contains('/'))
+}
+
+fn if_match(version: Option<&str>) -> Vec<(&'static str, String)> {
+    version.map(|v| ("If-Match", v.to_owned())).into_iter().collect()
 }
 
 // Not a timeout: a server that hangs on the request would be waited for twice.

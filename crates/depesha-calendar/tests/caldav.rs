@@ -63,8 +63,17 @@ struct Fake {
     /// The first answer is a multistatus without `current-user-principal`.
     silent: bool,
     report: String,
+    /// The calendar objects `GET`, `PUT` and `DELETE` reach.
+    objects: Vec<Object>,
     requests: Vec<Request>,
     connections: usize,
+}
+
+/// A calendar object with its ETag, which a `PUT` changes.
+struct Object {
+    path: String,
+    etag: String,
+    ics: String,
 }
 
 #[derive(Debug)]
@@ -73,6 +82,8 @@ struct Request {
     path: String,
     depth: Option<String>,
     authorization: Option<String>,
+    if_match: Option<String>,
+    content_type: Option<String>,
     body: String,
 }
 
@@ -225,6 +236,36 @@ fn answer(fake: &Fake, req: &Request) -> (u16, String, String) {
     }
 }
 
+/// The answer to a `GET`, a `PUT` or a `DELETE` of an object, with its headers: a write with an
+/// `If-Match` of another ETag is refused with 412. None for a refused request or another method.
+fn object(fake: &mut Fake, req: &Request) -> Option<(u16, String, String)> {
+    let refused = fake.refuse.is_some_and(|(_, at)| at.is_none_or(|at| at == req.path));
+    if refused || !matches!(req.method.as_str(), "GET" | "PUT" | "DELETE") {
+        return None;
+    }
+    let Some(n) = fake.objects.iter().position(|o| o.path == req.path) else {
+        return Some((404, String::new(), String::new()));
+    };
+    let stale = req.if_match.as_ref().is_some_and(|m| *m != fake.objects[n].etag);
+    Some(match req.method.as_str() {
+        "GET" => {
+            let o = &fake.objects[n];
+            (200, format!("ETag: {}\r\n", o.etag), o.ics.clone())
+        }
+        _ if stale => (412, String::new(), String::new()),
+        "PUT" => {
+            let o = &mut fake.objects[n];
+            o.ics.clone_from(&req.body);
+            o.etag = format!("\"{}-put\"", o.etag.trim_matches('"'));
+            (204, String::new(), String::new())
+        }
+        _ => {
+            fake.objects.remove(n);
+            (204, String::new(), String::new())
+        }
+    })
+}
+
 async fn connection(stream: TcpStream, fake: Shared) {
     let (r, mut w) = stream.into_split();
     let mut r = BufReader::new(r);
@@ -244,6 +285,7 @@ async fn connection(stream: TcpStream, fake: Shared) {
         let method = words.next().unwrap_or_default().to_owned();
         let path = words.next().unwrap_or_default().to_owned();
         let (mut len, mut depth, mut authorization) = (0, None, None);
+        let (mut if_match, mut content_type) = (None, None);
         loop {
             let mut line = String::new();
             if r.read_line(&mut line).await.unwrap_or(0) == 0 {
@@ -259,6 +301,8 @@ async fn connection(stream: TcpStream, fake: Shared) {
                 "content-length" => len = value.parse().unwrap(),
                 "depth" => depth = Some(value),
                 "authorization" => authorization = Some(value),
+                "if-match" => if_match = Some(value),
+                "content-type" => content_type = Some(value),
                 _ => {}
             }
         }
@@ -269,21 +313,26 @@ async fn connection(stream: TcpStream, fake: Shared) {
             path,
             depth,
             authorization,
+            if_match,
+            content_type,
             body: String::from_utf8(body).unwrap(),
         };
-        let (status, location, reply) = {
+        let (status, headers, reply) = {
             let mut fake = fake.lock().unwrap();
-            let answer = answer(&fake, &request);
+            let answer = object(&mut fake, &request).unwrap_or_else(|| {
+                let (status, location, reply) = answer(&fake, &request);
+                let location = if location.is_empty() {
+                    String::new()
+                } else {
+                    format!("Location: {location}\r\n")
+                };
+                (status, location, reply)
+            });
             fake.requests.push(request);
             answer
         };
-        let location = if location.is_empty() {
-            String::new()
-        } else {
-            format!("Location: {location}\r\n")
-        };
         let head = format!(
-            "HTTP/1.1 {status} X\r\nContent-Type: application/xml; charset=utf-8\r\n{location}Content-Length: {}\r\n\r\n",
+            "HTTP/1.1 {status} X\r\nContent-Type: application/xml; charset=utf-8\r\n{headers}Content-Length: {}\r\n\r\n",
             reply.len()
         );
         if w.write_all(format!("{head}{reply}").as_bytes()).await.is_err() {
@@ -310,6 +359,7 @@ async fn server(setup: impl FnOnce(&mut Fake)) -> (Shared, String) {
         garbled: false,
         silent: false,
         report: String::new(),
+        objects: Vec::new(),
         requests: Vec::new(),
         connections: 0,
     };
@@ -1002,4 +1052,369 @@ async fn a_meeting_carries_its_calendar() {
     let events = dav.events(&calendar, from, to, "acc", &[]).await.unwrap();
     assert_eq!(events.len(), 3);
     assert!(events.iter().all(|e| e.calendar.as_deref() == Some(calendar.as_str())));
+}
+
+#[tokio::test]
+async fn a_meeting_carries_the_etag_of_its_object() {
+    let (_, got) = events_of(|f| f.report = report()).await;
+    let keys: Vec<(bool, Option<String>)> = got
+        .unwrap()
+        .into_iter()
+        .map(|e| (e.id.contains("single.ics"), e.change_key))
+        .collect();
+    assert_eq!(keys.len(), 3);
+    for (single, key) in keys {
+        let want = if single { "\"1\"" } else { "\"2\"" };
+        assert_eq!(key.as_deref(), Some(want));
+    }
+}
+
+fn single_at() -> String {
+    format!("{EVENTS}single.ics")
+}
+
+/// A fake that keeps `ics` at `path` under the ETag `"7"`.
+async fn keeping(path: &str, ics: &str, setup: impl FnOnce(&mut Fake)) -> (Shared, CalDav) {
+    let object = Object {
+        path: path.to_owned(),
+        etag: "\"7\"".into(),
+        ics: ics.to_owned(),
+    };
+    let (fake, base) = server(|f| {
+        f.objects.push(object);
+        setup(f);
+    })
+    .await;
+    (fake, CalDav::new(&base, &aladdin(), None).unwrap())
+}
+
+/// Each request as its method, its path and its `If-Match`.
+fn writes(fake: &Shared) -> Vec<(String, String, Option<String>)> {
+    let fake = fake.lock().unwrap();
+    fake.requests
+        .iter()
+        .map(|r| (r.method.clone(), r.path.clone(), r.if_match.clone()))
+        .collect()
+}
+
+fn request(method: &str, path: &str, if_match: Option<&str>) -> (String, String, Option<String>) {
+    (method.to_owned(), path.to_owned(), if_match.map(str::to_owned))
+}
+
+#[tokio::test]
+async fn a_single_meeting_is_deleted_at_the_version_read() {
+    let (fake, mut dav) = keeping(&single_at(), SINGLE, |_| {}).await;
+    dav.remove(&yandex_calendars(), &single_at(), Some("\"7\""))
+        .await
+        .unwrap();
+    assert_eq!(writes(&fake), [request("DELETE", &single_at(), Some("\"7\""))]);
+    assert!(fake.lock().unwrap().objects.is_empty());
+}
+
+/// A server that gave no ETag cannot check one.
+#[tokio::test]
+async fn a_meeting_read_without_a_version_is_deleted_without_a_condition() {
+    let (fake, mut dav) = keeping(&single_at(), SINGLE, |_| {}).await;
+    dav.remove(&yandex_calendars(), &single_at(), None).await.unwrap();
+    assert_eq!(writes(&fake), [request("DELETE", &single_at(), None)]);
+}
+
+#[tokio::test]
+async fn a_meeting_changed_since_it_was_read_is_left_and_said_so() {
+    let (fake, mut dav) = keeping(&single_at(), SINGLE, |_| {}).await;
+    let e = dav
+        .remove(&yandex_calendars(), &single_at(), Some("\"6\""))
+        .await
+        .unwrap_err();
+    assert!(matches!(e, Error::Said(Say::CalendarChanged)), "{e}");
+    assert_eq!(fake.lock().unwrap().objects.len(), 1);
+    assert_eq!(writes(&fake).len(), 1, "not sent again");
+}
+
+#[tokio::test]
+async fn a_meeting_gone_already_is_removed() {
+    let (fake, base) = server(|_| {}).await;
+    let mut dav = CalDav::new(&base, &aladdin(), None).unwrap();
+    dav.remove(&yandex_calendars(), &single_at(), Some("\"7\""))
+        .await
+        .unwrap();
+    let occurrence = format!("{EVENTS}series.ics#20261214T100000");
+    dav.remove(&yandex_calendars(), &occurrence, Some("\"7\""))
+        .await
+        .unwrap();
+    let series = format!("{EVENTS}series.ics");
+    assert_eq!(
+        writes(&fake),
+        [
+            request("DELETE", &single_at(), Some("\"7\"")),
+            request("GET", &series, None)
+        ]
+    );
+
+    let (_, mut dav) = keeping(&single_at(), SINGLE, |f| f.refuse = Some((410, None))).await;
+    dav.remove(&yandex_calendars(), &single_at(), Some("\"7\""))
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn a_refused_removal_is_the_calendar_s_refusal() {
+    let (_, mut dav) = keeping(&single_at(), SINGLE, |f| f.refuse = Some((403, None))).await;
+    let e = dav
+        .remove(&yandex_calendars(), &single_at(), Some("\"7\""))
+        .await
+        .unwrap_err();
+    assert!(bare_refusal(&e, 403), "{e}");
+}
+
+/// The id comes from the plugin: a collection, an object outside the mailbox's calendars or on
+/// another server is never touched.
+#[tokio::test]
+async fn only_an_object_of_a_calendar_of_the_mailbox_is_removed() {
+    let (fake, base) = server(|_| {}).await;
+    let mut dav = CalDav::new(&base, &aladdin(), None).unwrap();
+    for id in [
+        EVENTS.to_owned(),
+        EVENTS.trim_end_matches('/').to_owned(),
+        HOME.to_owned(),
+        format!("{HOME}loose.ics"),
+        format!("{EVENTS}inner/deep.ics"),
+        format!("{TODOS}task.ics"),
+        format!("http://elsewhere.example{EVENTS}single.ics"),
+        format!("{EVENTS}../events-2/"),
+    ] {
+        let e = dav.remove(&yandex_calendars(), &id, Some("\"7\"")).await.unwrap_err();
+        assert!(matches!(e, Error::Protocol(_)), "{id}: {e}");
+    }
+    assert!(fake.lock().unwrap().requests.is_empty());
+    let encoded_otherwise = format!("{}single.ics", EVENTS.replace("%40", "@"));
+    dav.remove(&yandex_calendars(), &encoded_otherwise, None).await.unwrap();
+}
+
+const MOSCOW: &str = "BEGIN:VTIMEZONE\r\nTZID:Europe/Moscow\r\nBEGIN:STANDARD\r\nDTSTART:19700101T000000\r\n\
+    TZOFFSETFROM:+0300\r\nTZOFFSETTO:+0300\r\nTZNAME:MSK\r\nEND:STANDARD\r\nEND:VTIMEZONE\r\n";
+
+fn calendar_object(parts: &[&str]) -> String {
+    format!(
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Yandex LLC//Yandex Calendar//EN\r\n{}END:VCALENDAR\r\n",
+        parts.concat()
+    )
+}
+
+/// A series with the occurrence `key` alone cancelled: the object, its `DTSTART` line, the
+/// override of the cancelled occurrence and the `EXDATE` line that is to replace it.
+struct Cancelled {
+    ics: String,
+    key: &'static str,
+    start: &'static str,
+    gone: &'static str,
+    exdate: String,
+}
+
+/// Mondays at 10:00 in Moscow, its `DTSTART` folded, with an alarm, a date left out and a
+/// moved occurrence; that of December 14 is cancelled.
+fn moscow_series() -> Cancelled {
+    let start = "DTSTART;TZID=Europe/Mos\r\n cow:20261102T100000\r\n";
+    let master = format!(
+        "BEGIN:VEVENT\r\nUID:series@yandex.ru\r\n{start}DTEND;TZID=Europe/Moscow:20261102T110000\r\n\
+         RRULE:FREQ=WEEKLY;BYDAY=MO\r\nEXDATE;TZID=Europe/Moscow:20261109T100000\r\n\
+         SUMMARY:Планёрка отдела качества, которую ведёт руководитель по понедельникам с \r\n утра\r\n\
+         BEGIN:VALARM\r\nACTION:DISPLAY\r\nTRIGGER:-PT15M\r\nDESCRIPTION:Скоро\r\nEND:VALARM\r\nEND:VEVENT\r\n"
+    );
+    let gone = "BEGIN:VEVENT\r\nUID:series@yandex.ru\r\nRECURRENCE-ID;TZID=Europe/Moscow:20261214T100000\r\n\
+        DTSTART;TZID=Europe/Moscow:20261214T100000\r\nDTEND;TZID=Europe/Moscow:20261214T110000\r\n\
+        STATUS:CANCELLED\r\nSUMMARY:Планёрка\r\nEND:VEVENT\r\n";
+    let moved = "BEGIN:VEVENT\r\nUID:series@yandex.ru\r\nRECURRENCE-ID;TZID=Europe/Moscow:20261221T100000\r\n\
+        DTSTART;TZID=Europe/Moscow:20261222T100000\r\nDTEND;TZID=Europe/Moscow:20261222T110000\r\n\
+        SUMMARY:Планёрка, перенесена\r\nEND:VEVENT\r\n";
+    Cancelled {
+        ics: calendar_object(&[MOSCOW, &master, gone, moved]),
+        key: "20261214T100000",
+        start,
+        gone,
+        exdate: "EXDATE;TZID=Europe/Moscow:20261214T100000\r\n".into(),
+    }
+}
+
+/// Every day of a leave; that of December 9 is cancelled.
+fn leave() -> Cancelled {
+    let start = "DTSTART;VALUE=DATE:20261207\r\n";
+    let master = format!(
+        "BEGIN:VEVENT\r\nUID:leave@yandex.ru\r\n{start}DTEND;VALUE=DATE:20261208\r\n\
+         RRULE:FREQ=DAILY;COUNT=10\r\nSUMMARY:Отпуск\r\nEND:VEVENT\r\n"
+    );
+    let gone = "BEGIN:VEVENT\r\nUID:leave@yandex.ru\r\nRECURRENCE-ID;VALUE=DATE:20261209\r\n\
+        DTSTART;VALUE=DATE:20261209\r\nDTEND;VALUE=DATE:20261210\r\nSTATUS:CANCELLED\r\n\
+        SUMMARY:Отпуск\r\nEND:VEVENT\r\n";
+    Cancelled {
+        ics: calendar_object(&[&master, gone]),
+        key: "20261209",
+        start,
+        gone,
+        exdate: "EXDATE;VALUE=DATE:20261209\r\n".into(),
+    }
+}
+
+/// Mondays at 07:00 UTC; that of December 14 is cancelled.
+fn utc_series() -> Cancelled {
+    let start = "DTSTART:20261207T070000Z\r\n";
+    let master = format!(
+        "BEGIN:VEVENT\r\nUID:sync@example.org\r\n{start}DTEND:20261207T080000Z\r\nRRULE:FREQ=WEEKLY\r\n\
+         SUMMARY:Sync\r\nEND:VEVENT\r\n"
+    );
+    let gone = "BEGIN:VEVENT\r\nUID:sync@example.org\r\nRECURRENCE-ID:20261214T070000Z\r\n\
+        DTSTART:20261214T070000Z\r\nDTEND:20261214T080000Z\r\nSTATUS:CANCELLED\r\nEND:VEVENT\r\n";
+    Cancelled {
+        ics: calendar_object(&[&master, gone]),
+        key: "20261214T070000Z",
+        start,
+        gone,
+        exdate: "EXDATE:20261214T070000Z\r\n".into(),
+    }
+}
+
+/// An Outlook zone of a long quoted name: the `EXDATE` is folded at 75 octets.
+fn outlook_series() -> Cancelled {
+    let zone = "BEGIN:VTIMEZONE\r\nTZID:Russian Standard Time (Moscow, St. Petersburg, Volgograd)\r\n\
+        BEGIN:STANDARD\r\nDTSTART:16010101T000000\r\nTZOFFSETFROM:+0300\r\nTZOFFSETTO:+0300\r\n\
+        END:STANDARD\r\nEND:VTIMEZONE\r\n";
+    let tzid = "TZID=\"Russian Standard Time (Moscow, St. Petersburg, Volgograd)\"";
+    let start = "DTSTART;TZID=\"Russian Standard Time (Moscow, St. Petersburg, Volgograd)\":20261102T100000\r\n";
+    let master = format!(
+        "BEGIN:VEVENT\r\nUID:outlook@corp.example\r\n{start}DTEND;{tzid}:20261102T110000\r\n\
+         RRULE:FREQ=WEEKLY;BYDAY=MO\r\nSUMMARY:Обзор\r\nEND:VEVENT\r\n"
+    );
+    let gone = "BEGIN:VEVENT\r\nUID:outlook@corp.example\r\n\
+        RECURRENCE-ID;TZID=\"Russian Standard Time (Moscow, St. Petersburg, Volgograd)\":20261214T100000\r\n\
+        DTSTART;TZID=\"Russian Standard Time (Moscow, St. Petersburg, Volgograd)\":20261214T100000\r\n\
+        STATUS:CANCELLED\r\nEND:VEVENT\r\n";
+    let line = format!("EXDATE;{tzid}:20261214T100000");
+    assert!(line.len() > 75 && line.is_ascii());
+    Cancelled {
+        ics: calendar_object(&[zone, &master, gone]),
+        key: "20261214T100000",
+        start,
+        gone,
+        exdate: format!("{}\r\n {}\r\n", &line[..75], &line[75..]),
+    }
+}
+
+fn series_at() -> String {
+    format!("{EVENTS}series.ics")
+}
+
+#[tokio::test]
+async fn an_occurrence_cancelled_alone_leaves_its_series_by_an_exdate_in_the_series_form() {
+    for case in [moscow_series(), leave(), utc_series(), outlook_series()] {
+        let (fake, mut dav) = keeping(&series_at(), &case.ics, |_| {}).await;
+        let id = format!("{}#{}", series_at(), case.key);
+        dav.remove(&yandex_calendars(), &id, Some("\"7\"")).await.unwrap();
+        assert_eq!(
+            writes(&fake),
+            [
+                request("GET", &series_at(), None),
+                request("PUT", &series_at(), Some("\"7\""))
+            ],
+            "{}",
+            case.key
+        );
+        let fake = fake.lock().unwrap();
+        let put = &fake.requests[1];
+        assert_eq!(put.content_type.as_deref(), Some("text/calendar; charset=utf-8"));
+        let want = case
+            .ics
+            .replace(case.gone, "")
+            .replacen(case.start, &format!("{}{}", case.start, case.exdate), 1);
+        assert_eq!(put.body, want, "{}", case.key);
+        let (from, to) = fortnight();
+        let left = depesha_calendar::events_in(&put.body, "acc", &series_at(), &[], from, to);
+        assert!(!left.is_empty(), "{}", case.key);
+        assert!(
+            left.iter().all(|e| e.id != id && !e.cancelled),
+            "{}: {left:?}",
+            case.key
+        );
+    }
+}
+
+#[tokio::test]
+async fn the_moved_occurrence_and_the_rest_of_the_series_stay() {
+    let case = moscow_series();
+    let (fake, mut dav) = keeping(&series_at(), &case.ics, |_| {}).await;
+    let id = format!("{}#{}", series_at(), case.key);
+    dav.remove(&yandex_calendars(), &id, None).await.unwrap();
+    let fake = fake.lock().unwrap();
+    assert_eq!(fake.requests[1].if_match.as_deref(), Some("\"7\""), "the version read");
+    // December in Moscow.
+    let from = Utc.with_ymd_and_hms(2026, 11, 30, 21, 0, 0).unwrap();
+    let to = Utc.with_ymd_and_hms(2026, 12, 31, 21, 0, 0).unwrap();
+    let left = depesha_calendar::events_in(&fake.objects[0].ics, "acc", &series_at(), &[], from, to);
+    let starts: Vec<(u32, &str)> = left.iter().map(|e| (e.start.day, e.title.as_str())).collect();
+    let title = "Планёрка отдела качества, которую ведёт руководитель по понедельникам с утра";
+    assert_eq!(starts, [(7, title), (22, "Планёрка, перенесена"), (28, title)]);
+}
+
+#[tokio::test]
+async fn an_occurrence_of_a_cancelled_series_or_without_an_override_deletes_the_object() {
+    let case = moscow_series();
+    let off = case.ics.replacen(
+        "RRULE:FREQ=WEEKLY;BYDAY=MO\r\n",
+        "RRULE:FREQ=WEEKLY;BYDAY=MO\r\nSTATUS:CANCELLED\r\n",
+        1,
+    );
+    let by_letter = case.ics.replace(case.gone, "");
+    for (ics, key) in [
+        (off.as_str(), case.key),
+        (by_letter.as_str(), case.key),
+        (case.ics.as_str(), "20261207T100000"),
+    ] {
+        let (fake, mut dav) = keeping(&series_at(), ics, |_| {}).await;
+        let id = format!("{}#{key}", series_at());
+        dav.remove(&yandex_calendars(), &id, Some("\"7\"")).await.unwrap();
+        assert_eq!(
+            writes(&fake),
+            [
+                request("GET", &series_at(), None),
+                request("DELETE", &series_at(), Some("\"7\""))
+            ]
+        );
+    }
+}
+
+#[tokio::test]
+async fn an_occurrence_changed_since_it_was_read_is_left_and_said_so() {
+    let case = leave();
+    let (fake, mut dav) = keeping(&series_at(), &case.ics, |_| {}).await;
+    let id = format!("{}#{}", series_at(), case.key);
+    let e = dav.remove(&yandex_calendars(), &id, Some("\"6\"")).await.unwrap_err();
+    assert!(matches!(e, Error::Said(Say::CalendarChanged)), "{e}");
+    assert_eq!(fake.lock().unwrap().objects[0].ics, case.ics);
+}
+
+/// A write that went out may have been done: sent again, it would meet its own change.
+#[tokio::test]
+async fn a_write_is_not_sent_again_once_it_went_out() {
+    let (fake, mut dav) = keeping(&single_at(), SINGLE, |f| {
+        f.report = report();
+        f.answers = Some(1);
+    })
+    .await;
+    let (from, to) = fortnight();
+    dav.events(EVENTS, from, to, "acc", &[]).await.unwrap();
+    let e = dav
+        .remove(&yandex_calendars(), &single_at(), Some("\"7\""))
+        .await
+        .unwrap_err();
+    assert!(matches!(e, Error::Said(Say::CalendarUnconfirmed)), "{e}");
+    assert_eq!(e.kind(), ErrorKind::Network);
+    assert_eq!(paths(&fake), [EVENTS]);
+    assert_eq!(fake.lock().unwrap().connections, 1);
+
+    let case = leave();
+    let (fake, mut dav) = keeping(&series_at(), &case.ics, |f| f.answers = Some(1)).await;
+    let id = format!("{}#{}", series_at(), case.key);
+    let e = dav.remove(&yandex_calendars(), &id, Some("\"7\"")).await.unwrap_err();
+    assert!(matches!(e, Error::Said(Say::CalendarUnconfirmed)), "{e}");
+    assert_eq!(paths(&fake), [series_at()]);
+    assert_eq!(fake.lock().unwrap().connections, 1);
 }

@@ -385,6 +385,42 @@ pub async fn list(state: &Arc<AppState>, account_id: &str) -> CmdResult<Vec<Cale
     Ok(calendars_of(account_id, answer?.calendars))
 }
 
+/// Takes the meeting `id`, an [`Event::id`], off its calendar on the server: the plugin asks so
+/// of a cancelled meeting. `version` is its [`Event::change_key`], which a CalDAV server checks;
+/// on Exchange the kind of the item decides.
+pub async fn remove(state: &Arc<AppState>, account_id: &str, id: &str, version: Option<&str>) -> CmdResult<()> {
+    let account = state.account(account_id)?;
+    let kind = kind(&account).ok_or_else(not_connected)?;
+    removable(kind)?;
+    let begun = state.calendar.generations();
+    let source = Source::of(state, kind, account, &state.settings())
+        .await?
+        .ok_or_else(not_connected)?;
+    let slot = state.calendar.slot(account_id);
+    let answer = ask(&slot, &source, Ask::Remove { id, version }).await;
+    let failed = answer.as_ref().err().map(Error::kind);
+    let refused_changed = state
+        .calendar
+        .note_login(account_id, &begun, failed, source.renews_login());
+    tell_refused(state, refused_changed);
+    answer?;
+    Ok(())
+}
+
+// The grant of Google's calendar reads only; the one that writes is for later.
+fn removable(kind: Kind) -> CmdResult<()> {
+    if kind != Kind::Google {
+        return Ok(());
+    }
+    Err(CmdError::new(
+        ErrorKind::Unsupported,
+        tr!(
+            "removing Google meetings is not supported yet",
+            "удаление встреч Google пока не поддерживается"
+        ),
+    ))
+}
+
 // The calendar gets a refresh token of its own: a consent given for it cannot break the mail's.
 // The token is kept once the mailbox's own address answered, and a list that fails after that
 // shows in the grid.
@@ -575,10 +611,12 @@ fn instant_in<Tz: TimeZone>(w: &Wall, zone: &Tz) -> Option<i64> {
 }
 
 #[derive(Clone, Copy)]
-enum Ask {
+enum Ask<'a> {
     Events { from: DateTime<Utc>, to: DateTime<Utc> },
     // The calendars read again from the server.
     Calendars,
+    // The meeting `id` taken off the server; `version` is its `change_key`.
+    Remove { id: &'a str, version: Option<&'a str> },
 }
 
 #[derive(Default)]
@@ -612,7 +650,7 @@ trait Mailbox: Send + Sync + 'static {
     fn answer(
         &self,
         session: &mut Self::Session,
-        ask: Ask,
+        ask: Ask<'_>,
     ) -> impl Future<Output = depesha_core::Result<Answer>> + Send;
 }
 
@@ -685,7 +723,7 @@ impl Mailbox for Source {
         }
     }
 
-    async fn answer(&self, session: &mut Live, ask: Ask) -> depesha_core::Result<Answer> {
+    async fn answer(&self, session: &mut Live, ask: Ask<'_>) -> depesha_core::Result<Answer> {
         match (self, session) {
             (Self::Exchange(m), Live::Exchange(s)) => m.answer(s, ask).await,
             (Self::Yandex(m), Live::Yandex(s)) => m.answer(s, ask).await,
@@ -729,7 +767,7 @@ impl Mailbox for Exchange {
         }
     }
 
-    async fn answer(&self, listing: &mut Listing<Ews>, ask: Ask) -> depesha_core::Result<Answer> {
+    async fn answer(&self, listing: &mut Listing<Ews>, ask: Ask<'_>) -> depesha_core::Result<Answer> {
         let now = Utc::now().timestamp();
         listing.answer(ask, &self.hidden, &self.account.id, &[], now).await
     }
@@ -749,7 +787,7 @@ pub struct Listing<S = CalDav> {
     calendars: Option<(Vec<Calendar>, i64)>,
 }
 
-// The two asks of a calendar server, CalDAV or EWS, apart from the server so that the tests need none.
+// The asks of a calendar server, CalDAV or EWS, apart from the server so that the tests need none.
 trait Server: Send {
     fn list(&mut self) -> impl Future<Output = depesha_core::Result<Vec<Calendar>>> + Send;
 
@@ -761,6 +799,14 @@ trait Server: Send {
         account_id: &str,
         me: &[String],
     ) -> impl Future<Output = depesha_core::Result<Vec<Event>>> + Send;
+
+    // `calendars` are those the session listed.
+    fn remove(
+        &mut self,
+        calendars: &[Calendar],
+        id: &str,
+        version: Option<&str>,
+    ) -> impl Future<Output = depesha_core::Result<()>> + Send;
 }
 
 impl Server for CalDav {
@@ -777,6 +823,10 @@ impl Server for CalDav {
         me: &[String],
     ) -> depesha_core::Result<Vec<Event>> {
         self.events(calendar, from, to, account_id, me).await
+    }
+
+    async fn remove(&mut self, calendars: &[Calendar], id: &str, version: Option<&str>) -> depesha_core::Result<()> {
+        CalDav::remove(self, calendars, id, version).await
     }
 }
 
@@ -812,6 +862,12 @@ impl Server for Ews {
         )
         .await
     }
+
+    // An EWS id names the item in whatever folder, and Exchange's own kind of the item decides
+    // what goes: the version the plugin read does not.
+    async fn remove(&mut self, _: &[Calendar], id: &str, _: Option<&str>) -> depesha_core::Result<()> {
+        ews::remove(&mut self.session, &mut self.bodies, id).await
+    }
 }
 
 // The bounds are on the methods: on the impl, the private trait would bound a public type.
@@ -837,7 +893,7 @@ impl<S> Listing<S> {
     // server is down for all of them.
     async fn answer(
         &mut self,
-        ask: Ask,
+        ask: Ask<'_>,
         hidden: &HashSet<String>,
         account_id: &str,
         me: &[String],
@@ -847,6 +903,9 @@ impl<S> Listing<S> {
         S: Server,
     {
         let calendars = self.listed(matches!(ask, Ask::Calendars), now).await?;
+        if let Ask::Remove { id, version } = ask {
+            self.server.remove(&calendars, id, version).await?;
+        }
         let mut answer = Answer::default();
         if let Ask::Events { from, to } = ask {
             let mut answered = 0_usize;
@@ -902,7 +961,7 @@ impl Mailbox for Yandex {
         })
     }
 
-    async fn answer(&self, listing: &mut Listing, ask: Ask) -> depesha_core::Result<Answer> {
+    async fn answer(&self, listing: &mut Listing, ask: Ask<'_>) -> depesha_core::Result<Answer> {
         let me = self.account.own_addresses();
         let now = Utc::now().timestamp();
         listing.answer(ask, &self.hidden, &self.account.id, &me, now).await
@@ -953,7 +1012,7 @@ impl Mailbox for Google {
         })
     }
 
-    async fn answer(&self, listing: &mut Listing, ask: Ask) -> depesha_core::Result<Answer> {
+    async fn answer(&self, listing: &mut Listing, ask: Ask<'_>) -> depesha_core::Result<Answer> {
         let me = self.account.own_addresses();
         let now = Utc::now().timestamp();
         listing.answer(ask, &self.hidden, &self.account.id, &me, now).await
@@ -1051,8 +1110,9 @@ async fn ask_all<M: Mailbox>(
 // session that fails other than with an answer of the server is replaced once. A refused login is
 // not, when the new session would log in the same way: each look at the grid would cost two
 // refusals. Such a session is dropped all the same, so the next ask logs in with the password
-// kept by then. A session opened for this call is not retried.
-async fn ask<M: Mailbox>(slot: &Slot<M::Session>, mailbox: &M, what: Ask) -> depesha_core::Result<Answer> {
+// kept by then. A write the server may have made is not sent again either: it would meet its own
+// change. A session opened for this call is not retried.
+async fn ask<M: Mailbox>(slot: &Slot<M::Session>, mailbox: &M, what: Ask<'_>) -> depesha_core::Result<Answer> {
     let mut slot = slot.lock().await;
     // Out of the slot while in use: a call dropped halfway leaves behind no session with a
     // request sent and its answer unread.
@@ -1060,12 +1120,14 @@ async fn ask<M: Mailbox>(slot: &Slot<M::Session>, mailbox: &M, what: Ask) -> dep
         let result = mailbox.answer(&mut session, what).await;
         match result {
             // Kind and tag only: the error's words may quote the server's answer (#191).
-            Err(e) if !serves(&e) && (e.kind() != ErrorKind::Auth || mailbox.renews_login()) => tracing::debug!(
+            Err(e) if !serves(&e) && !unconfirmed(&e) && (e.kind() != ErrorKind::Auth || mailbox.renews_login()) => {
+                tracing::debug!(
                 account = %mailbox_tag(mailbox.id()),
                 kind = e.kind().as_str(),
                 tag = e.tag(),
-                "calendar: the kept session failed, opening another"
-            ),
+                    "calendar: the kept session failed, opening another"
+                );
+            }
             Err(e) if e.kind() == ErrorKind::Auth && !mailbox.renews_login() => return Err(e),
             result => {
                 *slot = Some(session);
@@ -1086,8 +1148,13 @@ async fn ask<M: Mailbox>(slot: &Slot<M::Session>, mailbox: &M, what: Ask) -> dep
 fn serves(e: &Error) -> bool {
     matches!(
         e,
-        Error::Ews { .. } | Error::Said(Say::CalendarHttp { .. } | Say::CalendarUnavailable { .. })
+        Error::Ews { .. }
+            | Error::Said(Say::CalendarHttp { .. } | Say::CalendarUnavailable { .. } | Say::CalendarChanged)
     )
+}
+
+fn unconfirmed(e: &Error) -> bool {
+    matches!(e, Error::Said(Say::CalendarUnconfirmed))
 }
 
 #[cfg(test)]
@@ -1123,6 +1190,10 @@ mod tests {
         listed: usize,
         // Unix seconds.
         now: i64,
+        // What the removals answer, in order; then a removal is done.
+        removals: VecDeque<depesha_core::Result<()>>,
+        // Each removal sent: the id, the version and how many calendars came with it.
+        removes: Vec<(String, Option<String>, usize)>,
     }
 
     impl Script {
@@ -1163,6 +1234,18 @@ mod tests {
             script.asked_calendars.push(calendar.to_owned());
             script.next()
         }
+
+        async fn remove(
+            &mut self,
+            calendars: &[Calendar],
+            id: &str,
+            version: Option<&str>,
+        ) -> depesha_core::Result<()> {
+            let mut script = lock(&self.0);
+            let sent = (id.to_owned(), version.map(str::to_owned), calendars.len());
+            script.removes.push(sent);
+            script.removals.pop_front().unwrap_or(Ok(()))
+        }
     }
 
     impl Mailbox for Fake {
@@ -1194,7 +1277,7 @@ mod tests {
         }
 
         // Through a `Listing`, as `Exchange`, `Yandex` and `Google` do.
-        async fn answer(&self, seat: &mut Seat, ask: Ask) -> depesha_core::Result<Answer> {
+        async fn answer(&self, seat: &mut Seat, ask: Ask<'_>) -> depesha_core::Result<Answer> {
             let (hidden, now) = {
                 let mut script = lock(&self.script);
                 script.asked.push(seat.number);
@@ -1613,6 +1696,57 @@ mod tests {
         let (one, two) = tokio::join!(ask_once(&service, &both), ask_once(&service, &both));
         assert_eq!((ids(&one), ids(&two)), (vec!["m"], vec!["m"]));
         assert_eq!(opened_and_asked(&a), (1, vec![1, 1]));
+    }
+
+    async fn remove_once(service: &Service<Seat>, mailbox: &Fake, id: &str) -> depesha_core::Result<()> {
+        let removal = Ask::Remove {
+            id,
+            version: Some("\"7\""),
+        };
+        ask(&service.slot(mailbox.id()), mailbox, removal).await.map(drop)
+    }
+
+    // The session the grid's reads keep, with the calendars it listed, hidden ones too.
+    #[tokio::test]
+    async fn a_meeting_is_removed_over_the_kept_session_with_its_calendars() {
+        let service = Service::default();
+        let a = caldav("a", &[("one", "Один"), ("two", "Два")], &["two"], Vec::new());
+        ask_once(&service, &[&a]).await;
+        remove_once(&service, &a, "one/m.ics").await.unwrap();
+        assert_eq!(opened_and_asked(&a), (1, vec![1, 1]));
+        let script = lock(&a.script);
+        assert_eq!(script.removes, [("one/m.ics".to_owned(), Some("\"7\"".to_owned()), 2)]);
+        assert_eq!(script.listed, 1);
+    }
+
+    // Sent again, a removal the server may have made would meet its own change. A connection
+    // lost before the request went out is no such failure.
+    #[tokio::test]
+    async fn a_removal_the_server_may_have_made_is_not_sent_again() {
+        let failures = [
+            ("unconfirmed", Error::Said(Say::CalendarUnconfirmed), 1, 1),
+            ("changed", Error::Said(Say::CalendarChanged), 1, 1),
+            ("closed", Error::Closed, 2, 2),
+        ];
+        for (name, failure, sent, opened) in failures {
+            let service = Service::default();
+            let a = fake("a", Vec::new());
+            lock(&a.script).removals = VecDeque::from([Err(failure)]);
+            ask_once(&service, &[&a]).await;
+            let removed = remove_once(&service, &a, "m").await;
+            assert_eq!(removed.is_ok(), sent == 2, "{name}");
+            assert_eq!(lock(&a.script).removes.len(), sent, "{name}");
+            assert_eq!(opened_and_asked(&a).0, opened, "{name}");
+            ask_once(&service, &[&a]).await;
+            assert_eq!(opened_and_asked(&a).0, opened, "{name}: the session is kept");
+        }
+    }
+
+    #[test]
+    fn a_google_meeting_is_not_removed_yet() {
+        assert!(removable(Kind::Exchange).is_ok());
+        assert!(removable(Kind::Yandex).is_ok());
+        assert_eq!(removable(Kind::Google).unwrap_err().kind, ErrorKind::Unsupported);
     }
 
     #[tokio::test]

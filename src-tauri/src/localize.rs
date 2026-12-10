@@ -229,6 +229,8 @@ fn say_ru(say: &Say) -> String {
             let reason = reason.as_deref().map(|r| format!(": {r}")).unwrap_or_default();
             format!("сервер календаря {answered} (HTTP {status}){reason}")
         }
+        Say::CalendarChanged => "встреча изменилась на сервере, календарь обновится".into(),
+        Say::CalendarUnconfirmed => "сервер календаря не подтвердил изменение, календарь обновится".into(),
         Say::SearchCharset { info } => {
             format!("сервер не выполнил поиск по-русски (нет поддержки CHARSET UTF-8): {info}")
         }
@@ -503,6 +505,16 @@ mod tests {
                 },
                 "the calendar server refused (HTTP 403): CalDAV API has not been used in project 1 before or it is disabled.",
                 "сервер календаря отказал (HTTP 403): CalDAV API has not been used in project 1 before or it is disabled.",
+            ),
+            (
+                Say::CalendarChanged,
+                "the meeting changed on the server; the calendar will refresh",
+                "встреча изменилась на сервере, календарь обновится",
+            ),
+            (
+                Say::CalendarUnconfirmed,
+                "network: the calendar server did not confirm the change; the calendar will refresh",
+                "сеть: сервер календаря не подтвердил изменение, календарь обновится",
             ),
             (
                 Say::SearchCharset { info: s("x") },
