@@ -29,11 +29,11 @@ export function noticeOf(e: Event): Notice {
     end: days ? localDay(days.end) : timed(e.end),
     all_day: e.all_day,
     location: e.location,
-    link: null,
+    link: e.link,
     organizer: e.organizer,
     attendees: [],
     repeat: null,
-    description: null,
+    description: e.description,
   };
   return {
     // `publish` is a meeting put in a calendar, not sent to be answered: one's own.

@@ -18,7 +18,7 @@ const wall = (hour: number, minute = 0) => ({ year: 2026, month: 12, day: 9, hou
 
 const event = (title: string, from: number, to: number): Event => ({
   account_id: "a", id: title, change_key: null, uid: null, title, start: wall(Math.floor(from), (from % 1) * 60), end: wall(Math.floor(to), (to % 1) * 60),
-  all_day: false, location: null, organizer: null, mine: "accepted", cancelled: false, calendar: null,
+  all_day: false, location: null, organizer: null, mine: "accepted", cancelled: false, calendar: null, link: null, description: null,
 });
 
 const at = (startHour: number): MeetingAt => ({

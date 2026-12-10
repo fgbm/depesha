@@ -195,6 +195,33 @@ describe("an invitation", () => {
   });
 });
 
+describe("the description of a meeting", () => {
+  const room = "https://meet.example.org/room-1";
+  const described = (description: string) => notice({ events: [meeting({ description })] });
+
+  it("makes a link in the text a link that opens through the app, which asks first", () => {
+    const open = vi.spyOn(app.ui, "openLink").mockResolvedValue();
+    const t = draw(described(`Повестка встречи.\nПрисоединиться: ${room}.`));
+    const links = [...t.querySelectorAll<HTMLAnchorElement>(".cal-d p a")];
+    expect(links.map((a) => [a.getAttribute("href"), a.textContent])).toEqual([[room, room]]);
+    expect(t.querySelector(".cal-d p")?.textContent).toBe(`Повестка встречи.\nПрисоединиться: ${room}.`);
+    const click = new MouseEvent("click", { bubbles: true, cancelable: true });
+    links[0].dispatchEvent(click);
+    expect(click.defaultPrevented).toBe(true);
+    expect(open).toHaveBeenCalledWith(room);
+    open.mockRestore();
+  });
+
+  // A link of the text shows its own address: markup of the server cannot name it otherwise.
+  it("keeps the markup of the text as text", () => {
+    const t = draw(described("Повестка: <b>важно</b> <a href=\"https://evil.example\">сюда</a>"));
+    const text = t.querySelector(".cal-d p")!;
+    expect(text.querySelector("b")).toBeNull();
+    expect([...text.querySelectorAll("a")].map((a) => [a.getAttribute("href"), a.textContent])).toEqual([["https://evil.example", "https://evil.example"]]);
+    expect(text.textContent).toBe("Повестка: <b>важно</b> <a href=\"https://evil.example\">сюда</a>");
+  });
+});
+
 describe("a cancelled meeting", () => {
   it("is framed in red with the time struck through, and offers no visit to the calendar", () => {
     const cancelled = meeting({ cancelled: true });
@@ -509,7 +536,7 @@ describe("a line a plugin adds to the card", () => {
 const utc = (hour: number, minute: number): ExchangeWall => ({ year: 2030, month: 11, day: 6, hour, minute, all_day: false, zone: "UTC", offset: 0 });
 const report: Event = {
   account_id: "a", id: "r", change_key: null, uid: null, title: "Отчёт по складу", start: utc(11, 30), end: utc(12, 30), all_day: false,
-  location: null, organizer: null, mine: "accepted", cancelled: false, calendar: null,
+  location: null, organizer: null, mine: "accepted", cancelled: false, calendar: null, link: null, description: null,
 };
 const backend = vi.fn(async (): Promise<Span> => ({ events: [report], failed: [], calendars: [] }));
 const ready: Status[] = [{ account_id: "a", kind: "exchange", state: "ready" }];

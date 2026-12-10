@@ -193,6 +193,28 @@ export async function run() {
       });
     }, { retry: true });
 
+    await step("10.11.2.1", "карточка встречи в Teams в сетке: «Подключиться» своей строкой под местом, описание из тела встречи свёрнуто, ссылка в нём — ссылка", async () => {
+      // The fake gives the body Outlook writes for a meeting in Teams (e2e/fake-ews.mjs, BODIES).
+      const teams = "https://teams.microsoft.com/l/meetup-join/19%3ameeting_fake%40thread.v2/0";
+      await openPage();
+      await d.until(`meeting «${week[2].subject}»`, () => meetingText(C), 20000);
+      await d.exec("[...document.querySelectorAll('.week .ec-event')].find((e) => e.dataset.id === arguments[0]).focus()", C);
+      await d.pressKey(ENTER);
+      const card = await d.until(
+        "the card of the call",
+        () =>
+          d.exec(
+            "const c = document.querySelector('.week .card'); if (!c || c.style.visibility !== 'visible') return null; const p = c.querySelector('.cal-d p'); return { rows: [...c.querySelectorAll('.cr')].map((r) => r.innerText.trim()), join: [...c.querySelectorAll('.cr button')].find((b) => b.innerText.trim() === 'Подключиться')?.title ?? null, text: p?.innerText ?? null, links: [...(p?.querySelectorAll('a') ?? [])].map((a) => a.getAttribute('href')), folded: !!p?.classList.contains('fade') }",
+          ),
+        5000,
+      );
+      if (card.rows[card.rows.indexOf(week[2].location) + 1] !== "Подключиться" || card.join !== teams) throw new Error(`строки карточки: ${JSON.stringify(card.rows)}, «Подключиться» ведёт на ${card.join}`);
+      if (!card.text?.includes("Повестка встречи.") || !card.folded || !card.links.includes(teams)) throw new Error(`описание: ${JSON.stringify(card)}`);
+      await screenshot("calendar-card-call");
+      await d.pressKey(ESC);
+      await d.until("the card closed", async () => (await d.findAll(".week .card")).length === 0, 5000);
+    }, { retry: true });
+
     await step("10.11.3", "ящик Exchange не ответил: строка о нём и «Повторить»; после повтора неделя на месте", async () => {
       await leavePage();
       ews.failCalendar();

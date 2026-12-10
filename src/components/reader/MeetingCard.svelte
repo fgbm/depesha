@@ -35,6 +35,7 @@
     repeatLabel,
     whenLabel,
   } from "../../lib/meeting";
+  import { linkify } from "../../lib/format";
   import { copyMeetingLink } from "../../lib/meetingActions";
   import { meetingAnswers } from "../../lib/meetingAnswers.svelte";
   import { registry } from "../../plugin-host/registry.svelte";
@@ -216,7 +217,12 @@
       {/if}
       {#if meeting.description && !cancelled}
         <div class="cal-d">
-          <p class:fade={!descriptionOpen}>{meeting.description}</p>
+          <!-- Text, never the server's HTML: its addresses become links that ask before they open. -->
+          <p class:fade={!descriptionOpen}>
+            {#each linkify(meeting.description) as part, i (i)}
+              {#if part.href}<a href={part.href} onclick={(e) => { e.preventDefault(); void app.ui.openLink(part.href!); }}>{part.text}</a>{:else}{part.text}{/if}
+            {/each}
+          </p>
           <button class="more" aria-expanded={descriptionOpen} onclick={() => (descriptionOpen = !descriptionOpen)}>
             {descriptionOpen ? t("cal.hide") : t("act.more")}
           </button>
@@ -408,6 +414,11 @@
   .cal-d p {
     margin: 0;
     white-space: pre-wrap;
+  }
+
+  .cal-d a {
+    color: var(--link);
+    overflow-wrap: anywhere;
   }
 
   /* The first lines and «Ещё» (2.1 А): the rest is a click away, not a scroll. */

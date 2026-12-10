@@ -41,6 +41,10 @@ export interface Event {
    */
   all_day: boolean;
   location: string | null;
+  /** The way into the meeting's call, which «Подключиться» opens. */
+  link: string | null;
+  /** Plain text: the card shows it as text and makes only its addresses links. */
+  description: string | null;
   organizer: Party | null;
   mine: Mine;
   cancelled: boolean;

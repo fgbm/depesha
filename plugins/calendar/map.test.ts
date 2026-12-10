@@ -30,6 +30,8 @@ const event = (from: string, to: string, over: Partial<Event> = {}): Event => ({
   mine: "accepted",
   cancelled: false,
   calendar: null,
+  link: null,
+  description: null,
   ...over,
 });
 

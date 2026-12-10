@@ -29,6 +29,8 @@ const event = (over: Partial<Event> = {}): Event => ({
   mine: "accepted",
   cancelled: false,
   calendar: null,
+  link: null,
+  description: null,
   ...over,
 });
 
@@ -94,6 +96,14 @@ describe("the card of a meeting in the grid", () => {
     expect(m.all_day).toBe(true);
     expect(m.start).toEqual({ year: 2026, month: 12, day: 10, hour: 0, minute: 0, all_day: true, zone: null, offset: null });
     expect(m.end).toEqual({ year: 2026, month: 12, day: 12, hour: 0, minute: 0, all_day: true, zone: null, offset: null });
+  });
+});
+
+describe("the call and the description of a meeting in the grid", () => {
+  it("reach the card as the calendar gives them", () => {
+    const link = "https://teams.microsoft.com/l/meetup-join/19%3ameeting_x%40thread.v2/0";
+    const description = `Повестка встречи.\nПрисоединиться: ${link}`;
+    expect(noticeOf(event({ link, description })).events[0]).toMatchObject({ link, description });
   });
 });
 

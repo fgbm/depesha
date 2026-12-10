@@ -49,7 +49,7 @@ const wall = (iso: string): Wall => {
 
 const event = (id: string, from: string, to: string, over: Partial<Event> = {}): Event => ({
   account_id: "a", id, change_key: null, uid: null, title: id, start: wall(from), end: wall(to), all_day: false,
-  location: null, organizer: null, mine: "accepted", cancelled: false, calendar: null, ...over,
+  location: null, organizer: null, mine: "accepted", cancelled: false, calendar: null, link: null, description: null, ...over,
 });
 
 interface Box {
@@ -788,6 +788,36 @@ async function openMeeting(title: string) {
   await vi.advanceTimersByTimeAsync(20);
   flushSync();
 }
+
+// A meeting in Teams, as Exchange gives it: the place names the service, the body holds the link.
+const CALL_LINK = "https://teams.microsoft.com/l/meetup-join/19%3ameeting_x%40thread.v2/0";
+const CALL = (over: Partial<Event> = {}) =>
+  event("Звонок", "2026-12-09T07:00Z", "2026-12-09T08:00Z", { location: "Microsoft Teams", link: CALL_LINK, description: `Повестка встречи.\nПрисоединиться: ${CALL_LINK}`, ...over });
+const cardRows = () => [...(dialog()?.querySelectorAll(".cr") ?? [])].map((r) => r.textContent?.trim());
+
+describe("the card of a meeting: the call and the description", () => {
+  it("puts «Подключиться» on its own row under the place, and the description folded, its link a link", async () => {
+    await open({ events: [CALL()], failed: [] });
+    await openMeeting("Звонок");
+    const rows = cardRows();
+    expect(rows[rows.indexOf("Microsoft Teams") + 1]).toBe("Подключиться");
+    expect(dialog()?.querySelector<HTMLButtonElement>(".cr button")?.title).toBe(CALL_LINK);
+    const text = dialog()?.querySelector(".cal-d p");
+    expect(text?.classList.contains("fade")).toBe(true);
+    expect(text?.textContent).toBe(`Повестка встречи.\nПрисоединиться: ${CALL_LINK}`);
+    expect([...(text?.querySelectorAll("a") ?? [])].map((a) => a.getAttribute("href"))).toEqual([CALL_LINK]);
+    expect(cardButton("Ещё")).toBeDefined();
+  });
+
+  it("adds no row of the call and no description to a meeting without them", async () => {
+    await open({ events: [CALL({ link: null, description: null })], failed: [] });
+    await openMeeting("Звонок");
+    const rows = cardRows();
+    expect(rows.slice(rows.indexOf("Microsoft Teams") + 1)).toEqual([]);
+    expect(dialog()?.querySelector(".cal-d")).toBeNull();
+    expect(answers()).not.toContain("Подключиться");
+  });
+});
 
 describe("the answers of the card of a meeting", () => {
   beforeEach(() => void invoke.mockReset().mockResolvedValue(10));
