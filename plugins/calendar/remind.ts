@@ -19,7 +19,7 @@ const SHOWN_MS = 15_000;
 export function followReminders(ctx: PluginContext) {
   ctx.onBackend("calendar-reminder", (payload) => {
     const { title, body, link } = payload as Reminder;
-    // One action, as the card has: a meeting with a call is joined, any other opens the calendar.
+    // One action, as the card has.
     const action = link ? { label: ctx.t(SHELL.join), run: () => ctx.openLink(link) } : { label: ctx.t(SHELL.open), run: () => ctx.mail.showPage("calendar") };
     ctx.toast(`${title} — ${body}`, { action, ms: SHOWN_MS });
   });

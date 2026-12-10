@@ -544,12 +544,11 @@ impl Notifier {
         show(app, &mut notes, title, body, target, None, Placing::default());
     }
 
-    /// A meeting soon: a click shows the window, and a web link of its call adds «Join».
+    /// A meeting soon: a click shows the window, and `call`, a [`web_link`] of its call, adds «Join».
     pub fn remind(&self, app: &AppHandle, title: &str, body: &str, call: Option<&str>) {
         if crate::background::main_in_front(app) || quiet(title) {
             return;
         }
-        let call = call.filter(|link| web_link(link));
         let mut notes = lock(&self.notes);
         show(app, &mut notes, title, body, None, call, Placing::default());
     }
@@ -591,8 +590,8 @@ fn open_call(app: &AppHandle, link: &str) {
     }
 }
 
-// Only web links leave a notification, as `commands::open_link` allows.
-fn web_link(link: &str) -> bool {
+// An http or https URL that `Url::parse` takes: `https://` alone or a space in the host is not one.
+pub(crate) fn web_link(link: &str) -> bool {
     url::Url::parse(link).is_ok_and(|u| matches!(u.scheme(), "http" | "https"))
 }
 
@@ -988,11 +987,10 @@ fn show(
                     };
                     match response {
                         notify_rust::ActionResponse::Custom("default") => clicked(&app, note.and_then(|n| n.target)),
-                        notify_rust::ActionResponse::Custom("join") => {
-                            if let Some(link) = note.and_then(|n| n.call) {
-                                open_call(&app, &link);
-                            }
-                        }
+                        notify_rust::ActionResponse::Custom("join") => match note.and_then(|n| n.call) {
+                            Some(link) => open_call(&app, &link),
+                            None => crate::background::show_main(&app),
+                        },
                         _ => {}
                     }
                 }),
@@ -1122,7 +1120,14 @@ fn join_url(link: &str) -> Option<String> {
         return None;
     }
     let url = signed_url(&format!("join?url={}", enc(link)), &Route::Join(link.to_owned()));
-    (url.len() <= LAUNCH_MAX).then_some(url)
+    if url.len() > LAUNCH_MAX {
+        tracing::debug!(
+            len = url.len(),
+            "a toast goes without «Join»: its link is over the limit of `launch`"
+        );
+        return None;
+    }
+    Some(url)
 }
 
 #[cfg(windows)]
@@ -1953,6 +1958,23 @@ mod tests {
         );
         // Too long for a toast: the toast goes without the button rather than not at all.
         assert_eq!(join_url(&format!("https://x/{}", "a".repeat(LAUNCH_MAX))), None);
+    }
+
+    #[test]
+    fn a_repeated_call_link_is_read_as_the_first_one() {
+        crate::install_secret::init_with([1u8; 32]);
+        let signed = join_url(CALL).unwrap();
+        let (head, sig) = signed.split_once("&sig=").unwrap();
+        let legit = head.strip_prefix("depesha://join?url=").unwrap();
+        let evil = enc("https://evil.example/j/1");
+        assert_eq!(
+            parse_signed_url(&format!("depesha://join?url={evil}&url={legit}&sig={sig}")),
+            Some(Route::Window)
+        );
+        assert_eq!(
+            parse_signed_url(&format!("depesha://join?url={legit}&url={evil}&sig={sig}")),
+            Some(Route::Join(CALL.into()))
+        );
     }
 
     #[cfg(windows)]

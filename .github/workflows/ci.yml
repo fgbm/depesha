@@ -388,7 +388,7 @@ jobs:
       - if: runner.os == 'Windows'
         run: cargo clippy -p depesha --lib -- -D warnings
       # Attachment path spellings (#79): string tests plus one on a real file, which only Windows can run.
-      # The notification's toast XML and its routes are built only for Windows.
+      # Notifications: the toast XML and the code that shows it are built only for Windows; routes and signatures are platform-neutral and run on Linux too.
       - if: runner.os == 'Windows'
         run: cargo test -p depesha --lib -- "paths::" "desktop_notify::"
       # Packages only; update artifacts need the signing key, which only releases get.

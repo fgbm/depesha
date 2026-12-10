@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 
 use crate::calendar::{self, Span, instant};
 use crate::config::Settings;
-use crate::desktop_notify::ru_form;
+use crate::desktop_notify::{ru_form, web_link};
 use crate::lang::pick;
 use crate::state::AppState;
 use crate::tr;
@@ -163,7 +163,8 @@ struct Meeting {
     end: i64,
     // The href of its CalDAV calendar or the id of its EWS folder.
     calendar: Option<String>,
-    // The way into its call (`depesha_calendar::Event::link`).
+    // The way into its call (`depesha_calendar::Event::link`), a web link only: the toast and the
+    // notification offer «Join» for the same links.
     link: Option<String>,
 }
 
@@ -267,7 +268,7 @@ fn meeting(e: Event) -> Option<Meeting> {
         title: e.title,
         location: e.location,
         calendar: e.calendar,
-        link: e.link,
+        link: e.link.filter(|l| web_link(l)),
     })
 }
 
@@ -585,6 +586,17 @@ mod tests {
         let told = due(&mut plan, at(15, 50), 10 * MINUTE);
         let links: Vec<Option<&str>> = told.iter().map(|m| m.link.as_deref()).collect();
         assert_eq!(links, [Some("https://telemost.yandex.ru/j/123"), None]);
+    }
+
+    #[test]
+    fn a_call_link_that_is_not_a_web_one_is_left_out_of_the_reminder() {
+        for link in ["https://", "https://a b", "javascript:alert(1)", ""] {
+            let e = Event {
+                link: Some(link.into()),
+                ..event("a", "call", 16)
+            };
+            assert_eq!(meeting(e).unwrap().link, None, "{link}");
+        }
     }
 
     #[test]
