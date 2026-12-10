@@ -117,7 +117,10 @@ impl CalDav {
         let mut first_failure = None;
         let mut skipped: Vec<&str> = Vec::new();
         for home in &homes {
-            match self.home(home).await {
+            // A home that gives no answer fails the whole list: a list cut short by a passing fault
+            // would stand until the session reads it again.
+            let reply = self.call("PROPFIND", home, "1", LIST).await?;
+            match self.home(reply) {
                 Ok((found, others)) => {
                     calendars.extend(found);
                     left_out += others;
@@ -130,7 +133,7 @@ impl CalDav {
                 }
             }
         }
-        // A home that fails does not hide the calendars of the homes that answered.
+        // A home that answers with a failure does not hide the calendars of the homes that answered.
         if skipped.len() == homes.len()
             && let Some(e) = first_failure
         {
@@ -187,9 +190,9 @@ impl CalDav {
         Ok(events)
     }
 
-    // The calendars of a home, and how many other collections it holds.
-    async fn home(&mut self, home: &str) -> Result<(Vec<Calendar>, usize)> {
-        let reply = checked(self.call("PROPFIND", home, "1", LIST).await?, Forbidden::Login)?;
+    // The calendars in the answer of a home, and how many other collections it holds.
+    fn home(&self, reply: Reply) -> Result<(Vec<Calendar>, usize)> {
+        let reply = checked(reply, Forbidden::Login)?;
         let doc = multistatus(&reply.body)?;
         let mut calendars = Vec::new();
         let mut others = 0;

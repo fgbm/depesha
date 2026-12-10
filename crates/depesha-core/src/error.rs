@@ -565,6 +565,7 @@ impl Error {
                 enhanced: Some(e),
                 ..
             } if e == "4.4.2" => ErrorKind::RateLimited,
+            Self::Said(Say::CalendarUnavailable { status: 429 }) => ErrorKind::RateLimited,
             Self::TooLarge { .. } => ErrorKind::TooLarge,
             Self::NotFound => ErrorKind::NotFound,
             Self::Paused => ErrorKind::Paused,
@@ -1022,6 +1023,17 @@ mod tests {
         );
         assert_eq!(Error::Timeout("answer").kind(), ErrorKind::Network);
         assert_eq!(Error::Closed.kind(), ErrorKind::Network);
+    }
+
+    // A calendar server that asks to wait must not be asked sooner, as one cut off is.
+    #[test]
+    fn a_calendar_server_that_asks_to_wait_is_rate_limited() {
+        let wait = Error::Said(Say::CalendarUnavailable { status: 429 });
+        assert_eq!(wait.kind(), ErrorKind::RateLimited);
+        for status in [502, 503, 504] {
+            let down = Error::Said(Say::CalendarUnavailable { status });
+            assert_eq!(down.kind(), ErrorKind::Network, "{status}");
+        }
     }
 
     #[test]

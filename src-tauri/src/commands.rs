@@ -428,8 +428,10 @@ pub(crate) async fn remove_mailbox(state: &AppState, id: &str) -> CmdResult<usiz
     }
     state.forget_token(id);
     state.calendar.forget(id);
-    secrets::delete(id).await?;
-    secrets::delete(&secrets::calendar_key(id)).await?;
+    // Each secret is deleted even when deleting the other one fails.
+    let own = secrets::delete(id).await;
+    let calendar = secrets::delete(&secrets::calendar_key(id)).await;
+    own.and(calendar)?;
     Ok(queued.len())
 }
 

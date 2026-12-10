@@ -27,8 +27,8 @@ const AHEAD: i64 = 2 * 3600;
 // would wake late after it.
 const NAP: i64 = 60;
 // Seconds to the next ask after a round a mailbox did not answer for its network; each such round
-// doubles it up to `ASK_EVERY`. A refusal or a busy server is not asked sooner: a wrong password
-// tried often locks an AD account.
+// doubles it up to `ASK_EVERY`. A refusal is not asked sooner: a wrong password tried often locks
+// an AD account. Nor is a server that asks to wait (HTTP 429).
 const RETRY: i64 = 60;
 // The page activates the plugins after the window shows, and a toast sent before that is lost.
 // The page sends no signal that it is ready, so the first round waits.
@@ -158,6 +158,8 @@ struct Meeting {
     location: Option<String>,
     start: i64,
     end: i64,
+    // The href of its CalDAV calendar.
+    calendar: Option<String>,
 }
 
 // With the start: a meeting moved to another time, or another time of a repeated one, is told
@@ -194,18 +196,31 @@ struct Plan {
 }
 
 impl Plan {
-    // A mailbox that did not answer keeps its meetings of the last answer. When only one of its
-    // calendars did not answer, it keeps none: the answer cannot tell that calendar's meetings from
-    // those the other calendars dropped.
+    // A mailbox that did not answer keeps its meetings of the last answer, and so does a calendar
+    // that did not. The rest take the new answer.
     fn took(&mut self, span: Span) {
-        let failed: HashSet<&str> = span
-            .failed
-            .iter()
-            .filter(|f| f.calendar.is_none())
-            .map(|f| f.account_id.as_str())
+        let mut mailboxes = HashSet::new();
+        let mut calendars = HashSet::new();
+        for f in &span.failed {
+            match &f.href {
+                None => mailboxes.insert(f.account_id.as_str()),
+                Some(href) => calendars.insert((f.account_id.as_str(), href.as_str())),
+            };
+        }
+        let kept = |m: &Meeting| {
+            mailboxes.contains(m.account_id.as_str())
+                || m.calendar
+                    .as_deref()
+                    .is_some_and(|c| calendars.contains(&(m.account_id.as_str(), c)))
+        };
+        self.meetings.retain(kept);
+        let fresh: Vec<Meeting> = span
+            .events
+            .into_iter()
+            .filter_map(meeting)
+            .filter(|m| !kept(m))
             .collect();
-        self.meetings.retain(|m| failed.contains(m.account_id.as_str()));
-        self.meetings.extend(span.events.into_iter().filter_map(meeting));
+        self.meetings.extend(fresh);
     }
 
     // The meetings to tell of now, each once: their moment has come and they have not started.
@@ -246,6 +261,7 @@ fn meeting(e: Event) -> Option<Meeting> {
         uid: e.uid.filter(|uid| !uid.is_empty()),
         title: e.title,
         location: e.location,
+        calendar: e.calendar,
     })
 }
 
@@ -421,6 +437,7 @@ mod tests {
             failed: vec![Failed {
                 account_id: "b".into(),
                 calendar: None,
+                href: None,
                 error: CmdError::new(ErrorKind::Network, "down"),
             }],
             calendars: Vec::new(),
@@ -429,25 +446,32 @@ mod tests {
         assert_eq!(ids(&due(&mut plan, at(16, 50), lead)), ["three"]);
     }
 
-    // The meetings of a calendar that answers no more are not told: the mailbox's answer cannot
-    // tell them from the meetings its other calendars dropped.
     #[test]
-    fn a_calendar_that_did_not_answer_keeps_no_meetings_of_its_mailbox() {
+    fn a_calendar_that_did_not_answer_keeps_its_own_meetings_of_the_last_answer() {
         let lead = 10 * MINUTE;
-        let mut plan = plan_of(vec![event("a", "one", 16), event("a", "two", 17)]);
-        for _ in 0..3 {
+        let of = |calendar: &str, id: &str, hour: u32| Event {
+            calendar: Some(calendar.into()),
+            ..event("a", id, hour)
+        };
+        let mut plan = plan_of(vec![
+            of("/home/", "one", 16),
+            of("/work/", "two", 17),
+            of("/work/", "dropped", 18),
+        ]);
+        for _ in 0..2 {
             plan.took(Span {
-                events: vec![event("a", "two", 17)],
+                events: vec![of("/work/", "two", 17), of("/work/", "new", 19)],
                 failed: vec![Failed {
                     account_id: "a".into(),
                     calendar: Some("Дом".into()),
+                    href: Some("/home/".into()),
                     error: CmdError::new(ErrorKind::Other, "403"),
                 }],
                 calendars: Vec::new(),
             });
         }
-        assert!(due(&mut plan, at(15, 50), lead).is_empty());
-        assert_eq!(ids(&plan.meetings), ["two"]);
+        assert_eq!(ids(&plan.meetings), ["one", "two", "new"]);
+        assert_eq!(ids(&due(&mut plan, at(15, 50), lead)), ["one"]);
     }
 
     fn settings(disabled: &[&str], own: Option<serde_json::Value>) -> Settings {
@@ -493,6 +517,7 @@ mod tests {
             location: location.map(Into::into),
             start,
             end: start + 3600,
+            calendar: None,
         }
     }
 
@@ -598,6 +623,7 @@ mod tests {
         let failed = |kind| Failed {
             account_id: "a".into(),
             calendar: None,
+            href: None,
             error: CmdError::new(kind, "x"),
         };
         assert!(!network_failed(&[]));

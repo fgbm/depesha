@@ -4,7 +4,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
-use chrono::{DateTime, Datelike, Local, Months, TimeZone, Utc};
+use chrono::{DateTime, Datelike, Local, MappedLocalTime, Months, NaiveDate, TimeDelta, TimeZone, Utc};
 use depesha_calendar::Event;
 use depesha_calendar::caldav::{self, Auth, CalDav, Calendar};
 use depesha_core::account::Account;
@@ -25,24 +25,41 @@ use crate::worker::kind_needs_user;
 const PLUGIN: &str = "calendar";
 // The mailboxes of Yandex 360 domains use these hosts too.
 const YANDEX_IMAP: [&str; 2] = ["imap.yandex.ru", "imap.yandex.com"];
+// Seconds a mailbox's list of calendars is used as read. A calendar added on the server shows
+// within this time.
+const LISTED_FOR: i64 = 15 * 60;
 
 type Slot<S> = Arc<tokio::sync::Mutex<Option<S>>>;
+
+// By account id; a mailbox not in it is at the first generation.
+type Generations = HashMap<String, u64>;
 
 /// A session per account id, kept between calls. The map's lock only finds a mailbox's
 /// slot; a call waits on the slot, so a mailbox never has two sessions at once.
 pub struct Service<S = Live> {
     sessions: Mutex<HashMap<String, Slot<S>>>,
+    marks: Mutex<Marks>,
+}
+
+// What the asks told of the logins of the mailboxes.
+#[derive(Default)]
+struct Marks {
+    // Raised by `forget`. An ask begun before it may have used the password the user has just
+    // replaced, so what that ask tells is dropped.
+    generations: Generations,
     // Mailboxes the background does not ask: an ask of theirs was refused for a reason only the
     // user can fix (a wrong password). NTLM authorises the connection, not the request, so the
     // worker may not be paused yet while a new connect of ours is refused.
-    held: Mutex<HashSet<String>>,
+    held: HashSet<String>,
+    // Mailboxes whose last ask, from any path, was refused the login as a whole.
+    refused: HashSet<String>,
 }
 
 impl<S> Default for Service<S> {
     fn default() -> Self {
         Self {
             sessions: Mutex::default(),
-            held: Mutex::default(),
+            marks: Mutex::default(),
         }
     }
 }
@@ -52,11 +69,55 @@ impl<S> Service<S> {
     /// or the mailbox is gone.
     pub fn forget(&self, account_id: &str) {
         lock(&self.sessions).remove(account_id);
-        lock(&self.held).remove(account_id);
+        let mut marks = lock(&self.marks);
+        *marks.generations.entry(account_id.to_owned()).or_default() += 1;
+        marks.held.remove(account_id);
+        marks.refused.remove(account_id);
     }
 
     fn slot(&self, account_id: &str) -> Slot<S> {
         lock(&self.sessions).entry(account_id.to_owned()).or_default().clone()
+    }
+
+    // Taken before an ask reads the credentials.
+    fn generations(&self) -> Generations {
+        lock(&self.marks).generations.clone()
+    }
+
+    fn held(&self, account_id: &str) -> bool {
+        lock(&self.marks).held.contains(account_id)
+    }
+
+    fn refused(&self, account_id: &str) -> bool {
+        lock(&self.marks).refused.contains(account_id)
+    }
+
+    // `failed` is the kind of the failure of the whole mailbox, none when it answered.
+    fn note_login(&self, account_id: &str, begun: &Generations, failed: Option<ErrorKind>) {
+        self.mark(account_id, begun, |marks| match failed {
+            None => {
+                marks.refused.remove(account_id);
+            }
+            Some(ErrorKind::Auth) => {
+                marks.refused.insert(account_id.to_owned());
+            }
+            Some(_) => {}
+        });
+    }
+
+    fn hold(&self, account_id: &str, begun: &Generations) {
+        self.mark(account_id, begun, |marks| {
+            marks.held.insert(account_id.to_owned());
+        });
+    }
+
+    // Under one lock with the generation check, so a `forget` cannot come between the check and
+    // the mark.
+    fn mark(&self, account_id: &str, begun: &Generations, mark: impl FnOnce(&mut Marks)) {
+        let mut marks = lock(&self.marks);
+        if marks.generations.get(account_id) == begun.get(account_id) {
+            mark(&mut marks);
+        }
     }
 }
 
@@ -93,16 +154,17 @@ pub struct Status {
 pub enum State {
     Ready,
     NeedsPassword,
-    // The background met a refused login: the app password was revoked.
+    // The last ask of the mailbox, from any path, met a refused login: the app password was
+    // revoked.
     Refused,
 }
 
 // Exchange logs in as the mailbox does, so its calendar is always ready.
-fn state_of(kind: Kind, has_secret: bool, held: bool) -> State {
+fn state_of(kind: Kind, has_secret: bool, refused: bool) -> State {
     match kind {
         Kind::Exchange => State::Ready,
         Kind::Yandex if !has_secret => State::NeedsPassword,
-        Kind::Yandex if held => State::Refused,
+        Kind::Yandex if refused => State::Refused,
         Kind::Yandex => State::Ready,
     }
 }
@@ -141,13 +203,16 @@ pub struct Failed {
     pub account_id: String,
     // The name of the calendar that did not answer; none when the whole mailbox did not.
     pub calendar: Option<String>,
+    // That calendar's href, as `Event::calendar` gives it.
+    pub href: Option<String>,
     pub error: CmdError,
 }
 
 /// The meetings between `from` and `to` (unix seconds) of every mailbox with a calendar.
 pub async fn events(state: &Arc<AppState>, from: i64, to: i64) -> CmdResult<Span> {
     let (from, to) = window(from, to)?;
-    Ok(ask_all(&state.calendar, sources(state).await, from, to, |_| true).await)
+    let (mailboxes, begun) = sources(state).await;
+    Ok(ask_all(&state.calendar, mailboxes, &begun, from, to, |_| true).await)
 }
 
 /// The same for work nobody asked for just now, of the mailboxes `running` lets through by id.
@@ -159,7 +224,8 @@ pub async fn background_events(
     running: impl Fn(&str) -> bool,
 ) -> CmdResult<Span> {
     let (from, to) = window(from, to)?;
-    Ok(ask_background(&state.calendar, sources(state).await, from, to, running).await)
+    let (mailboxes, begun) = sources(state).await;
+    Ok(ask_background(&state.calendar, mailboxes, &begun, from, to, running).await)
 }
 
 pub async fn status(state: &Arc<AppState>) -> CmdResult<Vec<Status>> {
@@ -169,9 +235,9 @@ pub async fn status(state: &Arc<AppState>) -> CmdResult<Vec<Status>> {
             continue;
         };
         let has_secret = kind == Kind::Yandex && secrets::get(&calendar_key(&account.id)).await?.is_some();
-        let held = lock(&state.calendar.held).contains(&account.id);
+        let refused = state.calendar.refused(&account.id);
         all.push(Status {
-            state: state_of(kind, has_secret, held),
+            state: state_of(kind, has_secret, refused),
             account_id: account.id,
             kind,
         });
@@ -200,11 +266,14 @@ pub async fn list(state: &Arc<AppState>, account_id: &str) -> CmdResult<Vec<Cale
     match kind(&account) {
         Some(Kind::Exchange) => Ok(Vec::new()),
         Some(Kind::Yandex) => {
+            let begun = state.calendar.generations();
             let settings = state.settings();
             let mailbox = Yandex::of(account, &settings).await?.ok_or_else(not_connected)?;
             let slot = state.calendar.slot(account_id);
-            let answer = ask(&slot, &Source::Yandex(mailbox), Ask::Calendars).await?;
-            Ok(calendars_of(account_id, answer.calendars))
+            let answer = ask(&slot, &Source::Yandex(mailbox), Ask::Calendars).await;
+            let failed = answer.as_ref().err().map(Error::kind);
+            state.calendar.note_login(account_id, &begun, failed);
+            Ok(calendars_of(account_id, answer?.calendars))
         }
         None => Err(no_password()),
     }
@@ -231,8 +300,10 @@ fn not_connected() -> CmdError {
 }
 
 // The mailboxes to ask, in the order of the settings: every Exchange one, and every Yandex one
-// whose app password is kept. The sessions of the mailboxes not among them go.
-async fn sources(state: &Arc<AppState>) -> Vec<Source> {
+// whose app password is kept. The sessions of the mailboxes not among them go. The generations
+// are taken before a password is read.
+async fn sources(state: &Arc<AppState>) -> (Vec<Source>, Generations) {
+    let begun = state.calendar.generations();
     let settings = state.settings();
     let mut sources = Vec::new();
     for account in state.accounts() {
@@ -258,7 +329,7 @@ async fn sources(state: &Arc<AppState>) -> Vec<Source> {
         }
     }
     lock(&state.calendar.sessions).retain(|id, _| sources.iter().any(|s| s.id() == id));
-    sources
+    (sources, begun)
 }
 
 // The hrefs of the mailbox's calendars the user unticked. The plugin keeps them under `hidden`
@@ -300,19 +371,28 @@ fn window_error() -> CmdError {
 }
 
 /// The moment of a wall clock, unix seconds. A wall without an offset is read in the reader's own
-/// zone, as the interface reads a zone it cannot resolve. None for a date that does not exist or
-/// a time the zone skips.
+/// zone, as the interface reads a zone it cannot resolve. None for a date that does not exist.
 pub fn instant(w: &Wall) -> Option<i64> {
-    match w.offset {
-        Some(offset) => Utc
+    instant_in(w, &Local)
+}
+
+// A wall without an offset is read in `zone`. One in the gap of a clock set forward is read an
+// hour later, as JS `Date` reads it.
+fn instant_in<Tz: TimeZone>(w: &Wall, zone: &Tz) -> Option<i64> {
+    if let Some(offset) = w.offset {
+        return Utc
             .with_ymd_and_hms(w.year, w.month, w.day, w.hour, w.minute, 0)
             .single()
-            .map(|t| t.timestamp() - i64::from(offset)),
-        None => Local
-            .with_ymd_and_hms(w.year, w.month, w.day, w.hour, w.minute, 0)
-            .earliest()
-            .map(|t| t.timestamp()),
+            .map(|t| t.timestamp() - i64::from(offset));
     }
+    let wall = NaiveDate::from_ymd_opt(w.year, w.month, w.day)?.and_hms_opt(w.hour, w.minute, 0)?;
+    let moment = match zone.from_local_datetime(&wall) {
+        MappedLocalTime::None => zone
+            .from_local_datetime(&wall.checked_add_signed(TimeDelta::hours(1))?)
+            .earliest(),
+        moment => moment.earliest(),
+    };
+    moment.map(|t| t.timestamp())
 }
 
 #[derive(Clone, Copy)]
@@ -322,33 +402,21 @@ enum Ask {
     Calendars,
 }
 
-// A calendar that failed on its own leaves the rest of the mailbox's answer.
 #[derive(Default)]
 struct Answer {
     events: Vec<Event>,
-    // By the name of the calendar.
-    failed: Vec<(String, Error)>,
+    // The calendars that failed on their own, while the rest of the mailbox answered.
+    failed: Vec<(Calendar, Error)>,
     // Of a CalDAV mailbox, hidden ones too, in the server's order.
     calendars: Vec<Calendar>,
 }
 
-impl Answer {
-    // A failure of the network or of the login fails the whole mailbox; any other (a 403, a 404)
-    // is the calendar's own.
-    fn took(&mut self, calendar: &Calendar, result: depesha_core::Result<Vec<Event>>) -> depesha_core::Result<()> {
-        match result {
-            Ok(events) => self.events.extend(events),
-            Err(e) if fails_mailbox(&e) => return Err(e),
-            Err(e) => self.failed.push((calendar.name.clone(), e)),
-        }
-        Ok(())
-    }
-}
-
-// A certificate or a TLS fault is the server's, not one calendar's.
+// A failure of the network, a server that asks to wait, or a failure only the user can fix (a
+// refused login, a certificate) stops the asks of the mailbox: its other calendars would fail
+// alike. Any other failure (a 403, a 404, a TLS fault) is the calendar's own.
 fn fails_mailbox(e: &Error) -> bool {
     let kind = e.kind();
-    kind == ErrorKind::Network || kind_needs_user(kind)
+    matches!(kind, ErrorKind::Network | ErrorKind::RateLimited) || kind_needs_user(kind)
 }
 
 // A mailbox apart from the app, so that the tests need neither the app nor a server.
@@ -356,6 +424,9 @@ trait Mailbox: Send + Sync + 'static {
     type Session: Send + 'static;
 
     fn id(&self) -> &str;
+
+    // Whether a new session may log in with other credentials than a kept one.
+    fn renews_login(&self) -> bool;
 
     fn connect(&self) -> impl Future<Output = depesha_core::Result<Self::Session>> + Send;
 
@@ -383,6 +454,13 @@ impl Mailbox for Source {
         match self {
             Self::Exchange(m) => m.id(),
             Self::Yandex(m) => m.id(),
+        }
+    }
+
+    fn renews_login(&self) -> bool {
+        match self {
+            Self::Exchange(m) => m.renews_login(),
+            Self::Yandex(m) => m.renews_login(),
         }
     }
 
@@ -416,6 +494,11 @@ impl Mailbox for Exchange {
         &self.account.id
     }
 
+    // An OAuth bearer is fixed at connect, and a new connect refreshes it.
+    fn renews_login(&self) -> bool {
+        true
+    }
+
     async fn connect(&self) -> depesha_core::Result<Session> {
         match self.state.connect(&self.account).await? {
             Conn::Ews(s) => Ok(s),
@@ -443,10 +526,104 @@ struct Yandex {
     hidden: HashSet<String>,
 }
 
-// The calendars are read at the session's first ask.
-pub struct Dav {
-    client: CalDav,
-    calendars: Option<Vec<Calendar>>,
+// A CalDAV session. The calendars are read at its first ask, and again once the list is old or
+// after a calendar failed: a deleted calendar answers 404.
+pub struct Dav<S = CalDav> {
+    server: S,
+    // With the moment they were read, unix seconds.
+    calendars: Option<(Vec<Calendar>, i64)>,
+}
+
+// The two asks of a CalDAV server, apart from the server so that the tests need none.
+trait Server: Send {
+    fn list(&mut self) -> impl Future<Output = depesha_core::Result<Vec<Calendar>>> + Send;
+
+    fn read(
+        &mut self,
+        calendar: &str,
+        from: DateTime<Utc>,
+        to: DateTime<Utc>,
+        account_id: &str,
+        me: &[String],
+    ) -> impl Future<Output = depesha_core::Result<Vec<Event>>> + Send;
+}
+
+impl Server for CalDav {
+    async fn list(&mut self) -> depesha_core::Result<Vec<Calendar>> {
+        self.calendars().await
+    }
+
+    async fn read(
+        &mut self,
+        calendar: &str,
+        from: DateTime<Utc>,
+        to: DateTime<Utc>,
+        account_id: &str,
+        me: &[String],
+    ) -> depesha_core::Result<Vec<Event>> {
+        self.events(calendar, from, to, account_id, me).await
+    }
+}
+
+// The bounds are on the methods: on the impl, the private trait would bound a public type.
+impl<S> Dav<S> {
+    async fn listed(&mut self, fresh: bool, now: i64) -> depesha_core::Result<Vec<Calendar>>
+    where
+        S: Server,
+    {
+        if !fresh
+            && let Some((calendars, at)) = &self.calendars
+            // A clock set back reads them again too.
+            && (*at..at.saturating_add(LISTED_FOR)).contains(&now)
+        {
+            return Ok(calendars.clone());
+        }
+        let found = self.server.list().await?;
+        self.calendars = Some((found.clone(), now));
+        Ok(found)
+    }
+
+    // The calendars not in `hidden` are asked, and one that fails on its own leaves the rest of
+    // the answer. When not one of them answered, the first failure is the whole mailbox's: the
+    // server is down for all of them.
+    async fn answer(
+        &mut self,
+        ask: Ask,
+        hidden: &HashSet<String>,
+        account_id: &str,
+        me: &[String],
+        now: i64,
+    ) -> depesha_core::Result<Answer>
+    where
+        S: Server,
+    {
+        let calendars = self.listed(matches!(ask, Ask::Calendars), now).await?;
+        let mut answer = Answer::default();
+        if let Ask::Events { from, to } = ask {
+            let mut answered = 0_usize;
+            // One after another: the session has one connection.
+            for calendar in calendars.iter().filter(|c| !hidden.contains(&c.href)) {
+                match self.server.read(&calendar.href, from, to, account_id, me).await {
+                    Ok(events) => {
+                        answered += 1;
+                        answer.events.extend(events);
+                    }
+                    Err(e) if fails_mailbox(&e) => return Err(e),
+                    Err(e) => answer.failed.push((calendar.clone(), e)),
+                }
+            }
+            if !answer.failed.is_empty() {
+                self.calendars = None;
+            }
+            if answered == 0
+                && let Some((_, e)) = answer.failed.drain(..).next()
+            {
+                return Err(e);
+            }
+        }
+        answer.calendars = calendars;
+        Ok(answer)
+    }
 }
 
 impl Yandex {
@@ -478,59 +655,50 @@ impl Mailbox for Yandex {
         &self.account.id
     }
 
+    // The app password is fixed, and a new session would only send it again.
+    fn renews_login(&self) -> bool {
+        false
+    }
+
     async fn connect(&self) -> depesha_core::Result<Dav> {
         Ok(Dav {
-            client: client(&self.account, &self.password)?,
+            server: client(&self.account, &self.password)?,
             calendars: None,
         })
     }
 
     async fn answer(&self, dav: &mut Dav, ask: Ask) -> depesha_core::Result<Answer> {
-        let kept = dav.calendars.clone().filter(|_| matches!(ask, Ask::Events { .. }));
-        let calendars = match kept {
-            Some(kept) => kept,
-            None => {
-                let found = dav.client.calendars().await?;
-                dav.calendars = Some(found.clone());
-                found
-            }
-        };
-        let mut answer = Answer::default();
-        if let Ask::Events { from, to } = ask {
-            let me = self.account.own_addresses();
-            // One after another: the session has one connection.
-            for calendar in calendars.iter().filter(|c| !self.hidden.contains(&c.href)) {
-                let result = dav.client.events(&calendar.href, from, to, &self.account.id, &me).await;
-                answer.took(calendar, result)?;
-            }
-        }
-        answer.calendars = calendars;
-        Ok(answer)
+        let me = self.account.own_addresses();
+        let now = Utc::now().timestamp();
+        dav.answer(ask, &self.hidden, &self.account.id, &me, now).await
     }
 }
 
 async fn ask_background<M: Mailbox>(
     service: &Service<M::Session>,
     mailboxes: Vec<M>,
+    begun: &Generations,
     from: DateTime<Utc>,
     to: DateTime<Utc>,
     running: impl Fn(&str) -> bool,
 ) -> Span {
-    let asked = |id: &str| running(id) && !lock(&service.held).contains(id);
-    let span = ask_all(service, mailboxes, from, to, asked).await;
-    let refused = span
-        .failed
-        .iter()
-        .filter(|f| f.calendar.is_none() && kind_needs_user(f.error.kind));
-    lock(&service.held).extend(refused.map(|f| f.account_id.clone()));
+    let asked = |id: &str| running(id) && !service.held(id);
+    let span = ask_all(service, mailboxes, begun, from, to, asked).await;
+    for f in &span.failed {
+        if f.href.is_none() && kind_needs_user(f.error.kind) {
+            service.hold(&f.account_id, begun);
+        }
+    }
     span
 }
 
 // The mailboxes are asked at once, so a slow one does not hold the others up. The order of the
-// answer does not depend on which mailbox answers first.
+// answer does not depend on which mailbox answers first. `begun` was taken before the
+// credentials of `mailboxes` were read.
 async fn ask_all<M: Mailbox>(
     service: &Service<M::Session>,
     mailboxes: Vec<M>,
+    begun: &Generations,
     from: DateTime<Utc>,
     to: DateTime<Utc>,
     asked: impl Fn(&str) -> bool,
@@ -557,38 +725,41 @@ async fn ask_all<M: Mailbox>(
         calendars: Vec::new(),
     };
     for (account_id, result) in ids.into_iter().zip(results) {
-        match result.unwrap_or(Err(Error::Closed)) {
+        let result = result.unwrap_or(Err(Error::Closed));
+        service.note_login(&account_id, begun, result.as_ref().err().map(Error::kind));
+        match result {
             Ok(answer) => {
                 span.events.extend(answer.events);
-                span.failed.extend(answer.failed.into_iter().map(|(name, e)| Failed {
-                    account_id: account_id.clone(),
-                    calendar: Some(name),
-                    error: e.into(),
-                }));
+                span.failed
+                    .extend(answer.failed.into_iter().map(|(calendar, e)| Failed {
+                        account_id: account_id.clone(),
+                        calendar: Some(calendar.name),
+                        href: Some(calendar.href),
+                        error: e.into(),
+                    }));
                 span.calendars.extend(calendars_of(&account_id, answer.calendars));
             }
             Err(e) => span.failed.push(Failed {
                 account_id,
                 calendar: None,
+                href: None,
                 error: e.into(),
             }),
         }
     }
     // A meeting whose moment cannot be told comes last.
-    let at = |e: &Event| instant(&e.start).map_or((true, 0), |t| (false, t));
-    span.events.sort_by(|a, b| {
-        at(a)
-            .cmp(&at(b))
-            .then_with(|| a.account_id.cmp(&b.account_id))
-            .then_with(|| a.id.cmp(&b.id))
+    span.events.sort_by_cached_key(|e| {
+        let at = instant(&e.start).map_or((true, 0), |t| (false, t));
+        (at, e.account_id.clone(), e.id.clone())
     });
     span
 }
 
 // A kept session may carry an OAuth bearer that ran out after it was opened (the bearer is fixed
 // at connect, and only a new connect refreshes it) or a connection the server forgot. So a kept
-// session that fails other than with an answer of the server is replaced once. A session opened
-// for this call is not retried.
+// session that fails other than with an answer of the server is replaced once. A refused login is
+// not, when the new session would log in the same way: each look at the grid would cost two
+// refusals. A session opened for this call is not retried.
 async fn ask<M: Mailbox>(slot: &Slot<M::Session>, mailbox: &M, what: Ask) -> depesha_core::Result<Answer> {
     let mut slot = slot.lock().await;
     // Out of the slot while in use: a call dropped halfway leaves behind no session with a
@@ -597,7 +768,7 @@ async fn ask<M: Mailbox>(slot: &Slot<M::Session>, mailbox: &M, what: Ask) -> dep
         let result = mailbox.answer(&mut session, what).await;
         match result {
             // Kind and tag only: the error's words may quote the server's answer (#191).
-            Err(e) if !serves(&e) => tracing::debug!(
+            Err(e) if !serves(&e) && (e.kind() != ErrorKind::Auth || mailbox.renews_login()) => tracing::debug!(
                 account = %mailbox_tag(mailbox.id()),
                 kind = e.kind().as_str(),
                 tag = e.tag(),
@@ -631,8 +802,10 @@ mod tests {
     use std::collections::VecDeque;
     use std::time::Duration;
 
+    use chrono::{FixedOffset, NaiveDateTime};
     use depesha_calendar::Mine;
     use depesha_core::account::EwsConfig;
+    use depesha_core::tls::CertProblem;
     use serde_json::json;
 
     use super::*;
@@ -640,6 +813,8 @@ mod tests {
     #[derive(Default)]
     struct Script {
         connect_fails: bool,
+        // The password is fixed for the session, as for Yandex.
+        fixed_login: bool,
         // Sessions are numbered from 1 in the order they are opened.
         opened: usize,
         // What the mailbox answers, in the order of asking: one for each calendar it asks when it
@@ -647,10 +822,15 @@ mod tests {
         answers: VecDeque<depesha_core::Result<Vec<Event>>>,
         // The session each ask went over.
         asked: Vec<usize>,
-        calendars: Vec<Calendar>,
+        // As the server lists them; none for a mailbox with the one calendar, as on Exchange.
+        calendars: Option<Vec<Calendar>>,
         hidden: HashSet<String>,
         // The hrefs of the calendars asked.
         asked_calendars: Vec<String>,
+        // How many times the calendars were listed.
+        listed: usize,
+        // Unix seconds.
+        now: i64,
     }
 
     impl Script {
@@ -665,14 +845,46 @@ mod tests {
         script: Arc<Mutex<Script>>,
     }
 
+    struct Seat {
+        number: usize,
+        dav: Dav<Scripted>,
+    }
+
+    struct Scripted(Arc<Mutex<Script>>);
+
+    impl Server for Scripted {
+        async fn list(&mut self) -> depesha_core::Result<Vec<Calendar>> {
+            let mut script = lock(&self.0);
+            script.listed += 1;
+            Ok(script.calendars.clone().unwrap_or_default())
+        }
+
+        async fn read(
+            &mut self,
+            calendar: &str,
+            _: DateTime<Utc>,
+            _: DateTime<Utc>,
+            _: &str,
+            _: &[String],
+        ) -> depesha_core::Result<Vec<Event>> {
+            let mut script = lock(&self.0);
+            script.asked_calendars.push(calendar.to_owned());
+            script.next()
+        }
+    }
+
     impl Mailbox for Fake {
-        type Session = usize;
+        type Session = Seat;
 
         fn id(&self) -> &str {
             self.id
         }
 
-        async fn connect(&self) -> depesha_core::Result<usize> {
+        fn renews_login(&self) -> bool {
+            !lock(&self.script).fixed_login
+        }
+
+        async fn connect(&self) -> depesha_core::Result<Seat> {
             // Long enough for a second call to come while this one connects.
             tokio::time::sleep(Duration::from_millis(20)).await;
             let mut script = lock(&self.script);
@@ -680,27 +892,29 @@ mod tests {
                 return Err(Error::Timeout("connect"));
             }
             script.opened += 1;
-            Ok(script.opened)
+            Ok(Seat {
+                number: script.opened,
+                dav: Dav {
+                    server: Scripted(self.script.clone()),
+                    calendars: None,
+                },
+            })
         }
 
-        // A mailbox with calendars asks them as `Yandex` does.
-        async fn answer(&self, session: &mut usize, _: Ask) -> depesha_core::Result<Answer> {
-            let mut script = lock(&self.script);
-            script.asked.push(*session);
-            let mut answer = Answer::default();
-            if script.calendars.is_empty() {
-                answer.events = script.next()?;
-                return Ok(answer);
-            }
-            let calendars = script.calendars.clone();
-            let shown: Vec<&Calendar> = calendars.iter().filter(|c| !script.hidden.contains(&c.href)).collect();
-            for calendar in shown {
-                script.asked_calendars.push(calendar.href.clone());
-                let result = script.next();
-                answer.took(calendar, result)?;
-            }
-            answer.calendars = calendars;
-            Ok(answer)
+        // A mailbox with calendars answers as `Yandex` does.
+        async fn answer(&self, seat: &mut Seat, ask: Ask) -> depesha_core::Result<Answer> {
+            let (hidden, now) = {
+                let mut script = lock(&self.script);
+                script.asked.push(seat.number);
+                if script.calendars.is_none() {
+                    return Ok(Answer {
+                        events: script.next()?,
+                        ..Answer::default()
+                    });
+                }
+                (script.hidden.clone(), script.now)
+            };
+            seat.dav.answer(ask, &hidden, self.id, &[], now).await
         }
     }
 
@@ -724,18 +938,22 @@ mod tests {
         let mailbox = fake(id, answers);
         {
             let mut script = lock(&mailbox.script);
-            script.calendars = calendars
-                .iter()
-                .map(|&(href, name)| Calendar {
-                    href: href.into(),
-                    name: name.into(),
-                    color: None,
-                    ctag: None,
-                })
-                .collect();
+            script.calendars = Some(listing(calendars));
             script.hidden = hidden.iter().map(|&h| h.to_owned()).collect();
         }
         mailbox
+    }
+
+    fn listing(calendars: &[(&str, &str)]) -> Vec<Calendar> {
+        calendars
+            .iter()
+            .map(|&(href, name)| Calendar {
+                href: href.into(),
+                name: name.into(),
+                color: None,
+                ctag: None,
+            })
+            .collect()
     }
 
     fn unreachable(id: &'static str) -> Fake {
@@ -780,15 +998,15 @@ mod tests {
         }
     }
 
-    async fn ask_once(service: &Service<usize>, mailboxes: &[&Fake]) -> Span {
+    async fn ask_once(service: &Service<Seat>, mailboxes: &[&Fake]) -> Span {
         ask_only(service, mailboxes, |_| true).await
     }
 
-    async fn ask_only(service: &Service<usize>, mailboxes: &[&Fake], asked: impl Fn(&str) -> bool) -> Span {
+    async fn ask_only(service: &Service<Seat>, mailboxes: &[&Fake], asked: impl Fn(&str) -> bool) -> Span {
         let from = Utc.with_ymd_and_hms(2026, 12, 6, 21, 0, 0).unwrap();
         let to = Utc.with_ymd_and_hms(2026, 12, 13, 21, 0, 0).unwrap();
         let mailboxes = mailboxes.iter().map(|&m| m.clone()).collect();
-        ask_all(service, mailboxes, from, to, asked).await
+        ask_all(service, mailboxes, &service.generations(), from, to, asked).await
     }
 
     fn ids(span: &Span) -> Vec<&str> {
@@ -799,11 +1017,15 @@ mod tests {
         span.failed.iter().map(|f| f.account_id.as_str()).collect()
     }
 
-    fn failed_calendars(span: &Span) -> Vec<(&str, Option<&str>)> {
+    fn failed_calendars(span: &Span) -> Vec<(&str, Option<&str>, Option<&str>)> {
         span.failed
             .iter()
-            .map(|f| (f.account_id.as_str(), f.calendar.as_deref()))
+            .map(|f| (f.account_id.as_str(), f.calendar.as_deref(), f.href.as_deref()))
             .collect()
+    }
+
+    fn refused() -> depesha_core::Result<Vec<Event>> {
+        Err(Error::Auth("CalDAV: HTTP 401".into()))
     }
 
     fn opened_and_asked(mailbox: &Fake) -> (usize, Vec<usize>) {
@@ -823,11 +1045,11 @@ mod tests {
         assert_eq!(span.failed[0].error.kind, ErrorKind::Network);
     }
 
-    async fn background(service: &Service<usize>, mailboxes: &[&Fake]) -> Span {
+    async fn background(service: &Service<Seat>, mailboxes: &[&Fake]) -> Span {
         let from = Utc.with_ymd_and_hms(2026, 12, 9, 15, 0, 0).unwrap();
         let to = Utc.with_ymd_and_hms(2026, 12, 9, 17, 0, 0).unwrap();
         let mailboxes = mailboxes.iter().map(|&m| m.clone()).collect();
-        ask_background(service, mailboxes, from, to, |_| true).await
+        ask_background(service, mailboxes, &service.generations(), from, to, |_| true).await
     }
 
     // A wrong password tried again and again locks an AD account.
@@ -967,25 +1189,96 @@ mod tests {
         );
         let span = ask_once(&Service::default(), &[&a]).await;
         assert_eq!(ids(&span), ["m"]);
-        assert_eq!(failed_calendars(&span), [("a", Some("Дом"))]);
+        assert_eq!(failed_calendars(&span), [("a", Some("Дом"), Some("/home/"))]);
         assert_eq!(span.failed[0].error.kind, ErrorKind::Other);
     }
 
     #[tokio::test]
-    async fn a_calendar_cut_off_by_the_network_or_the_login_fails_its_whole_mailbox() {
-        for whole in [Error::Timeout("HTTP answer"), Error::Auth("CalDAV: HTTP 401".into())] {
+    async fn a_calendar_cut_off_by_the_network_the_login_or_a_wait_fails_its_whole_mailbox() {
+        for whole in [
+            Error::Timeout("HTTP answer"),
+            Error::Auth("CalDAV: HTTP 401".into()),
+            Error::Said(Say::CalendarUnavailable { status: 429 }),
+        ] {
             let kind = whole.kind();
             let a = caldav(
                 "a",
-                &[("/home/", "Дом"), ("/work/", "Работа")],
+                &[("/home/", "Дом"), ("/work/", "Работа"), ("/team/", "Команда")],
                 &[],
                 vec![Ok(vec![meeting("a", "m", 9)]), Err(whole)],
             );
             let span = ask_once(&Service::default(), &[&a]).await;
             assert!(span.events.is_empty());
-            assert_eq!(failed_calendars(&span), [("a", None)]);
+            assert_eq!(failed_calendars(&span), [("a", None, None)]);
             assert_eq!(span.failed[0].error.kind, kind);
+            assert_eq!(lock(&a.script).asked_calendars, ["/home/", "/work/"], "{kind:?}");
         }
+    }
+
+    // One dead server is one failure, and the reminders keep the mailbox's meetings.
+    #[tokio::test]
+    async fn a_mailbox_whose_calendars_all_failed_fails_once_as_a_whole() {
+        let tls = Error::Tls(tokio_rustls::rustls::Error::DecryptError);
+        let a = caldav(
+            "a",
+            &[("/home/", "Дом"), ("/hidden/", "Скрытый"), ("/work/", "Работа")],
+            &["/hidden/"],
+            vec![Err(tls), Err(Error::Said(Say::CalendarHttp { status: 404 }))],
+        );
+        let span = ask_once(&Service::default(), &[&a]).await;
+        assert!(span.events.is_empty() && span.calendars.is_empty());
+        assert_eq!(failed_calendars(&span), [("a", None, None)]);
+        assert_eq!(span.failed[0].error.tag, "tls");
+
+        let none_shown = caldav("b", &[("/home/", "Дом")], &["/home/"], Vec::new());
+        assert!(ask_once(&Service::default(), &[&none_shown]).await.failed.is_empty());
+    }
+
+    #[tokio::test]
+    async fn the_calendars_are_listed_again_once_the_list_is_old() {
+        let service = Service::default();
+        let a = caldav("a", &[("/home/", "Дом")], &[], Vec::new());
+        lock(&a.script).now = 1_796_590_800;
+        ask_once(&service, &[&a]).await;
+        lock(&a.script).calendars = Some(listing(&[("/home/", "Дом"), ("/work/", "Работа")]));
+        lock(&a.script).now += LISTED_FOR - 1;
+        assert_eq!(ask_once(&service, &[&a]).await.calendars.len(), 1);
+        lock(&a.script).now += 1;
+        let span = ask_once(&service, &[&a]).await;
+        let hrefs: Vec<&str> = span.calendars.iter().map(|c| c.href.as_str()).collect();
+        assert_eq!(hrefs, ["/home/", "/work/"]);
+        let script = lock(&a.script);
+        assert_eq!(script.listed, 2);
+        assert_eq!(script.asked_calendars, ["/home/", "/home/", "/home/", "/work/"]);
+        assert_eq!(script.opened, 1);
+    }
+
+    // A calendar deleted on the server answers 404 and must drop out of the list.
+    #[tokio::test]
+    async fn a_calendar_that_failed_has_the_calendars_listed_again() {
+        let service = Service::default();
+        let gone = Error::Said(Say::CalendarHttp { status: 404 });
+        let a = caldav(
+            "a",
+            &[("/home/", "Дом"), ("/work/", "Работа")],
+            &[],
+            vec![
+                Err(gone),
+                Ok(vec![meeting("a", "m", 9)]),
+                Ok(vec![meeting("a", "m", 9)]),
+            ],
+        );
+        let first = ask_once(&service, &[&a]).await;
+        assert_eq!(failed_calendars(&first), [("a", Some("Дом"), Some("/home/"))]);
+        lock(&a.script).calendars = Some(listing(&[("/work/", "Работа")]));
+        let second = ask_once(&service, &[&a]).await;
+        assert!(second.failed.is_empty());
+        assert_eq!(ids(&second), ["m"]);
+        assert_eq!(second.calendars.len(), 1);
+        let script = lock(&a.script);
+        assert_eq!(script.listed, 2);
+        assert_eq!(script.asked_calendars, ["/home/", "/work/", "/work/"]);
+        assert_eq!(script.opened, 1);
     }
 
     #[tokio::test]
@@ -1012,11 +1305,66 @@ mod tests {
     async fn the_meetings_come_in_the_order_of_their_moments() {
         let mut moscow = meeting("a", "moscow", 10);
         moscow.start.offset = Some(3 * 3600);
+        // Its fields alone would put it first.
         let mut unknown = meeting("a", "unknown", 0);
-        unknown.start.month = 13;
+        (unknown.start.year, unknown.start.month, unknown.start.day) = (2025, 2, 30);
         let a = fake("a", vec![Ok(vec![unknown, meeting("a", "utc", 8), moscow])]);
         let span = ask_once(&Service::default(), &[&a]).await;
         assert_eq!(ids(&span), ["moscow", "utc", "unknown"]);
+    }
+
+    // The settings show the password refused, whoever asked.
+    #[tokio::test]
+    async fn a_refused_login_marks_the_mailbox_until_it_answers_or_is_forgotten() {
+        let service = Service::default();
+        let certificate = Error::Certificate(Box::new(CertProblem {
+            host: "caldav.yandex.ru".into(),
+            reason: "expired".into(),
+            why: Default::default(),
+            sha256: String::new(),
+            subject: String::new(),
+            issuer: String::new(),
+            not_after: None,
+        }));
+        let a = fake("a", vec![refused(), Ok(Vec::new()), refused(), Err(certificate)]);
+        lock(&a.script).fixed_login = true;
+        ask_once(&service, &[&a]).await;
+        assert!(service.refused("a"));
+        assert!(!service.held("a"), "only the background holds a mailbox");
+        ask_once(&service, &[&a]).await;
+        assert!(!service.refused("a"));
+        ask_once(&service, &[&a]).await;
+        assert!(service.refused("a"));
+        service.forget("a");
+        assert!(!service.refused("a"));
+        assert_eq!(failed(&ask_once(&service, &[&a]).await), ["a"]);
+        assert!(!service.refused("a"), "a certificate is not a refused password");
+    }
+
+    // The background may ask with the old password while the user saves a new one.
+    #[tokio::test]
+    async fn a_refusal_that_comes_after_the_mailbox_was_forgotten_marks_nothing() {
+        let service = Service::default();
+        let a = fake("a", vec![refused()]);
+        let mailboxes = [&a];
+        let (span, ()) = tokio::join!(biased; background(&service, &mailboxes), async { service.forget("a") });
+        assert_eq!(failed(&span), ["a"]);
+        assert!(!service.refused("a"));
+        assert!(!service.held("a"));
+        assert_eq!(failed(&background(&service, &[&a]).await), Vec::<&str>::new());
+    }
+
+    // Each look at the grid would cost two refused logins.
+    #[tokio::test]
+    async fn a_refused_password_is_not_sent_again_over_a_new_session() {
+        let service = Service::default();
+        let a = fake("a", vec![Ok(Vec::new()), refused(), refused()]);
+        lock(&a.script).fixed_login = true;
+        ask_once(&service, &[&a]).await;
+        for _ in 0..2 {
+            assert_eq!(failed(&ask_once(&service, &[&a]).await), ["a"]);
+        }
+        assert_eq!(opened_and_asked(&a), (1, vec![1, 1, 1]));
     }
 
     fn settings(own: Value) -> Settings {
@@ -1075,7 +1423,7 @@ mod tests {
 
     #[test]
     fn a_yandex_calendar_is_ready_with_its_password_until_it_is_refused() {
-        for (kind, has_secret, held, state) in [
+        for (kind, has_secret, refused, state) in [
             (Kind::Exchange, false, false, State::Ready),
             (Kind::Exchange, false, true, State::Ready),
             (Kind::Exchange, true, false, State::Ready),
@@ -1085,7 +1433,11 @@ mod tests {
             (Kind::Yandex, true, false, State::Ready),
             (Kind::Yandex, true, true, State::Refused),
         ] {
-            assert_eq!(state_of(kind, has_secret, held), state, "{kind:?} {has_secret} {held}");
+            assert_eq!(
+                state_of(kind, has_secret, refused),
+                state,
+                "{kind:?} {has_secret} {refused}"
+            );
         }
     }
 
@@ -1109,5 +1461,83 @@ mod tests {
             .earliest()
             .map(|t| t.timestamp());
         assert_eq!(instant(&wall(None)), local);
+    }
+
+    fn wall_at(year: i32, month: u32, day: u32, hour: u32, minute: u32) -> Wall {
+        Wall {
+            year,
+            month,
+            day,
+            hour,
+            minute,
+            all_day: false,
+            zone: None,
+            offset: None,
+        }
+    }
+
+    // The runners of CI are in UTC, where the reader's own zone tells nothing.
+    #[test]
+    fn a_wall_without_an_offset_is_read_in_the_zone_given() {
+        let msk = FixedOffset::east_opt(3 * 3600).unwrap();
+        let as_utc = Utc.with_ymd_and_hms(2026, 12, 9, 12, 30, 0).unwrap().timestamp();
+        assert_eq!(instant_in(&wall_at(2026, 12, 9, 12, 30), &msk), Some(as_utc - 3 * 3600));
+    }
+
+    // UTC+2 until 2026-03-29T00:00Z and UTC+3 after: the walls from 02:00 to 03:00 of that day
+    // do not exist.
+    #[derive(Clone)]
+    struct Spring;
+
+    impl Spring {
+        fn change() -> NaiveDateTime {
+            NaiveDate::from_ymd_opt(2026, 3, 29)
+                .unwrap()
+                .and_hms_opt(0, 0, 0)
+                .unwrap()
+        }
+
+        fn hours(hours: i32) -> FixedOffset {
+            FixedOffset::east_opt(hours * 3600).unwrap()
+        }
+    }
+
+    impl TimeZone for Spring {
+        type Offset = FixedOffset;
+
+        fn from_offset(_: &FixedOffset) -> Self {
+            Spring
+        }
+
+        fn offset_from_local_date(&self, local: &NaiveDate) -> MappedLocalTime<FixedOffset> {
+            self.offset_from_local_datetime(&local.and_hms_opt(12, 0, 0).unwrap())
+        }
+
+        fn offset_from_local_datetime(&self, local: &NaiveDateTime) -> MappedLocalTime<FixedOffset> {
+            let gap = Spring::change() + TimeDelta::hours(2);
+            if *local < gap {
+                MappedLocalTime::Single(Spring::hours(2))
+            } else if *local < gap + TimeDelta::hours(1) {
+                MappedLocalTime::None
+            } else {
+                MappedLocalTime::Single(Spring::hours(3))
+            }
+        }
+
+        fn offset_from_utc_date(&self, utc: &NaiveDate) -> FixedOffset {
+            self.offset_from_utc_datetime(&utc.and_hms_opt(0, 0, 0).unwrap())
+        }
+
+        fn offset_from_utc_datetime(&self, utc: &NaiveDateTime) -> FixedOffset {
+            Spring::hours(if *utc < Spring::change() { 2 } else { 3 })
+        }
+    }
+
+    #[test]
+    fn a_wall_in_the_gap_of_a_clock_set_forward_is_read_an_hour_later() {
+        let utc = |day, hour, minute| Utc.with_ymd_and_hms(2026, 3, day, hour, minute, 0).unwrap().timestamp();
+        assert_eq!(instant_in(&wall_at(2026, 3, 29, 1, 30), &Spring), Some(utc(28, 23, 30)));
+        assert_eq!(instant_in(&wall_at(2026, 3, 29, 2, 30), &Spring), Some(utc(29, 0, 30)));
+        assert_eq!(instant_in(&wall_at(2026, 3, 29, 3, 30), &Spring), Some(utc(29, 0, 30)));
     }
 }

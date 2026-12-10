@@ -469,7 +469,7 @@ async fn a_refused_calendar_is_not_a_refused_login() {
 
 #[tokio::test]
 async fn a_passing_outage_is_a_network_error() {
-    for status in [429, 502, 503, 504] {
+    for status in [502, 503, 504] {
         let (_, got) = events_of(|f| f.refuse = Some((status, Some(EVENTS)))).await;
         let e = got.unwrap_err();
         assert_eq!(e.kind(), ErrorKind::Network, "{status}: {e}");
@@ -478,6 +478,18 @@ async fn a_passing_outage_is_a_network_error() {
             "{status}: {e}"
         );
     }
+}
+
+/// The next ask does not come sooner, as it does for a server cut off.
+#[tokio::test]
+async fn a_server_that_asks_to_wait_is_rate_limited() {
+    let (_, got) = events_of(|f| f.refuse = Some((429, Some(EVENTS)))).await;
+    let e = got.unwrap_err();
+    assert_eq!(e.kind(), ErrorKind::RateLimited, "{e}");
+    assert!(
+        matches!(e, Error::Said(Say::CalendarUnavailable { status: 429 })),
+        "{e}"
+    );
 }
 
 #[tokio::test]
@@ -544,6 +556,19 @@ async fn skips_a_refused_home_when_another_one_answers() {
         assert_eq!(got.unwrap(), yandex_calendars(), "{homes:?}");
         assert_eq!(paths(&fake), ["/", PRINCIPAL, homes[0], homes[1]]);
     }
+}
+
+/// A list cut short would stand until the session reads it again.
+#[tokio::test]
+async fn fails_when_a_home_is_lost_to_the_network() {
+    let (fake, got) = calendars_of(|f| {
+        f.homes = Some(vec![HOME.into(), SHARED.into()]);
+        f.served = Some(3);
+    })
+    .await;
+    let e = got.unwrap_err();
+    assert!(e.link_lost(), "{e}");
+    assert_eq!(paths(&fake), ["/", PRINCIPAL, HOME]);
 }
 
 #[tokio::test]
