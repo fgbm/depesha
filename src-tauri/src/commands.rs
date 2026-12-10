@@ -369,9 +369,7 @@ pub(crate) async fn save_login(
         }
     }
     state.save_account(account.clone())?;
-    crate::calendar::tell_refused(state, state.calendar.forget(&account.id));
-    let worker = worker::spawn(state.clone(), account.clone());
-    state.set_worker(&account.id, Some(worker));
+    state.restart_mailbox(&account);
     Ok(account)
 }
 

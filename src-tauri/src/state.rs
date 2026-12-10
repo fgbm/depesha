@@ -438,6 +438,13 @@ impl AppState {
         }
     }
 
+    // A mailbox whose login changed, by the user or by an agent: the calendar drops the session it
+    // signed in with, and the mail worker starts anew.
+    pub fn restart_mailbox(self: &Arc<Self>, account: &Account) {
+        crate::calendar::tell_refused(self, self.calendar.forget(&account.id));
+        self.set_worker(&account.id, Some(crate::worker::spawn(self.clone(), account.clone())));
+    }
+
     pub fn set_status(&self, id: &str, status: AccountStatus) {
         lock(&self.statuses).insert(id.to_owned(), status.clone());
         // A mailbox that needs the user is named in the tray menu.

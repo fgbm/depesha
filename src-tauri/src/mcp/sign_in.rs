@@ -175,8 +175,7 @@ impl Desk for Live {
     }
 
     fn restart(&self, account: Account) {
-        let worker = crate::worker::spawn(self.0.clone(), account.clone());
-        self.0.set_worker(&account.id, Some(worker));
+        self.0.restart_mailbox(&account);
     }
 
     fn tell(&self, set: Value) {
