@@ -112,6 +112,7 @@ fn error_ru(err: &Error) -> String {
                 Class::Protocol => format!("сервер ответил непонятно: {body}"),
                 Class::Compose => format!("письмо не собрано: {body}"),
                 Class::Transient => format!("сеть: {body}"),
+                Class::Refused => body,
             }
         }
     }
@@ -219,7 +220,11 @@ fn say_ru(say: &Say) -> String {
         Say::EwsEmptyAnswer => "пустой ответ EWS".into(),
         Say::EwsNoFolderRoot => "у ящика нет корня папок".into(),
         Say::CalendarUnavailable { status } => format!("сервер календаря временно недоступен (HTTP {status})"),
-        Say::CalendarHttp { status } => format!("сервер календаря ответил HTTP {status}"),
+        Say::CalendarHttp { status, reason: None } => format!("сервер календаря отказал (HTTP {status})"),
+        Say::CalendarHttp {
+            status,
+            reason: Some(reason),
+        } => format!("сервер календаря отказал (HTTP {status}): {reason}"),
         Say::SearchCharset { info } => {
             format!("сервер не выполнил поиск по-русски (нет поддержки CHARSET UTF-8): {info}")
         }
@@ -464,9 +469,20 @@ mod tests {
                 "сеть: сервер календаря временно недоступен (HTTP 429)",
             ),
             (
-                Say::CalendarHttp { status: 404 },
-                "unexpected answer from the server: the calendar server answered HTTP 404",
-                "сервер ответил непонятно: сервер календаря ответил HTTP 404",
+                Say::CalendarHttp {
+                    status: 404,
+                    reason: None,
+                },
+                "the calendar server refused (HTTP 404)",
+                "сервер календаря отказал (HTTP 404)",
+            ),
+            (
+                Say::CalendarHttp {
+                    status: 403,
+                    reason: Some(s("CalDAV API has not been used in project 1 before or it is disabled.")),
+                },
+                "the calendar server refused (HTTP 403): CalDAV API has not been used in project 1 before or it is disabled.",
+                "сервер календаря отказал (HTTP 403): CalDAV API has not been used in project 1 before or it is disabled.",
             ),
             (
                 Say::SearchCharset { info: s("x") },

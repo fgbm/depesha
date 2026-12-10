@@ -269,8 +269,8 @@ impl CalDav {
     }
 
     // A bearer is refused with 401 (RFC 6750 §3.1), and a 403 under it refuses the resource:
-    // Google answers so when its project has the CalDAV API off or does not take the scope. Held
-    // as a refused login, that would look like a revoked grant.
+    // Google answers so when its project has the CalDAV API off or does not take the scope, and
+    // its JSON body says which. Held as a refused login, that would look like a revoked grant.
     fn checked(&self, reply: Reply, forbidden: Forbidden) -> Result<Reply> {
         match reply.status {
             200..=299 => Ok(reply),
@@ -278,7 +278,7 @@ impl CalDav {
             403 if forbidden == Forbidden::Login && !self.bearer => Err(Error::Auth("CalDAV: HTTP 403".into())),
             // 500 is the server's own fault and may well repeat, as on EWS.
             status @ (429 | 502..=504) => Err(Error::Said(Say::CalendarUnavailable { status })),
-            status => Err(Error::Said(Say::CalendarHttp { status })),
+            status => Err(Error::Said(Say::calendar_http(status, &reply.body))),
         }
     }
 

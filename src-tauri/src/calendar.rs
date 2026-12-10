@@ -1382,7 +1382,10 @@ mod tests {
 
     #[tokio::test]
     async fn a_calendar_that_failed_on_its_own_does_not_hide_the_rest_of_its_mailbox() {
-        let closed = Error::Said(Say::CalendarHttp { status: 403 });
+        let closed = Error::Said(Say::CalendarHttp {
+            status: 403,
+            reason: None,
+        });
         let a = caldav(
             "a",
             &[("/home/", "Дом"), ("/work/", "Работа")],
@@ -1425,7 +1428,13 @@ mod tests {
             "a",
             &[("/home/", "Дом"), ("/hidden/", "Скрытый"), ("/work/", "Работа")],
             &["/hidden/"],
-            vec![Err(tls), Err(Error::Said(Say::CalendarHttp { status: 404 }))],
+            vec![
+                Err(tls),
+                Err(Error::Said(Say::CalendarHttp {
+                    status: 404,
+                    reason: None,
+                })),
+            ],
         );
         let span = ask_once(&Service::default(), &[&a]).await;
         assert!(span.events.is_empty() && span.calendars.is_empty());
@@ -1459,7 +1468,10 @@ mod tests {
     #[tokio::test]
     async fn a_calendar_that_failed_has_the_calendars_listed_again() {
         let service = Service::default();
-        let gone = Error::Said(Say::CalendarHttp { status: 404 });
+        let gone = Error::Said(Say::CalendarHttp {
+            status: 404,
+            reason: None,
+        });
         let a = caldav(
             "a",
             &[("/home/", "Дом"), ("/work/", "Работа")],

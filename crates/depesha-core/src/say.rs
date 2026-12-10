@@ -15,6 +15,8 @@ pub enum Class {
     Compose,
     /// Trouble that passes: worth another try.
     Transient,
+    /// The other side understood the request and plainly refused it: the phrase needs no frame.
+    Refused,
 }
 
 /// Why an XOAUTH2 login was refused, from the JSON the server sends back with the refusal.
@@ -34,8 +36,8 @@ pub enum Say {
     EwsUnavailable { status: u16 },
     #[error("the calendar server is temporarily unavailable (HTTP {status})")]
     CalendarUnavailable { status: u16 },
-    #[error("the calendar server answered HTTP {status}")]
-    CalendarHttp { status: u16 },
+    #[error("the calendar server refused (HTTP {status}){}", colon(.reason.as_deref()))]
+    CalendarHttp { status: u16, reason: Option<String> },
     #[error("EWS answered HTTP {status}; check the server address")]
     EwsHttp { status: u16 },
     #[error("wrong user name or password, or the server takes Kerberos only (the login is often DOMAIN\\user)")]
@@ -104,6 +106,14 @@ pub enum Say {
 }
 
 impl Say {
+    /// A refusal of the calendar server, with the reason Google's JSON error body gives, if any.
+    pub fn calendar_http(status: u16, body: &str) -> Self {
+        Self::CalendarHttp {
+            status,
+            reason: google_reason(body),
+        }
+    }
+
     /// The phrase without its parameters, for a log line: `say/` and the variant, never the
     /// words, which may quote an address or a server's answer.
     pub const fn tag(&self) -> &'static str {
@@ -169,8 +179,8 @@ impl Say {
             | InvalidAddress { .. }
             | NoSender
             | NoRecipients => Class::Compose,
+            CalendarHttp { .. } => Class::Refused,
             EwsHttp { .. }
-            | CalendarHttp { .. }
             | EwsEmptyAnswer
             | EwsNoFolderRoot
             | SearchCharset { .. }
@@ -194,8 +204,44 @@ impl Say {
             Class::Protocol => format!("unexpected answer from the server: {body}"),
             Class::Compose => format!("the message could not be built: {body}"),
             Class::Transient => format!("network: {body}"),
+            Class::Refused => body,
         }
     }
+}
+
+fn colon(reason: Option<&str>) -> String {
+    reason.map(|r| format!(": {r}")).unwrap_or_default()
+}
+
+// In characters.
+const REASON_CHARS: usize = 200;
+
+// Google words a refusal as `{"error":{"message":"…"}}`. Its long messages lead with the cause
+// and follow with a link and advice, so whole sentences are kept before a word is cut.
+fn google_reason(body: &str) -> Option<String> {
+    let answer: serde_json::Value = serde_json::from_str(body).ok()?;
+    let message = answer.get("error")?.get("message")?.as_str()?;
+    let flat: String = message.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
+    let line = flat.split_whitespace().collect::<Vec<_>>().join(" ");
+    if line.is_empty() {
+        return None;
+    }
+    if line.chars().count() <= REASON_CHARS {
+        return Some(line);
+    }
+    let mut kept = String::new();
+    for sentence in line.split_inclusive(". ") {
+        if kept.chars().count() + sentence.trim_end().chars().count() > REASON_CHARS {
+            break;
+        }
+        kept.push_str(sentence);
+    }
+    if !kept.is_empty() {
+        return Some(kept.trim_end().to_owned());
+    }
+    let taken: String = line.chars().take(REASON_CHARS - 1).collect();
+    let cut = taken.rsplit_once(' ').map_or(taken.as_str(), |(head, _)| head);
+    Some(format!("{cut}…"))
 }
 
 #[cfg(test)]
@@ -229,6 +275,38 @@ mod tests {
             other_access.tag(),
         ] {
             assert!(tag.starts_with("say/") && !tag.contains(char::is_whitespace), "{tag}");
+        }
+    }
+
+    fn reason(body: &str) -> Option<String> {
+        match Say::calendar_http(403, body) {
+            Say::CalendarHttp { status: 403, reason } => reason,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_calendar_refusal_keeps_the_reason_google_gives() {
+        let long = format!(
+            r#"{{"error":{{"code":403,"message":"{} {}","status":"PERMISSION_DENIED"}}}}"#,
+            r"Request had\ninsufficient \u001b authentication scopes.",
+            "x".repeat(300)
+        );
+        assert_eq!(
+            reason(&long).as_deref(),
+            Some("Request had insufficient authentication scopes."),
+            "whole sentences that fit, on one line"
+        );
+        let word = reason(&format!(r#"{{"error":{{"message":"{}"}}}}"#, "word ".repeat(60))).unwrap_or_default();
+        assert!(word.ends_with("word…") && word.chars().count() <= 200, "{word}");
+        for other in [
+            "",
+            "<html><body>403 Forbidden</body></html>",
+            r#"<?xml version="1.0"?><d:error xmlns:d="DAV:"><d:need-privileges/></d:error>"#,
+            r#"{"error":"access_denied"}"#,
+            r#"{"error":{"code":403,"message":"   "}}"#,
+        ] {
+            assert_eq!(reason(other), None, "{other}");
         }
     }
 }

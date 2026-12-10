@@ -43,6 +43,8 @@ struct Fake {
     root: Option<(u16, String)>,
     /// Requests to this path, or every request when none, are answered with this status.
     refuse: Option<(u16, Option<&'static str>)>,
+    /// The body of a refused request.
+    refusal: &'static str,
     /// How many requests a connection answers; it drops the next one unanswered, as a server
     /// whose keep-alive ran out just as the request came. No limit when none.
     answers: Option<usize>,
@@ -164,7 +166,7 @@ fn answer(fake: &Fake, req: &Request) -> (u16, String, String) {
     if let Some((status, at)) = fake.refuse
         && at.is_none_or(|at| at == req.path)
     {
-        return (status, none(), none());
+        return (status, none(), fake.refusal.to_owned());
     }
     let first = fake.requests.is_empty();
     if fake.garbled && first {
@@ -297,6 +299,7 @@ async fn server(setup: impl FnOnce(&mut Fake)) -> (Shared, String) {
         origin: origin.clone(),
         root: None,
         refuse: None,
+        refusal: "",
         answers: None,
         served: None,
         principal: None,
@@ -362,6 +365,10 @@ fn yandex_calendars() -> Vec<Calendar> {
             ctag: Some("ctag-2".into()),
         },
     ]
+}
+
+fn bare_refusal(e: &Error, code: u16) -> bool {
+    matches!(e, Error::Said(Say::CalendarHttp { status, reason: None }) if *status == code)
 }
 
 fn paths(fake: &Shared) -> Vec<String> {
@@ -469,7 +476,7 @@ async fn a_refused_calendar_is_not_a_refused_login() {
     let (_, got) = events_of(|f| f.refuse = Some((403, Some(EVENTS)))).await;
     let e = got.unwrap_err();
     assert_eq!(e.kind(), ErrorKind::Other, "{e}");
-    assert!(matches!(e, Error::Said(Say::CalendarHttp { status: 403 })), "{e}");
+    assert!(bare_refusal(&e, 403), "{e}");
 }
 
 // Google answers 403 to a bearer when its project has the CalDAV API off or does not take the
@@ -481,12 +488,58 @@ async fn a_403_refuses_the_login_of_a_password_but_not_of_a_bearer() {
         let (_, got) = calendars_as(&bearer, |f| f.refuse = Some((403, Some(at)))).await;
         let e = got.unwrap_err();
         assert_eq!(e.kind(), ErrorKind::Other, "{at}: {e}");
-        assert!(matches!(e, Error::Said(Say::CalendarHttp { status: 403 })), "{at}: {e}");
+        assert!(bare_refusal(&e, 403), "{at}: {e}");
         let (_, got) = calendars_as(&bearer, |f| f.refuse = Some((401, Some(at)))).await;
         assert_eq!(got.unwrap_err().kind(), ErrorKind::Auth, "401 at {at}");
         let (_, got) = calendars_of(|f| f.refuse = Some((403, Some(at)))).await;
         assert_eq!(got.unwrap_err().kind(), ErrorKind::Auth, "Basic at {at}");
     }
+}
+
+// What Google answers when the project of the OAuth client has the CalDAV API off.
+const GOOGLE_API_OFF: &str = r#"{
+  "error": {
+    "code": 403,
+    "message": "CalDAV API has not been used in project 123456789012 before or it is disabled. Enable it by visiting https://console.developers.google.com/apis/api/caldav.googleapis.com/overview?project=123456789012 then retry. If you enabled this API recently, wait a few minutes for the action to propagate to our systems and retry.",
+    "errors": [
+      {
+        "message": "CalDAV API has not been used in project 123456789012 before or it is disabled.",
+        "domain": "usageLimits",
+        "reason": "accessNotConfigured",
+        "extendedHelp": "https://console.developers.google.com"
+      }
+    ],
+    "status": "PERMISSION_DENIED"
+  }
+}"#;
+
+#[tokio::test]
+async fn a_refusal_under_a_bearer_says_the_reason_google_gives() {
+    let bearer = Auth::Bearer("ya29.token".into());
+    let (_, got) = calendars_as(&bearer, |f| {
+        f.refuse = Some((403, None));
+        f.refusal = GOOGLE_API_OFF;
+    })
+    .await;
+    let e = got.unwrap_err();
+    assert_eq!(e.kind(), ErrorKind::Other, "{e}");
+    let Error::Said(Say::CalendarHttp { status, reason }) = &e else {
+        panic!("{e}");
+    };
+    assert_eq!(*status, 403);
+    assert_eq!(
+        reason.as_deref(),
+        Some("CalDAV API has not been used in project 123456789012 before or it is disabled.")
+    );
+    assert!(!e.to_string().contains("ya29"), "{e}");
+
+    let (_, got) = calendars_as(&bearer, |f| {
+        f.refuse = Some((403, None));
+        f.refusal = "<html><body><h1>403 Forbidden</h1></body></html>";
+    })
+    .await;
+    let e = got.unwrap_err();
+    assert!(bare_refusal(&e, 403), "{e}");
 }
 
 #[tokio::test]
@@ -525,7 +578,7 @@ async fn a_failure_of_the_server_is_not_a_passing_one() {
 async fn a_missing_home_is_not_a_missing_letter() {
     let (_, got) = calendars_of(|f| f.refuse = Some((404, Some(HOME)))).await;
     let e = got.unwrap_err();
-    assert!(matches!(e, Error::Said(Say::CalendarHttp { status: 404 })), "{e}");
+    assert!(bare_refusal(&e, 404), "{e}");
 }
 
 #[tokio::test]
@@ -599,7 +652,7 @@ async fn fails_as_the_first_home_when_no_home_answers() {
     const GONE: &str = "/calendars/gone/";
     let (fake, got) = calendars_of(|f| f.homes = Some(vec![LOST.into(), GONE.into()])).await;
     let e = got.unwrap_err();
-    assert!(matches!(e, Error::Said(Say::CalendarHttp { status: 404 })), "{e}");
+    assert!(bare_refusal(&e, 404), "{e}");
     assert_eq!(paths(&fake), ["/", PRINCIPAL, LOST, GONE]);
 
     let (_, got) = calendars_of(|f| {
@@ -608,7 +661,7 @@ async fn fails_as_the_first_home_when_no_home_answers() {
     })
     .await;
     let e = got.unwrap_err();
-    assert!(matches!(e, Error::Said(Say::CalendarHttp { status: 404 })), "{e}");
+    assert!(bare_refusal(&e, 404), "{e}");
 }
 
 #[tokio::test]
