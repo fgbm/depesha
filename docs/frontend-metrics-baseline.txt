@@ -258,6 +258,10 @@ function	plugins/mcp/journal.test.ts::asked#1	1
 function	plugins/mcp/journal.test.ts::asked#2	1
 function	plugins/mcp/journal.test.ts::asked#3	1
 function	plugins/mcp/journal.test.ts::sent	1
+function	plugins/mcp/journal.test.ts::changed	1
+function	plugins/mcp/journal.test.ts::settings	1
+function	plugins/mcp/journal.test.ts::signature	1
+function	plugins/mcp/journal.ts::setText	15
 function	plugins/mcp/journal.ts::sent	6
 function	plugins/mcp/journal.ts::erased	5
 function	plugins/mcp/journal.ts::what	26
@@ -278,10 +282,14 @@ function	plugins/mcp/toasts.test.ts::moved	1
 function	plugins/mcp/toasts.test.ts::tell	5
 function	plugins/mcp/toasts.test.ts::deleted	1
 function	plugins/mcp/toasts.test.ts::erased	5
+function	plugins/mcp/toasts.test.ts::told	5
+function	plugins/mcp/toasts.test.ts::settings	1
+function	plugins/mcp/toasts.test.ts::signature	1
 function	plugins/mcp/toasts.ts::folderName	6
 function	plugins/mcp/toasts.ts::destination	4
 function	plugins/mcp/toasts.ts::movedText	8
 function	plugins/mcp/toasts.ts::undo	13
+function	plugins/mcp/toasts.ts::undoable	1
 function	plugins/mcp/toasts.ts::follow	8
 function	plugins/newsletters/confirm.test.ts::t	1
 function	plugins/newsletters/confirm.test.ts::mail	5
@@ -853,6 +861,7 @@ function	src/lib/accountAutosave.svelte.ts::split	13
 function	src/lib/accountAutosave.svelte.ts::names	2
 function	src/lib/accountAutosave.test.ts::backend	17
 function	src/lib/accountAutosave.test.ts::open	6
+function	src/lib/accountAutosave.test.ts::outside	5
 function	src/lib/accountForm.svelte.ts::oauthFor	7
 function	src/lib/accountForm.svelte.ts::limitMb	4
 function	src/lib/accountForm.svelte.ts::parseLimit	5
@@ -1056,6 +1065,7 @@ function	src/lib/engine.ts::engineKey	7
 function	src/lib/engine.ts::keepEngineHandsOff	18
 function	src/lib/engine.ts::undoByKeys	13
 function	src/lib/events.test.ts::typing	2
+function	src/lib/events.test.ts::outside	20
 function	src/lib/events.ts::common	26
 function	src/lib/events.ts::applySettingsChanged	8
 function	src/lib/events.ts::listenMain	63
@@ -1696,6 +1706,8 @@ function	src/plugin-host/guard.ts::guardView	15
 function	src/plugin-host/guard.ts::guardListFilter	11
 function	src/plugin-host/host.svelte.ts::fill	3
 function	src/plugin-host/host.svelte.ts::pick	3
+function	src/plugin-host/host.svelte.ts::settingName	12
+function	src/plugin-host/host.svelte.ts::pluginName	4
 function	src/plugin-host/host.svelte.ts::sharedCounters	21
 function	src/plugin-host/host.svelte.ts::allCommands	3
 function	src/plugin-host/host.svelte.ts::keybindingRun	3
@@ -1706,6 +1718,7 @@ function	src/plugin-host/host.svelte.ts::live	9
 function	src/plugin-host/host.svelte.ts::rest#1	2
 function	src/plugin-host/host.svelte.ts::rest#2	2
 function	src/plugin-host/host.test.ts::run	1
+function	src/plugin-host/host.test.ts::ctxOf	8
 function	src/plugin-host/isolation.test.ts::boom	3
 function	src/plugin-host/registry.svelte.ts::empty	18
 function	src/plugin-host/registry.test.ts::contextOf	3
