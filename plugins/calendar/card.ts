@@ -15,8 +15,9 @@ const localDay = (ms: number): Wall => {
 
 const answerOf = (mine: Mine): Answer | null => (mine === "accepted" || mine === "tentative" || mine === "declined" ? mine : null);
 
-// The reader's card of an invitation, for a meeting of the grid. The grid has no letter to answer
-// and does not read who else is invited, so the card offers no answers and lists no one.
+// The reader's card of an invitation, for a meeting of the grid. It offers no answers until the grid
+// finds the meeting's invitation letter (Grid.svelte), and lists no one: the grid does not read who
+// else is invited.
 export function noticeOf(e: Event): Notice {
   const days = e.all_day ? allDaySpan(e) : null;
   const meeting: Meeting = {

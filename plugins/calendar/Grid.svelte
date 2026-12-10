@@ -4,7 +4,7 @@
   import { onDestroy, tick, untrack } from "svelte";
   import { rangeTitle, showsToday, stepFrom, type GridView, type Range } from "./bar";
   import { beside, noticeOf } from "./card";
-  import { eventsBetween, type Span } from "./events";
+  import { eventsBetween, meetingLetter, onAnswered, type Span } from "./events";
   import { letterLabel, lettersAsked, lettersKey, onChanged, pillLabel, pillsIn, VIEW, type Letter } from "./letters";
   import { latest } from "./loader";
   import { SLOT, shown, shownId, shownPills, type Shown } from "./map";
@@ -27,8 +27,9 @@
   let showing: Shown[] = [];
 
   // A meeting's card, or the list of the letters of a pill, read from the pill as it is now.
-  type Card = { id: string; notice: Notice; row: { account_id: string; message_id: string } } | { id: string };
-  let card = $state<Card | null>(null);
+  type OfMeeting = { id: string; notice: Notice; row: { account_id: string; message_id: string } };
+  type Card = OfMeeting | { id: string };
+  let card = $state.raw<Card | null>(null);
   let cardEl = $state<HTMLDivElement | null>(null);
   let anchor: HTMLElement | null = null;
   let pos = $state<{ left: number; top: number; maxHeight: number } | null>(null);
@@ -74,6 +75,8 @@
     letters.stop();
   });
   $effect(() => onChanged(ctx, () => letters.soon()));
+  // The meeting follows the answer once the mailbox has it; a burst of answers asks once.
+  $effect(() => onAnswered(ctx, () => loader.soon()));
 
   // A plugin switched on brings its letters; one switched off takes them away at once, in `pills`.
   $effect(() => {
@@ -83,10 +86,13 @@
   // A meeting or a pill: the keys and the focus go through both.
   const ENTRY = ".ec-event, .mailp";
 
-  // The list of a pill gone with letters asked again closes; the focus in it stays on the page. Before
-  // the list leaves the DOM, which would drop the focus to the body.
+  const meetings = $derived(shown(span?.events ?? [], (id) => ctx.mail.accountColor(id), ctx.lang(), span?.calendars ?? []));
+
+  // The list of a pill gone with letters asked again closes, and so does the card of a meeting gone
+  // from the grid, as one declined and sent. The focus in it stays on the page. Before the card
+  // leaves the DOM, which would drop the focus to the body.
   $effect.pre(() => {
-    if (!card || "notice" in card || cardPill) return;
+    if (!card || ("notice" in card ? meetings.some((m) => m.id === card?.id) : cardPill)) return;
     const inside = untrack(() => !!cardEl?.contains(document.activeElement));
     card = null;
     if (inside) area.focus({ preventScroll: true });
@@ -96,7 +102,6 @@
   // draws each meeting anew for a new object, and the focus on one drops to the body: it goes back.
   $effect(() => {
     const on = area.contains(document.activeElement) ? document.activeElement?.closest<HTMLElement>(ENTRY)?.dataset.id : undefined;
-    const meetings = shown(span?.events ?? [], (id) => ctx.mail.accountColor(id), ctx.lang(), span?.calendars ?? []);
     const moments = pills.map((p) => ({ id: p.id, at: p.at, label: pillLabel(ctx, p) }));
     showing = [...meetings, ...shownPills(moments, meetings, ctx.lang())];
     options.events = showing;
@@ -154,7 +159,19 @@
     if (!e) return;
     anchor = el;
     pos = null;
-    card = { id, notice: noticeOf(e), row: { account_id: e.account_id, message_id: "" } };
+    const opened: OfMeeting = { id, notice: noticeOf(e), row: { account_id: e.account_id, message_id: "" } };
+    card = opened;
+    if (e.uid) void answers(opened, e.uid);
+  }
+
+  // The card answers through the meeting's invitation letter, as the reader does, when the mailbox
+  // has one it can answer. The answer the backend keeps for the letter stands over the calendar's.
+  async function answers(opened: OfMeeting, uid: string) {
+    // A failed lookup only leaves the card without answers, as a meeting with no letter is.
+    const letter = await meetingLetter(ctx, opened.row.account_id, uid).catch(() => null);
+    if (card !== opened || !letter?.answerable) return;
+    const notice = { ...opened.notice, answerable: true, answer: letter.answer ?? opened.notice.answer };
+    card = { ...opened, notice, row: { ...opened.row, message_id: letter.message_id } };
   }
 
   // One letter opens in the list of its plugin; the letters of several are listed in a card.
@@ -188,6 +205,17 @@
     card = null;
   }
 
+  // The card is last on the page, so Tab out of it would leave the page. Tab goes through the
+  // buttons of a meeting's card, and past them back to the meeting; the arrows go through the
+  // letters of a pill's card, and Tab goes back to the pill.
+  function tab(target: HTMLElement, back: boolean) {
+    const stops = card && "notice" in card ? [...(cardEl?.querySelectorAll<HTMLElement>("button:not(:disabled)") ?? [])] : [];
+    const at = stops.indexOf(target);
+    const next = at < 0 ? (back ? undefined : stops[0]) : stops[at + (back ? -1 : 1)];
+    if (next) next.focus();
+    else closeCard();
+  }
+
   // The focus inside the card goes back to its meeting or pill, without scrolling the grid under the user.
   function closeCard() {
     const id = card?.id;
@@ -196,12 +224,15 @@
     if (id && inside) focusEntry(id, false);
   }
 
+  // A card is placed again when it grows with the answers of its letter, and the focus stays where it
+  // is. A meeting the grid has drawn anew since leaves the card where it stands.
   $effect(() => {
     if (!card || !cardEl) return;
     const box = cardEl;
-    if (anchor) pos = beside(anchor.getBoundingClientRect(), root.getBoundingClientRect(), { w: box.offsetWidth, h: box.scrollHeight });
+    const opening = untrack(() => !pos);
+    if (anchor && (opening || anchor.isConnected)) pos = beside(anchor.getBoundingClientRect(), root.getBoundingClientRect(), { w: box.offsetWidth, h: box.scrollHeight });
     // The card is hidden until placed, and a hidden element takes no focus.
-    requestAnimationFrame(() => (box.querySelector<HTMLElement>(".letter") ?? box).focus({ preventScroll: true }));
+    if (opening) requestAnimationFrame(() => (box.querySelector<HTMLElement>(".letter") ?? box).focus({ preventScroll: true }));
   });
 
   // Only while the focus is still the page's, or nowhere: a user who went elsewhere keeps it there.
@@ -258,15 +289,14 @@
     openPill(entry.dataset.id ?? "", entry);
   }
 
-  // The page's keys stay in the page: the main window's would act on a list that is not shown. The
-  // card is last on the page, so Tab out of it would leave the page: it goes back to its meeting or pill.
+  // The page's keys stay in the page: the main window's would act on a list that is not shown.
   function onKey(e: KeyboardEvent) {
     const target = e.target as HTMLElement;
     const entry = target.closest<HTMLElement>(ENTRY);
     if ((e.key === "Enter" || e.key === " ") && entry) return enter(e, entry);
     if (e.altKey || e.ctrlKey || e.metaKey || !range) return;
     if (e.key === "Tab" && cardEl?.contains(target)) {
-      closeCard();
+      tab(target, e.shiftKey);
     } else if (e.shiftKey) {
       return;
     } else if (e.key === "Escape") {

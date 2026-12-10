@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const TZ = process.env.TZ;
 process.env.TZ = "Europe/Moscow";
@@ -8,15 +8,20 @@ afterAll(() => {
   else process.env.TZ = TZ;
 });
 
+// The core's card answers through the core's IPC, not through the plugin's `ctx.backend`.
+const invoke = vi.hoisted(() => vi.fn());
+vi.mock("@tauri-apps/api/core", async (orig) => ({ ...(await orig<object>()), invoke }));
+
 import { readFileSync } from "node:fs";
 import { flushSync, mount, unmount } from "svelte";
 import { SvelteMap, SvelteSet } from "svelte/reactivity";
 import type { FollowupInfo, ListQuery, MessageRow, PluginContext } from "@depesha/plugin-api";
 import { i18n } from "../../src/lib/i18n.svelte";
 import { row } from "../../src/lib/testing";
+import { beside } from "./card";
 import Grid from "./Grid.svelte";
 import Page from "./Page.svelte";
-import type { Event, Failed, Span, Status, Wall } from "./events";
+import type { Event, Failed, MeetingLetter, Span, Status, Wall } from "./events";
 import { shade } from "./map";
 import { followStatus } from "./status.svelte";
 
@@ -67,29 +72,32 @@ function listed(rows: MessageRow[], query: ListQuery) {
   return rows.filter((r) => (query.snoozed_only ? r.snoozed_until !== null : r.followup?.status === "waiting"));
 }
 
+// The invitation letter of a meeting, as the backend finds it by the meeting's UID.
+type LetterOf = (uid: string) => Promise<MeetingLetter | null>;
+
 // The backend answers with the meetings that start in the range asked, as Exchange does, with the
-// letters of a list and with the calendars of the mailboxes. The colours, the mailboxes, the settings,
-// the language and the plugins switched on change under the grid as the core's do.
-function fakeContext(given: Given, rows: MessageRow[] = []) {
+// letters of a list, with the calendars of the mailboxes and with the invitation letter of a meeting.
+// The colours, the mailboxes, the settings, the language and the plugins switched on change under the
+// grid as the core's do.
+function fakeContext(given: Given, rows: MessageRow[] = [], letter: LetterOf = async () => null) {
   const span: Span = { calendars: [], ...given };
   let statuses: Status[] = [{ account_id: "a", kind: "exchange", state: "ready" }];
   const inRange = (e: Event, from: number, to: number) => {
     const at = Date.UTC(e.start.year, e.start.month - 1, e.start.day, e.start.hour, e.start.minute) / 1000;
     return from <= at && at < to;
   };
-  const backend = vi.fn(async (command: string, args?: { from: number; to: number; query?: ListQuery }) =>
-    command === "messages"
-      ? listed(rows, args!.query!)
-      : command === "calendar_status"
-        ? statuses
-        : { ...span, events: span.events.filter((e) => args && inRange(e, args.from, args.to)) },
-  );
+  const backend = vi.fn(async (command: string, args?: { from: number; to: number; query?: ListQuery; uid?: string }) => {
+    if (command === "messages") return listed(rows, args!.query!);
+    if (command === "calendar_status") return statuses;
+    if (command === "meeting_letter") return letter(args!.uid!);
+    return { ...span, events: span.events.filter((e) => args && inRange(e, args.from, args.to)) };
+  });
   const colors = new SvelteMap([["a", "#3f7cc4"]]);
   const boxes = new SvelteMap<string, Box>([["a", { id: "a", email: "me@example.com", display_name: "", label: "Работа" }]]);
   const plugins = new SvelteSet(["snooze", "followups"]);
   const kept = new SvelteMap<string, unknown>();
-  const changed: (() => void)[] = [];
-  const calendarsChanged: (() => void)[] = [];
+  const heard = new Map<string, ((payload: unknown) => void)[]>();
+  const tell = (event: string, payload: unknown = null) => heard.get(event)?.forEach((run) => run(payload));
   const opened = vi.fn(async (_id: number, _view?: string) => {});
   const ctx = {
     lang: () => i18n.lang,
@@ -97,7 +105,7 @@ function fakeContext(given: Given, rows: MessageRow[] = []) {
     plural: (n: number, forms: { ru: Record<string, string> }) => (forms.ru[new Intl.PluralRules("ru").select(n)] ?? forms.ru.other).replace("{n}", String(n)),
     workTime: () => ({ day: { h: 9, m: 0 }, evening: { h: 18, m: 0 }, days: [1, 2, 3, 4, 5] }),
     backend,
-    onBackend: (event: string, run: () => void) => (event === "counters-changed" ? changed : calendarsChanged).push(run),
+    onBackend: (event: string, run: (payload: unknown) => void) => heard.set(event, [...(heard.get(event) ?? []), run]),
     fail: vi.fn(),
     plugins: { enabled: (id: string) => plugins.has(id) },
     mail: { accountColor: (id: string) => colors.get(id) ?? "", accounts: () => [...boxes.values()], open: opened },
@@ -106,9 +114,9 @@ function fakeContext(given: Given, rows: MessageRow[] = []) {
   } as unknown as PluginContext;
   const calendars = (next: Status[]) => {
     statuses = next;
-    calendarsChanged.forEach((run) => run());
+    tell("calendar-changed");
   };
-  return { ctx, backend, colors, boxes, plugins, opened, kept, calendars, changed: () => changed.forEach((run) => run()) };
+  return { ctx, backend, colors, boxes, plugins, opened, kept, calendars, tell, changed: () => tell("counters-changed") };
 }
 
 let target: HTMLElement;
@@ -130,10 +138,10 @@ afterEach(() => {
 });
 
 // `width` opens the whole page, which picks the view by the width it measures.
-async function open(span: Given, { focused = false, width = 0, rows = [] as MessageRow[] } = {}) {
+async function open(span: Given, { focused = false, width = 0, rows = [] as MessageRow[], letter = undefined as LetterOf | undefined } = {}) {
   vi.useFakeTimers({ now: new Date(2026, 11, 9, 12, 0), toFake: ["setTimeout", "clearTimeout", "Date", "requestAnimationFrame"] });
   i18n.lang = "ru";
-  const made = fakeContext(span, rows);
+  const made = fakeContext(span, rows, letter);
   // The plugin follows the calendars of the mailboxes from its start, before the page opens.
   stopStatus = followStatus(made.ctx);
   flushSync();
@@ -458,6 +466,174 @@ describe("the card of a meeting: its time, its keys and the focus", () => {
     card.dispatchEvent(new FocusEvent("focusout", { relatedTarget: null, bubbles: true }));
     flushSync();
     expect(target.querySelector("[role=dialog]")).toBeNull();
+  });
+});
+
+// A meeting the mailbox was invited to, and the letter that brought the invitation.
+const INVITED = (over: Partial<Event> = {}) => event("Ретро", "2026-12-10T07:00Z", "2026-12-10T08:00Z", { mine: "unanswered", uid: "r1@example.org", ...over });
+const LETTER: MeetingLetter = { message_id: "<m1@example.org>", answerable: true, answer: null };
+
+const dialog = () => target.querySelector<HTMLElement>("[role=dialog]");
+const cardButtons = () => [...(dialog()?.querySelectorAll<HTMLButtonElement>("button") ?? [])];
+const answers = () => cardButtons().map((b) => b.textContent?.trim());
+const cardButton = (name: string) => cardButtons().find((b) => b.textContent?.trim() === name)!;
+const lookups = (backend: ReturnType<typeof fakeContext>["backend"]) => backend.mock.calls.filter(([c]) => c === "meeting_letter");
+
+function deferred<T>() {
+  let done!: (v: T) => void;
+  const promise = new Promise<T>((r) => (done = r));
+  return { promise, done };
+}
+
+// The card is placed, and then focused, a frame after it opens.
+async function openMeeting(title: string) {
+  meeting(title)!.click();
+  flushSync();
+  await vi.advanceTimersByTimeAsync(20);
+  flushSync();
+}
+
+describe("the answers of the card of a meeting", () => {
+  beforeEach(() => void invoke.mockReset().mockResolvedValue(10));
+
+  it("offers the three answers for a letter the mailbox can answer, and answers through the letter", async () => {
+    const { backend } = await open({ events: [INVITED()], failed: [] }, { letter: async () => LETTER });
+    await openMeeting("Ретро");
+    expect(lookups(backend)).toEqual([["meeting_letter", { accountId: "a", uid: "r1@example.org" }]]);
+    expect(answers()).toEqual(["Принять", "Под вопросом", "Отклонить"]);
+    cardButton("Под вопросом").click();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(invoke).toHaveBeenCalledWith("meeting_answer", { accountId: "a", messageId: "<m1@example.org>", answer: "tentative" });
+  });
+
+  it("shows the answer that stands, with «Изменить»", async () => {
+    await open({ events: [INVITED()], failed: [] }, { letter: async () => ({ ...LETTER, answer: "accepted" }) });
+    await openMeeting("Ретро");
+    expect(dialog()?.querySelector(".you")?.textContent).toBe("Вы приняли");
+    expect(answers()).toEqual(["Изменить"]);
+  });
+
+  it("offers none without a letter, for a letter the mailbox cannot answer, or when the lookup fails", async () => {
+    const found: (() => Promise<MeetingLetter | null>)[] = [async () => null, async () => ({ ...LETTER, answerable: false }), () => Promise.reject(new Error("нет базы"))];
+    const { backend, ctx } = await open({ events: [INVITED()], failed: [] }, { letter: () => found.shift()!() });
+    for (let i = 0; i < 3; i++) {
+      await openMeeting("Ретро");
+      expect(dialog()?.querySelector(".cal-h")?.textContent).toContain("Приглашение");
+      expect(answers()).toEqual([]);
+      press(dialog()!, "Escape");
+      flushSync();
+    }
+    expect(lookups(backend)).toHaveLength(3);
+    expect(ctx.fail).not.toHaveBeenCalled();
+  });
+
+  it("asks nothing for a meeting without a UID", async () => {
+    const { backend } = await open({ events: [INVITED({ uid: null })], failed: [] }, { letter: async () => LETTER });
+    await openMeeting("Ретро");
+    expect(dialog()).not.toBeNull();
+    expect(lookups(backend)).toEqual([]);
+    expect(answers()).toEqual([]);
+  });
+});
+
+describe("the answers of the card of a meeting: the lookup and the focus", () => {
+  it("shows none while the letter is looked up, and none from the lookup of a card closed meanwhile", async () => {
+    const [first, second] = [deferred<MeetingLetter | null>(), deferred<MeetingLetter | null>()];
+    const pending = [first.promise, second.promise];
+    await open({ events: [INVITED()], failed: [] }, { letter: () => pending.shift()! });
+    await openMeeting("Ретро");
+    expect(answers()).toEqual([]);
+    press(dialog()!, "Escape");
+    flushSync();
+    await openMeeting("Ретро");
+    first.done(LETTER);
+    await vi.advanceTimersByTimeAsync(0);
+    flushSync();
+    expect(dialog()).not.toBeNull();
+    expect(answers()).toEqual([]);
+    second.done(LETTER);
+    await vi.advanceTimersByTimeAsync(0);
+    flushSync();
+    expect(answers()).toEqual(["Принять", "Под вопросом", "Отклонить"]);
+  });
+
+  it("leaves the focus on the card when the answers come; Tab goes through them and back to the meeting", async () => {
+    const lookup = deferred<MeetingLetter | null>();
+    await open({ events: [INVITED()], failed: [] }, { letter: () => lookup.promise });
+    await openMeeting("Ретро");
+    const card = dialog()!;
+    expect(document.activeElement).toBe(card);
+    lookup.done(LETTER);
+    await settle();
+    expect(document.activeElement).toBe(card);
+    const walked: (string | undefined)[] = [];
+    for (let i = 0; i < 3; i++) {
+      press(document.activeElement!, "Tab");
+      walked.push(document.activeElement?.textContent?.trim());
+    }
+    expect(walked).toEqual(["Принять", "Под вопросом", "Отклонить"]);
+    press(document.activeElement!, "Tab");
+    flushSync();
+    expect(dialog()).toBeNull();
+    expect(focusedTitle()).toBe("Ретро");
+    expect(heard).toEqual([]);
+  });
+
+  it("goes back to the meeting on Shift+Tab from the first answer", async () => {
+    await open({ events: [INVITED()], failed: [] }, { letter: async () => LETTER });
+    await openMeeting("Ретро");
+    cardButton("Принять").focus();
+    document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", shiftKey: true, bubbles: true, cancelable: true }));
+    flushSync();
+    expect(dialog()).toBeNull();
+    expect(focusedTitle()).toBe("Ретро");
+  });
+});
+
+describe("the answers of the card of a meeting: its place", () => {
+  it("places the card again for the answers, so it stays inside the page", async () => {
+    const lookup = deferred<MeetingLetter | null>();
+    await open({ events: [INVITED()], failed: [] }, { letter: () => lookup.promise });
+    const page = DOMRect.fromRect({ x: 0, y: 0, width: 1000, height: 600 });
+    const at = DOMRect.fromRect({ x: 100, y: 500, width: 100, height: 20 });
+    vi.spyOn(target.querySelector(".week")!, "getBoundingClientRect").mockReturnValue(page);
+    vi.spyOn(meeting("Ретро")!, "getBoundingClientRect").mockReturnValue(at);
+    await openMeeting("Ретро");
+    const card = dialog()!;
+    expect(card.style.top).toBe(`${beside(at, page, { w: 0, h: 0 }).top}px`);
+    vi.spyOn(card, "scrollHeight", "get").mockReturnValue(300);
+    lookup.done(LETTER);
+    await settle();
+    expect(card.style.top).toBe(`${beside(at, page, { w: 0, h: 300 }).top}px`);
+    expect(card.style.top).not.toBe(`${beside(at, page, { w: 0, h: 0 }).top}px`);
+  });
+});
+
+describe("the grid after an answer to an invitation", () => {
+  beforeEach(() => void invoke.mockReset().mockResolvedValue(10));
+
+  it("asks its range again once for a burst of answers told", async () => {
+    const { backend, tell } = await open({ events: WEEK, failed: [] });
+    tell("meeting-answered", { account_id: "a", message_id: "<m1@example.org>", answer: "accepted" });
+    tell("meeting-answered", { account_id: "a", message_id: "<m1@example.org>", answer: "accepted" });
+    await settle();
+    expect(asked(backend)).toBe(2);
+  });
+
+  it("closes the card of a meeting declined and sent, and leaves the focus on the grid", async () => {
+    const events = [INVITED(), WEEK[0]];
+    const { tell } = await open({ events, failed: [] }, { letter: async () => LETTER });
+    await openMeeting("Ретро");
+    cardButton("Отклонить").focus();
+    cardButton("Отклонить").click();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(invoke).toHaveBeenCalledWith("meeting_answer", { accountId: "a", messageId: "<m1@example.org>", answer: "declined" });
+    events[0] = INVITED({ mine: "declined" });
+    tell("meeting-answered", { account_id: "a", message_id: "<m1@example.org>", answer: "declined" });
+    await settle();
+    expect(meeting("Ретро")).toBeUndefined();
+    expect(dialog()).toBeNull();
+    expect(document.activeElement).toBe(target.querySelector(".grid"));
   });
 });
 

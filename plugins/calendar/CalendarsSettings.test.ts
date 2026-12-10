@@ -49,6 +49,8 @@ interface Fake {
   /** The calendars asked with the token just kept. */
   allowed?: () => Promise<CalendarOf[]>;
   cancel?: () => void;
+  /** Holds the backend's answer on the statuses, which may come after another answer. */
+  told?: () => Promise<void>;
 }
 
 // The backend as the real one answers: a password that works and a token Google gave are kept, so
@@ -66,7 +68,11 @@ async function draw(fake: Fake) {
   };
   const connected = (id?: string) => tell(statuses.map((s) => (s.account_id === id ? { ...s, state: "ready" } : s)));
   const backend = vi.fn(async (command: string, args?: { accountId?: string }) => {
-    if (command === "calendar_status") return statuses;
+    if (command === "calendar_status") {
+      const now = statuses;
+      await fake.told?.();
+      return now;
+    }
     if (command === "calendar_list") return (fake.list ?? (async () => [HOME, WORK]))();
     if (command === "calendar_connect") {
       const calendars = await (fake.connect ?? (async () => [HOME, WORK]))();
@@ -508,6 +514,27 @@ describe("a failure after Google's token was kept (3.1 А)", () => {
     expect(ticks(g)).toEqual([]);
     expect(g.textContent).toContain(LIST_FAILED);
     expect(g.textContent).not.toContain("Не удалось получить доступ");
+  });
+
+  it("drops the calendars ticked before, so a 403 told before the status does not hide behind them", async () => {
+    let late: Promise<void> | undefined;
+    const lists = [async () => [MAIN, BIRTHDAYS], () => Promise.reject(FORBIDDEN)];
+    const { tell } = await draw({ statuses: [google("ready")], list: () => lists.shift()!(), allowed: () => Promise.reject(FORBIDDEN), told: () => late ?? Promise.resolve() });
+    const g = row("anna@gmail.com");
+    expect(tickNames(g)).toEqual(["Анна", "Дни рождения"]);
+    tell([google("refused")]);
+    await settle();
+    const status = deferred<void>();
+    late = status.promise;
+    button(g, ALLOW)!.click();
+    await settle();
+    expect(g.querySelector(".state")?.textContent?.trim()).toBe("Нужен доступ к календарю");
+    late = undefined;
+    status.done();
+    await settle();
+    expect(g.querySelector(".state")?.textContent?.trim()).toBe("Подключён");
+    expect(ticks(g)).toEqual([]);
+    expect(g.textContent).toContain(LIST_FAILED);
   });
 });
 

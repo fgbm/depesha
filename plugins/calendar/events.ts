@@ -1,4 +1,4 @@
-import type { PluginContext } from "@depesha/plugin-api";
+import type { Answer, PluginContext } from "@depesha/plugin-api";
 
 // The types mirror depesha_calendar::Event and src-tauri/src/calendar.rs, and Wall and Party
 // mirror depesha_core::calendar: the plugin API does not carry them.
@@ -70,6 +70,13 @@ export interface Span {
   calendars: CalendarOf[];
 }
 
+// Mirrors MeetingLetter of src-tauri/src/commands.rs.
+export interface MeetingLetter {
+  message_id: string;
+  answerable: boolean;
+  answer: Answer | null;
+}
+
 export type Kind = "exchange" | "yandex" | "google";
 
 /**
@@ -113,4 +120,28 @@ export function calendarAllow(ctx: PluginContext, accountId: string): Promise<Ca
 // Ends every wait for the browser, the wizard's sign-in too.
 export function oauthCancel(ctx: PluginContext): Promise<void> {
   return ctx.backend<void>("oauth_cancel");
+}
+
+// The newest invitation letter of the meeting `uid` in the mailbox's cache; the grid's card answers
+// the meeting through it. Null when the cache holds none.
+export function meetingLetter(ctx: PluginContext, accountId: string, uid: string): Promise<MeetingLetter | null> {
+  return ctx.backend<MeetingLetter | null>("meeting_letter", { accountId, uid });
+}
+
+const answering = new WeakMap<PluginContext, Set<() => void>>();
+
+// `meeting-answered` comes when an answer to an invitation is queued, taken back, sent or not sent.
+// The subscription of `ctx.onBackend` lasts as long as the plugin, a grid only while its page is
+// shown: one subscription for the plugin, and each grid hears it until it goes.
+export function onAnswered(ctx: PluginContext, run: () => void): () => void {
+  let heard = answering.get(ctx);
+  if (!heard) {
+    const all = new Set<() => void>();
+    ctx.onBackend("meeting-answered", () => all.forEach((f) => f()));
+    answering.set(ctx, all);
+    heard = all;
+  }
+  heard.add(run);
+  const own = heard;
+  return () => own.delete(run);
 }

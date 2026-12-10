@@ -89,12 +89,15 @@
 
   // A Google mailbox's calendar is allowed on Google's page in the browser. The backend keeps the
   // token and tells `calendar-changed` before it asks the calendars, so a row connected by the end
-  // failed on its list, not on the access.
+  // failed on its list, not on the access. The status may still come after the failure: the list
+  // of an earlier access goes, and the row connected then asks its own.
   async function allow(id: string) {
     if (consenting) {
       cancelOf[consenting]?.focus();
       return;
     }
+    delete lists[id];
+    asked.delete(id);
     consenting = id;
     busy[id] = true;
     faults[id] = null;
