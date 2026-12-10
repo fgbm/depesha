@@ -23,8 +23,14 @@ let stopTracking = () => {};
 beforeEach(() => {
   i18n.lang = "ru";
   stopTracking = trackInput();
+  // The engine gives no focus to an element under `visibility: hidden`, as a menu not yet placed is; jsdom does.
+  const focus = HTMLElement.prototype.focus;
+  vi.spyOn(HTMLElement.prototype, "focus").mockImplementation(function (this: HTMLElement, options?: FocusOptions) {
+    if (!this.closest("[style*='visibility: hidden']")) focus.call(this, options);
+  });
 });
 afterEach(() => {
+  vi.restoreAllMocks();
   if (view) unmount(view);
   view = null;
   stopTracking();
@@ -32,32 +38,70 @@ afterEach(() => {
   document.body.innerHTML = "";
 });
 
-describe("the menu of a folder opened by a key", () => {
-  it("gives the focus back to the folder from the new folder's name: Enter on «Новая папка», then Esc", async () => {
-    const folderRow = document.createElement("button");
-    document.body.append(folderRow);
-    folderRow.focus();
-    key("ContextMenu");
-    const target = document.createElement("div");
-    document.body.append(target);
-    // The sidebar drops the menu once it is closed.
-    let closed = false;
-    view = mount(FolderMenu, { target, props: { at: { x: 10, y: 10 }, account, folder: inbox, onclose: () => (closed = true) } });
-    flushSync();
-    await frame();
-    const create = [...document.querySelectorAll<HTMLElement>(".pop button.mi")].find((b) => b.textContent?.includes("Новая папка"))!;
-    create.focus();
+const press = (on: Element) => on.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true }));
+const newFolder = () => [...document.querySelectorAll<HTMLElement>(".pop button.mi")].find((b) => b.textContent?.includes("Новая папка"))!;
+
+/** The folder's row, holding the focus, and its menu opened from it by the menu key or a right click. */
+async function openMenu(by: "key" | "pointer") {
+  const folderRow = document.createElement("button");
+  document.body.append(folderRow);
+  folderRow.focus();
+  if (by === "key") key("ContextMenu");
+  else press(folderRow);
+  const target = document.createElement("div");
+  document.body.append(target);
+  // The sidebar drops the menu once it is closed.
+  const menu = { folderRow, closed: false };
+  view = mount(FolderMenu, { target, props: { at: { x: 10, y: 10 }, account, folder: inbox, onclose: () => (menu.closed = true) } });
+  flushSync();
+  await frame();
+  return menu;
+}
+
+/** «Новая папка» chosen by Enter or by a click, and the step of the name once shown. */
+async function nameStep(by: "key" | "pointer") {
+  const item = newFolder();
+  if (by === "key") {
+    item.focus();
     key("Enter");
-    create.click();
-    await tick();
+  } else press(item);
+  item.click();
+  await tick();
+  flushSync();
+  await frame();
+}
+
+const nameField = () => document.querySelector<HTMLInputElement>(".pop input[aria-label='Название папки']");
+
+describe("the step of a new folder's name", () => {
+  it("takes the focus once shown after Enter, takes the typed text, and Esc gives the focus back to the folder", async () => {
+    const menu = await openMenu("key");
+    await nameStep("key");
+    expect(document.activeElement).toBe(nameField());
+    const field = document.activeElement as HTMLInputElement;
+    field.value = "Проекты";
+    field.dispatchEvent(new Event("input", { bubbles: true }));
     flushSync();
-    await frame();
-    expect(document.activeElement?.getAttribute("aria-label")).toBe("Название папки");
+    expect(document.querySelector<HTMLButtonElement>(".pop button.primary")?.disabled).toBe(false);
     key("Escape");
     flushSync();
-    expect(closed).toBe(true);
-    unmount(view);
+    expect(menu.closed).toBe(true);
+    unmount(view!);
     view = null;
-    expect(document.activeElement).toBe(folderRow);
+    expect(document.activeElement).toBe(menu.folderRow);
+  });
+
+  it("takes the focus once shown after a click on «Новая папка»", async () => {
+    await openMenu("pointer");
+    await nameStep("pointer");
+    expect(document.activeElement).toBe(nameField());
+  });
+
+  it("stands in place of the folder's menu", async () => {
+    await openMenu("key");
+    await nameStep("key");
+    expect(document.querySelectorAll(".pop")).toHaveLength(1);
+    expect(document.querySelector(".pop button.mi")).toBeNull();
+    expect(nameField()).not.toBeNull();
   });
 });

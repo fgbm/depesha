@@ -1,17 +1,3 @@
-<script module lang="ts">
-  // Where each menu took the focus from, and the menu that held it then: a menu opened from an
-  // item of another one gives it back where that one came from, once both have gone.
-  const origins = new WeakMap<Element, { before: HTMLElement | null; from: Element | null }>();
-
-  function originOf(menu: Element, seen = new Set<Element>()): HTMLElement | null {
-    const o = origins.get(menu);
-    if (!o || seen.has(menu)) return null;
-    seen.add(menu);
-    if (o.before?.isConnected) return o.before;
-    return o.from && !o.from.isConnected ? originOf(o.from, seen) : null;
-  }
-</script>
-
 <script lang="ts">
   import type { Snippet } from "svelte";
   import { GAP, MARGIN, placeMenu, type Anchor } from "../lib/anchor";
@@ -73,9 +59,6 @@
     pos = { left, top, maxHeight, minWidth: matchWidth ? r.width : 0 };
   }
 
-  // The last focus went into the menu: one that drops to the body as an item goes is still the menu's.
-  let inMenu = false;
-
   $effect(() => {
     if (!open || !box) {
       pos = null;
@@ -83,12 +66,14 @@
     }
     // A context menu moves with every right click.
     void at;
+    place();
+  });
+
+  // Apart from the placing: a menu placed again while open neither gives the focus back nor takes it again.
+  $effect(() => {
+    if (!open || !box) return;
     const menu = box;
     const before = document.activeElement as HTMLElement | null;
-    const from = before?.closest(".pop");
-    origins.set(menu, { before, from: from && from !== menu ? from : null });
-    inMenu = menu.contains(before);
-    place();
     // Only a key's menu takes the focus: a click's leaves it where it was, so an editor keeps
     // its caret and selection (inputMode.ts). The menu is shown once placed, and a hidden item
     // takes no focus. A menu that has put the focus into itself by then keeps it.
@@ -103,18 +88,14 @@
     });
     return () => {
       cancelAnimationFrame(frame);
-      giveBack(menu);
+      // A menu that closes holding the focus gives it back. Its DOM is gone by now, so the focus it
+      // held is on the body; a focus put on another control stays. A next step opened in place of
+      // the menu reads the focus only after this, so the focus comes back here from it too.
+      const now = document.activeElement;
+      const held = !now || now === document.body || menu.contains(now);
+      if (held && before?.isConnected) before.focus({ preventScroll: true });
     };
   });
-
-  // A menu that closes holding the focus gives it back, as its items go with it. A focus put on
-  // another control stays there.
-  function giveBack(menu: HTMLElement) {
-    const now = document.activeElement;
-    const held = menu.contains(now) || ((!now || now === document.body) && inMenu);
-    inMenu = false;
-    if (held) originOf(menu)?.focus({ preventScroll: true });
-  }
 
   // A flyout grows in place (the folder tree under «All folders»): it is placed again to stay in the window.
   $effect(() => {
@@ -172,9 +153,6 @@
 <svelte:window
   onpointerdown={outside}
   onkeydowncapture={onKey}
-  onfocusincapture={(e) => {
-    if (open && box) inMenu = box.contains(e.target as Node);
-  }}
   onresize={() => open && place()}
   onscrollcapture={(e) => {
     // A scrolled list would leave the menu hanging away from its button. A context

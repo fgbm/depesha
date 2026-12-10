@@ -40,8 +40,11 @@
     return !rights || rights.create_child;
   });
 
+  // The name is typed next, whatever opened the step: a hidden field takes no focus, so a frame later.
   $effect(() => {
-    if (naming) input?.focus();
+    if (!naming) return;
+    const frame = requestAnimationFrame(() => input?.focus());
+    return () => cancelAnimationFrame(frame);
   });
 
   function run(fn: () => void) {
@@ -89,7 +92,7 @@
   }
 </script>
 
-<Popover {at} bind:open={() => !showingProps, (v) => !v && !naming && !showingProps && onclose()}>
+<Popover {at} bind:open={() => !naming && !showingProps, (v) => !v && !naming && !showingProps && onclose()}>
   {#if folder}
     <div class="mt">{folder.display_name}</div>
     <button class="mi" onclick={() => run(() => app.selection.setView({ kind: "folder", account_id: account.id, folder: folder.name }))}><FolderOpen size={15} /> {t("folder.open")}</button>

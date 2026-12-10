@@ -51,7 +51,7 @@
     footer?: Snippet;
   } = $props();
 
-  // The Popover gives only a key's menu the focus, on its first item. The list puts it on the file
+  // The Popover focuses only a key's menu, on its current or first item. The list focuses the file
   // shown now, or the `start` one, however it opened: a frame later, once it is shown. ↑↓ go on from there.
   let box = $state<HTMLElement | null>(null);
   $effect(() => {

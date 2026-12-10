@@ -27,11 +27,11 @@ function draw() {
 }
 
 /** The control the menu opens from, holding the focus; `open` of the returned props closes the menu. */
-function drawFrom(): { trigger: HTMLButtonElement; props: { open: boolean; children: typeof children } } {
+function drawFrom() {
   const trigger = document.createElement("button");
   document.body.append(trigger);
   trigger.focus();
-  const props = $state({ open: true, children });
+  const props = $state({ open: true, align: "right" as "left" | "right", at: null as { x: number; y: number } | null, children });
   view = mount(Popover, { target: document.body, props });
   flushSync();
   return { trigger, props };
@@ -211,6 +211,26 @@ describe("the focus of a menu that closes", () => {
   });
 });
 
+describe("the focus of a menu placed again while open", () => {
+  it("stays on its item, and nothing is focused, when its `align` or `at` changes", async () => {
+    const { props } = await byKey();
+    key("ArrowDown");
+    const [, second] = items();
+    expect(document.activeElement).toBe(second);
+    const focused = vi.fn();
+    document.addEventListener("focus", focused, true);
+    props.align = "left";
+    flushSync();
+    await frame();
+    props.at = { x: 40, y: 40 };
+    flushSync();
+    await frame();
+    document.removeEventListener("focus", focused, true);
+    expect(focused).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(second);
+  });
+});
+
 describe("a menu inside another one", () => {
   const inner = createRawSnippet(() => ({
     render: () => `<div><button class="mi">Переименовать</button><button class="mi">Цвет</button><button class="mi">Удалить</button></div>`,
@@ -259,19 +279,28 @@ describe("a menu inside another one", () => {
     expect(document.activeElement).toBe(document.body);
     unmount(nested);
   });
+});
 
-  it("of a next step gives the focus back where the first menu came from when both go", async () => {
-    // FolderMenu: the new folder's name opens beside the menu, from its item, and both go at once.
-    const { trigger } = await byKey();
-    const first = view!;
+describe("the next step in place of a menu", () => {
+  const inner = createRawSnippet(() => ({ render: () => `<div><button class="mi">Переименовать</button></div>` }));
+
+  it("gives the focus back where the menu came from, on Esc", async () => {
+    // RowMenu and FolderMenu: the step opens from an item as the menu closes. The menu gives the
+    // focus back before the step reads where it came from.
+    const { trigger, props } = await byKey();
     items()[1].focus();
-    const next = mount(Popover, { target: document.body, props: { open: true, at: { x: 40, y: 40 }, children: inner } });
+    const step = $state({ open: false, at: { x: 40, y: 40 }, children: inner });
+    const next = mount(Popover, { target: document.body, props: step });
+    flushSync();
+    props.open = false;
+    step.open = true;
     flushSync();
     await frame();
     expect(document.activeElement?.textContent).toBe("Переименовать");
-    unmount(first);
-    view = null;
-    unmount(next);
+    key("Escape");
+    flushSync();
+    expect(step.open).toBe(false);
     expect(document.activeElement).toBe(trigger);
+    unmount(next);
   });
 });
