@@ -40,6 +40,7 @@ export const REMIND = {
 
 // Settings → Plugins → Calendar → «Mailbox calendars» (03-connect.html, 1.1 А, 2.1 А, 4.1 А).
 export const BOXES = {
+  none: { en: "Calendars connect to Exchange, Yandex and Google mailboxes.", ru: "Календарь подключается к ящикам Exchange, Яндекса и Google." },
   ready: { en: "Connected", ru: "Подключён" },
   needsPassword: { en: "App password needed", ru: "Нужен пароль приложения" },
   password: { en: "App password", ru: "Пароль приложения" },

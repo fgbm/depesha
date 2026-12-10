@@ -102,3 +102,53 @@ describe("the calendars of the mailboxes", () => {
     expect(made.ctx.fail).toHaveBeenCalledWith(broken);
   });
 });
+
+// Each ask waits until the test answers it or fails it.
+function heldContext() {
+  const asks: { answer: (list: Status[]) => void; fail: (e: unknown) => void }[] = [];
+  const heard = new Map<string, () => void>();
+  const ctx = {
+    backend: vi.fn(() => new Promise<Status[]>((answer, fail) => asks.push({ answer, fail }))),
+    onBackend: (event: string, run: () => void) => heard.set(event, run),
+    fail: vi.fn(),
+    mail: { accounts: () => [{ id: "a", label: "Работа" }] },
+  } as unknown as PluginContext;
+  return { ctx, asks, hear: (event: string) => heard.get(event)?.() };
+}
+
+describe("the answers to the asks of the calendars", () => {
+  it("keep the answer to the last ask when an earlier one comes after it", async () => {
+    const made = heldContext();
+    stop = followStatus(made.ctx);
+    flushSync();
+    made.hear("calendar-changed");
+    expect(made.asks).toHaveLength(2);
+    made.asks[1].answer([status("a", "ready")]);
+    await settled();
+    made.asks[0].answer([status("a", "needs_password")]);
+    await settled();
+    expect(connected()).toBe(true);
+  });
+
+  it("change nothing and tell of no failure once the plugin stopped", async () => {
+    const first = heldContext();
+    const stopFirst = followStatus(first.ctx);
+    flushSync();
+    first.asks[0].answer([status("a", "ready")]);
+    await settled();
+    first.hear("calendar-changed");
+    stopFirst();
+    first.asks[1].answer([status("a", "needs_password")]);
+    await settled();
+    expect(connected()).toBe(true);
+
+    const second = heldContext();
+    const stopSecond = followStatus(second.ctx);
+    flushSync();
+    stopSecond();
+    second.asks[0].fail(Object.assign(new Error("связка ключей закрыта"), { kind: "keyring" }));
+    await settled();
+    expect(second.ctx.fail).not.toHaveBeenCalled();
+    expect(connected()).toBe(true);
+  });
+});

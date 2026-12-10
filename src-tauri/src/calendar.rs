@@ -96,20 +96,21 @@ impl<S> Service<S> {
 
     // `failed` is the kind of the failure of the whole mailbox, none when it answered. An NTLM
     // connection or a bearer may answer while a new login of the mailbox would be refused, so
-    // only a fixed password that answered lets the background ask again.
-    fn note_login(&self, account_id: &str, begun: &Generations, failed: Option<ErrorKind>, renews_login: bool) {
+    // only a fixed password that answered lets the background ask again. True when the mailbox's
+    // mark of a refused login was set or cleared.
+    fn note_login(&self, account_id: &str, begun: &Generations, failed: Option<ErrorKind>, renews_login: bool) -> bool {
+        let mut changed = false;
         self.mark(account_id, begun, |marks| match failed {
             None => {
-                marks.refused.remove(account_id);
+                changed = marks.refused.remove(account_id);
                 if !renews_login {
                     marks.held.remove(account_id);
                 }
             }
-            Some(ErrorKind::Auth) => {
-                marks.refused.insert(account_id.to_owned());
-            }
+            Some(ErrorKind::Auth) => changed = marks.refused.insert(account_id.to_owned()),
             Some(_) => {}
         });
+        changed
     }
 
     fn hold(&self, account_id: &str, begun: &Generations) {
@@ -226,7 +227,9 @@ pub struct Failed {
 pub async fn events(state: &Arc<AppState>, from: i64, to: i64) -> CmdResult<Span> {
     let (from, to) = window(from, to)?;
     let (mailboxes, begun) = sources(state).await;
-    Ok(ask_all(&state.calendar, mailboxes, &begun, from, to, |_| true).await)
+    let (span, refused_changed) = ask_all(&state.calendar, mailboxes, &begun, from, to, |_| true).await;
+    tell_refused(state, refused_changed);
+    Ok(span)
 }
 
 /// The same for work nobody asked for just now, of the mailboxes `running` lets through by id.
@@ -239,7 +242,18 @@ pub async fn background_events(
 ) -> CmdResult<Span> {
     let (from, to) = window(from, to)?;
     let (mailboxes, begun) = sources(state).await;
-    Ok(ask_background(&state.calendar, mailboxes, &begun, from, to, running).await)
+    let (span, refused_changed) = ask_background(&state.calendar, mailboxes, &begun, from, to, running).await;
+    tell_refused(state, refused_changed);
+    Ok(span)
+}
+
+// The plugin reads the marks of refused logins through `status` and hears of a change here, once
+// the lock of the marks is released. A mark that changed nothing tells nothing, so the plugin's
+// asks that follow cannot loop.
+fn tell_refused(state: &AppState, changed: bool) {
+    if changed {
+        state.emit("calendar-changed", serde_json::json!({}));
+    }
 }
 
 pub async fn status(state: &Arc<AppState>) -> CmdResult<Vec<Status>> {
@@ -290,9 +304,10 @@ pub async fn list(state: &Arc<AppState>, account_id: &str) -> CmdResult<Vec<Cale
     let slot = state.calendar.slot(account_id);
     let answer = ask(&slot, &source, Ask::Calendars).await;
     let failed = answer.as_ref().err().map(Error::kind);
-    state
+    let refused_changed = state
         .calendar
         .note_login(account_id, &begun, failed, source.renews_login());
+    tell_refused(state, refused_changed);
     Ok(calendars_of(account_id, answer?.calendars))
 }
 
@@ -826,20 +841,20 @@ async fn ask_background<M: Mailbox>(
     from: DateTime<Utc>,
     to: DateTime<Utc>,
     running: impl Fn(&str) -> bool,
-) -> Span {
+) -> (Span, bool) {
     let asked = |id: &str| running(id) && !service.held(id);
-    let span = ask_all(service, mailboxes, begun, from, to, asked).await;
+    let (span, refused_changed) = ask_all(service, mailboxes, begun, from, to, asked).await;
     for f in &span.failed {
         if f.href.is_none() && kind_needs_user(f.error.kind) {
             service.hold(&f.account_id, begun);
         }
     }
-    span
+    (span, refused_changed)
 }
 
 // The mailboxes are asked at once, so a slow one does not hold the others up. The order of the
 // answer does not depend on which mailbox answers first. `begun` was taken before the
-// credentials of `mailboxes` were read.
+// credentials of `mailboxes` were read. The flag is true when a mark of a refused login changed.
 async fn ask_all<M: Mailbox>(
     service: &Service<M::Session>,
     mailboxes: Vec<M>,
@@ -847,7 +862,7 @@ async fn ask_all<M: Mailbox>(
     from: DateTime<Utc>,
     to: DateTime<Utc>,
     asked: impl Fn(&str) -> bool,
-) -> Span {
+) -> (Span, bool) {
     let mailboxes: Vec<M> = mailboxes.into_iter().filter(|m| asked(m.id())).collect();
     let ids: Vec<(String, bool)> = mailboxes
         .iter()
@@ -872,10 +887,11 @@ async fn ask_all<M: Mailbox>(
         failed: Vec::new(),
         calendars: Vec::new(),
     };
+    let mut refused_changed = false;
     for ((account_id, renews_login), result) in ids.into_iter().zip(results) {
         let result = result.unwrap_or(Err(Error::Closed));
         let failed = result.as_ref().err().map(Error::kind);
-        service.note_login(&account_id, begun, failed, renews_login);
+        refused_changed |= service.note_login(&account_id, begun, failed, renews_login);
         match result {
             Ok(answer) => {
                 span.events.extend(answer.events);
@@ -901,7 +917,7 @@ async fn ask_all<M: Mailbox>(
         let at = instant(&e.start).map_or((true, 0), |t| (false, t));
         (at, e.account_id.clone(), e.id.clone())
     });
-    span
+    (span, refused_changed)
 }
 
 // A kept session may carry an OAuth bearer that ran out after it was opened (the bearer is fixed
@@ -1154,6 +1170,11 @@ mod tests {
     }
 
     async fn ask_only(service: &Service<Seat>, mailboxes: &[&Fake], asked: impl Fn(&str) -> bool) -> Span {
+        ask_marking(service, mailboxes, asked).await.0
+    }
+
+    // With whether a mark of a refused login changed.
+    async fn ask_marking(service: &Service<Seat>, mailboxes: &[&Fake], asked: impl Fn(&str) -> bool) -> (Span, bool) {
         let from = Utc.with_ymd_and_hms(2026, 12, 6, 21, 0, 0).unwrap();
         let to = Utc.with_ymd_and_hms(2026, 12, 13, 21, 0, 0).unwrap();
         let mailboxes = mailboxes.iter().map(|&m| m.clone()).collect();
@@ -1200,7 +1221,9 @@ mod tests {
         let from = Utc.with_ymd_and_hms(2026, 12, 9, 15, 0, 0).unwrap();
         let to = Utc.with_ymd_and_hms(2026, 12, 9, 17, 0, 0).unwrap();
         let mailboxes = mailboxes.iter().map(|&m| m.clone()).collect();
-        ask_background(service, mailboxes, &service.generations(), from, to, |_| true).await
+        ask_background(service, mailboxes, &service.generations(), from, to, |_| true)
+            .await
+            .0
     }
 
     // A wrong password tried again and again locks an AD account.
@@ -1490,6 +1513,27 @@ mod tests {
         assert!(!service.refused("a"));
         assert_eq!(failed(&ask_once(&service, &[&a]).await), ["a"]);
         assert!(!service.refused("a"), "a certificate is not a refused password");
+    }
+
+    // The plugin asks the statuses again on each `calendar-changed` this change brings.
+    #[tokio::test]
+    async fn an_ask_reports_the_mark_of_a_refused_login_only_when_it_changes() {
+        let service = Service::default();
+        let a = fake("a", vec![refused(), refused(), Ok(Vec::new()), Ok(Vec::new())]);
+        lock(&a.script).fixed_login = true;
+        let mut told = Vec::new();
+        for _ in 0..4 {
+            told.push(ask_marking(&service, &[&a], |_| true).await.1);
+        }
+        assert_eq!(told, [true, false, true, false]);
+        let (_, told) = ask_marking(&service, &[&unreachable("b")], |_| true).await;
+        assert!(!told, "a mailbox out of reach is not refused");
+        let begun = service.generations();
+        service.forget("a");
+        assert!(
+            !service.note_login("a", &begun, Some(ErrorKind::Auth), false),
+            "an ask begun before `forget` changes no mark"
+        );
     }
 
     // The background may ask with the old password while the user saves a new one.

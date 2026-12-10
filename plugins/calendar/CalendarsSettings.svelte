@@ -151,6 +151,8 @@
         {/if}
       </div>
     </div>
+  {:else}
+    <p class="muted">{ctx.t(BOXES.none)}</p>
   {/each}
 </div>
 

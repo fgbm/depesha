@@ -336,17 +336,24 @@ describe("the window as it is drawn (#165)", () => {
   });
 });
 
-// A component is a function of the anchor and the props: this one draws its text before the anchor.
-const group = (text: string) => ((anchor: Comment) => void anchor.before(document.createTextNode(text))) as never;
-const put = (owner: string, title: string, page?: string, text = title + " body") =>
-  registry.add("settingsSections", owner, { title: () => title, component: group(text), props: { ctx: {} as PluginContext }, ...(page ? { page } : {}) } as never);
+// A component is a function of the anchor and the props: this one draws its text before the anchor,
+// and with `control` a button too, after `control` ms when a group loads its code first.
+const group = (text: string, control?: number) =>
+  ((anchor: Comment) => {
+    anchor.before(document.createTextNode(text));
+    const button = () => anchor.before(Object.assign(document.createElement("button"), { textContent: `${text}: изменить` }));
+    if (control) setTimeout(button, control);
+    else if (control === 0) button();
+  }) as never;
+const put = (owner: string, title: string, page?: string, control?: number) =>
+  registry.add("settingsSections", owner, { title: () => title, component: group(title + " body", control), props: { ctx: {} as PluginContext }, ...(page ? { page } : {}) } as never);
 
 /** The groups of the three plugins, two of them naming a page of the old kind; taken away after each test. */
 function pluginGroups() {
   beforeEach(() => {
     // jsdom has no scrollIntoView.
     Element.prototype.scrollIntoView = vi.fn();
-    put("followups", "Напоминания", "later");
+    put("followups", "Напоминания", "later", 0);
     put("templates", "Шаблоны ответов", "writing");
     put("thirdparty", "Сторонний");
   });
@@ -412,6 +419,18 @@ describe("the search over the plugins' groups (0.8.2)", () => {
     expect(target.querySelector(".content")!.textContent).toContain("Напоминания body");
     await vi.waitFor(() => expect(scroll.mock.contexts).toContain(grp()));
     await vi.waitFor(() => expect(grp().classList.contains("flash")).toBe(true));
+    expect(grp().contains(document.activeElement)).toBe(true);
+  });
+
+  it("lights only the first group of a plugin that has two, the one it scrolls to", async () => {
+    put("followups", "Сроки");
+    open("reading");
+    find("напоминания");
+    hitRow("Напоминания").querySelector<HTMLElement>(".lnk")!.click();
+    const groups = () => [...target.querySelectorAll<HTMLElement>("section[data-plugin='followups']")];
+    await vi.waitFor(() => expect(groups()[0]?.classList.contains("flash")).toBe(true));
+    expect(groups()).toHaveLength(2);
+    expect(groups()[1].classList.contains("flash")).toBe(false);
   });
 
   it("lights no entry of the menu and unfolds none while it is on: the page left open is not what is shown (0.8.12, screen 8)", () => {
@@ -428,16 +447,50 @@ describe("the search over the plugins' groups (0.8.2)", () => {
 
 describe("a plugin's own page opened by the plugin (ctx.ui.openSettings)", () => {
   pluginGroups();
+  afterEach(() => registry.removeOwner("calendar"));
 
-  it("opens lit at the plugin's first group, as a search hit does, and does not take the cursor to the search", async () => {
+  /** The button the plugin's page was opened from, under the window. */
+  const opener = () => {
+    const button = document.createElement("button");
+    document.body.append(button);
+    button.focus();
+    return button;
+  };
+
+  it("opens lit at the plugin's first group, as a search hit does, with the focus on its control", async () => {
     const scroll = vi.mocked(Element.prototype.scrollIntoView);
+    opener();
     app.ui.settingsSection = "plugin:followups";
     open("plugin:followups");
     const grp = () => target.querySelector<HTMLElement>("section[data-plugin='followups']")!;
     await vi.waitFor(() => expect(scroll.mock.contexts).toContain(grp()));
     await vi.waitFor(() => expect(grp().classList.contains("flash")).toBe(true));
     expect(app.ui.settingsSection).toBeNull();
-    expect(document.activeElement).not.toBe(target.querySelector(".psearch input"));
+    await vi.waitFor(() => expect(grp().contains(document.activeElement)).toBe(true));
+    expect(document.activeElement?.textContent).toBe("Напоминания body: изменить");
+  });
+
+  it("waits for a group that draws its control later, as one that loads its code, keeping the focus in the window meanwhile", async () => {
+    const under = opener();
+    put("calendar", "Календари ящиков", undefined, 300);
+    app.ui.settingsSection = "plugin:calendar";
+    open("plugin:calendar");
+    const grp = () => target.querySelector<HTMLElement>("section[data-plugin='calendar']")!;
+    await vi.waitFor(() => expect(target.querySelector(".prefs")!.contains(document.activeElement)).toBe(true));
+    expect(grp().querySelector("button")).toBeNull();
+    expect(document.activeElement).not.toBe(under);
+    await vi.waitFor(() => expect(grp().contains(document.activeElement)).toBe(true));
+    expect(document.activeElement?.textContent).toBe("Календари ящиков body: изменить");
+  });
+
+  it("gives the focus back to what had it when the window opened, once the window goes", async () => {
+    const under = opener();
+    app.ui.settingsSection = "plugin:followups";
+    open("plugin:followups");
+    await vi.waitFor(() => expect(target.querySelector(".prefs")!.contains(document.activeElement)).toBe(true));
+    unmount(view!);
+    view = null;
+    expect(document.activeElement).toBe(under);
   });
 });
 

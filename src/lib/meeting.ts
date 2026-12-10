@@ -24,7 +24,7 @@ export function zoneOffset(zone: string, at: number): number {
   return asUtc - at;
 }
 
-/** The instant a calendar's wall clock stands for, or `null` when it says nothing usable. */
+/** Ms since the epoch that a calendar's wall clock stands for, or `null` when it says nothing usable. */
 export function instant(w: Wall | null | undefined): number | null {
   if (!w) return null;
   const wall = Date.UTC(w.year, w.month - 1, w.day, w.hour, w.minute);

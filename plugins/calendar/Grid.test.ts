@@ -17,6 +17,7 @@ import { row } from "../../src/lib/testing";
 import Grid from "./Grid.svelte";
 import Page from "./Page.svelte";
 import type { Event, Failed, Span, Status, Wall } from "./events";
+import { shade } from "./map";
 import { followStatus } from "./status.svelte";
 
 // The observers of sizes, kept so a test can tell the page its width changed.
@@ -333,6 +334,35 @@ describe("the grid and the calendars of the mailboxes", () => {
     expect(region.firstElementChild?.classList.contains("quiet")).toBe(true);
     expect(region.firstElementChild?.textContent).toContain("Не подключён календарь ящика Яндекс.");
     expect(region.lastElementChild?.textContent).toContain("Ящик Работа не ответил");
+  });
+});
+
+describe("the grid and the calendars of the mailboxes: the focus and the shades", () => {
+  it("leaves the focus on the title before «Подключить» opens Settings, which give it back there", async () => {
+    const { ctx, boxes, calendars } = await open({ events: WEEK, failed: [] });
+    boxes.set("y", { id: "y", email: "ivan@yandex.ru", display_name: "", label: "Яндекс" });
+    calendars([{ account_id: "a", kind: "exchange", state: "ready" }, { account_id: "y", kind: "yandex", state: "needs_password" }]);
+    await settle();
+    let remembered: Element | null = null;
+    vi.mocked(ctx.ui.openSettings).mockImplementation(() => void (remembered = document.activeElement));
+    const connect = [...target.querySelectorAll<HTMLButtonElement>(".quiet button")].find((b) => b.textContent === "Подключить")!;
+    connect.focus();
+    connect.click();
+    expect(ctx.ui.openSettings).toHaveBeenCalledTimes(1);
+    expect(remembered).toBe(target.querySelector("h2"));
+  });
+
+  it("paints a meeting of a mailbox's second calendar in the first shade of the mailbox's colour", async () => {
+    await open({
+      events: [event("Семья", "2026-12-09T07:00Z", "2026-12-09T08:00Z", { calendar: "/a/family/" }), event("Работа", "2026-12-10T07:00Z", "2026-12-10T08:00Z", { calendar: "/a/work/" })],
+      failed: [],
+      calendars: [
+        { account_id: "a", href: "/a/work/", name: "Работа" },
+        { account_id: "a", href: "/a/family/", name: "Семья" },
+      ],
+    });
+    expect(meeting("Семья")?.getAttribute("style")).toContain(`--c: ${shade("#3f7cc4", 1)}`);
+    expect(meeting("Работа")?.getAttribute("style")).toContain("--c: #3f7cc4");
   });
 });
 

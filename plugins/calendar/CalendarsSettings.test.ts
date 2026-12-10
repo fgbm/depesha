@@ -142,6 +142,19 @@ describe("the rows of the mailbox calendars", () => {
     button(row("ivan@yandex.ru"), "Как получить пароль")!.click();
     expect(openLink).toHaveBeenCalledWith(LINK);
   });
+
+  it("say in one muted line which mailboxes have a calendar when none of them has one", async () => {
+    await draw({ statuses: [] });
+    expect(rows()).toEqual([]);
+    const line = target.querySelector(".boxes > p.muted");
+    expect(line?.textContent).toBe("Календарь подключается к ящикам Exchange, Яндекса и Google.");
+    unmount(shown!);
+    shown = undefined;
+    stop?.();
+    target.remove();
+    await draw({ statuses: [EXCHANGE] });
+    expect(target.querySelector(".boxes > p.muted")).toBeNull();
+  });
 });
 
 describe("the check of a Yandex app password", () => {

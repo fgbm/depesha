@@ -11,8 +11,8 @@ export const connected = () => told.some((s) => s.state === "ready");
 export const waiting = () => told.filter((s) => s.state !== "ready");
 
 // Asked at the start, for another set of mailboxes, and on the backend's word. Only the answer to
-// the last ask counts. A failed ask keeps what was told. A blip of the network is not worth a toast,
-// so only the other errors are shown. Returns what stops it.
+// the last ask counts, and none after the stop. A failed ask keeps what was told. A blip of the
+// network is not worth a toast, so only the other errors are shown. Returns what stops it.
 export function followStatus(ctx: PluginContext): () => void {
   let asked = 0;
   const ask = () => {
@@ -28,7 +28,7 @@ export function followStatus(ctx: PluginContext): () => void {
   };
   ctx.onBackend("calendar-changed", ask);
   let ids: string | null = null;
-  return $effect.root(() => {
+  const unfollow = $effect.root(() => {
     $effect(() => {
       const now = ctx.mail
         .accounts()
@@ -40,4 +40,8 @@ export function followStatus(ctx: PluginContext): () => void {
       untrack(ask);
     });
   });
+  return () => {
+    asked++;
+    unfollow();
+  };
 }

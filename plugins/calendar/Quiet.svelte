@@ -4,7 +4,7 @@
   import { waiting } from "./status.svelte";
   import { QUIET } from "./strings";
 
-  // `onhide` takes the focus the gone line held.
+  // `onhide` takes the focus the line holds before it goes.
   let { ctx, onhide }: { ctx: PluginContext; onhide: () => void } = $props();
 
   const boxes = $derived(
@@ -26,12 +26,18 @@
     ctx.settings.set("quietOff", true);
     onhide();
   }
+
+  // The line goes once the mailbox connects: Settings give the focus back to what takes it here.
+  function connect() {
+    onhide();
+    ctx.ui.openSettings();
+  }
 </script>
 
 {#if boxes.length && !off}
   <p class="quiet">
     <span class="what">{said[0]}{#each names as part, i (i)}{#if part.color === null}{part.text}{:else}<span class="box"><span class="dot" style:--c={part.color}></span>{part.text}</span>{/if}{/each}{said[1] ?? ""}</span>
-    <button class="connect" type="button" onclick={() => ctx.ui.openSettings()}>{ctx.t(QUIET.connect)}</button>
+    <button class="connect" type="button" onclick={connect}>{ctx.t(QUIET.connect)}</button>
     <button class="btn ghost hide" type="button" aria-label={ctx.t(QUIET.hide)} title={ctx.t(QUIET.hide)} onclick={hide}><X size={14} /></button>
   </p>
 {/if}

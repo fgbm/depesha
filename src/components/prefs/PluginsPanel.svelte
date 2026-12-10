@@ -5,7 +5,7 @@
 
   // The page «Plugins» is the list of them all with their switches (0.8.12, 6.3 Б). A plugin with
   // settings of its own has a page of its own under it in the menu (6.1 Б): what it does, then its
-  // groups, each drawn by the plugin's component; a search hit lights a group by its owner.
+  // groups, each drawn by the plugin's component; a search hit lights its first group, the one it scrolls to.
   let {
     owner = null,
     about = null,
@@ -18,8 +18,8 @@
   <Plugins />
 {:else}
   {#if about}<p class="muted about">{about}</p>{/if}
-  {#each sections.filter((s) => s.owner === owner) as sec (sec)}
-    <section data-plugin={sec.owner} data-g="plugin" class:flash={flash === `plugin:${sec.owner}`}>
+  {#each sections.filter((s) => s.owner === owner) as sec, i (sec)}
+    <section data-plugin={sec.owner} data-g="plugin" class:flash={i === 0 && flash === `plugin:${sec.owner}`}>
       <h4>{sec.item.title()}</h4>
       <sec.item.component {...sec.item.props} />
     </section>

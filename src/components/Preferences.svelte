@@ -17,6 +17,7 @@
   import { buildSettingsIndex, mailboxIndex } from "../lib/settingsFields";
   import { searchSettings, type SearchHit } from "../lib/settingsSearch";
   import { isRowPage, widePage } from "../lib/settingsWindow";
+  import { focusBack } from "../lib/focusBack";
   import SettingsPage from "./prefs/SettingsPage.svelte";
   import AccountsPanel from "./prefs/AccountsPanel.svelte";
   import PluginsPanel from "./prefs/PluginsPanel.svelte";
@@ -165,24 +166,47 @@
   const fieldSelector = (id: string) =>
     id.startsWith("plugin:") ? `section[data-plugin="${CSS.escape(id.slice(7))}"]` : `[data-settings="${CSS.escape(id)}"]`;
 
+  const CONTROL = "input:not([type=radio]), input:checked, button:not(:disabled), select, textarea";
+
+  /** The first control of a plugin's group, else its first stop; a group still loading its code is watched for up to 2 s. */
+  function stopIn(group: HTMLElement): Promise<HTMLElement | null> {
+    const find = () => group.querySelector<HTMLElement>(CONTROL) ?? group.querySelector<HTMLElement>("[tabindex='0']");
+    return new Promise((done) => {
+      const end = () => {
+        watch.disconnect();
+        clearTimeout(timer);
+        done(find());
+      };
+      const watch = new MutationObserver(() => find() && end());
+      const timer = setTimeout(end, 2000);
+      if (find()) end();
+      else watch.observe(group, { childList: true, subtree: true });
+    });
+  }
+
   /** Scrolled to, lit a moment and given the focus: found, so the value can be changed from the keyboard (#102, 4.4 А). */
   async function reveal(id: string) {
     await tick();
+    const group = id.startsWith("plugin:");
+    // While a plugin's group loads, the keyboard waits in the window, not under it.
+    if (group && !document.activeElement?.closest(".prefs")) focusMenu();
     // A page of its own (a mailbox's, a plugin's) marks its fields with `data-settings`.
     const el = rowEl(id) ?? contentEl?.querySelector<HTMLElement>(fieldSelector(id)) ?? null;
     if (!el) return;
     el.scrollIntoView({ block: "center" });
+    flash = id;
     // A row of a mailbox's page is no stop of the keyboard: its field is.
     const own = !!el.closest(".account-page");
-    const into = el.matches("input, button, select, textarea") ? el : el.querySelector<HTMLElement>("input:not([type=radio]), input:checked, button:not(:disabled), select, textarea");
-    ((el.matches(".rw") && !own) || !into ? el : into).focus();
-    flash = id;
     // The rows of a mailbox's page are not the window's to light: the mark goes on the row itself.
     if (own) el.classList.add("flash");
     setTimeout(() => {
       if (flash === id) flash = null;
       if (own) el.classList.remove("flash");
     }, 1500);
+    const held = document.activeElement;
+    const into = el.matches("input, button, select, textarea") ? el : group ? await stopIn(el) : el.querySelector<HTMLElement>(CONTROL);
+    // The user who moved the focus meanwhile keeps it.
+    if (document.activeElement === held) ((el.matches(".rw") && !own) || !into ? el : into).focus();
   }
 
   function close() {
@@ -360,6 +384,7 @@
 
   // The cursor is in the search when the window opens (4.3 А); opened at a row, it is on the row.
   const openedAtRow = !!(app.ui.settingsSection || app.ui.settingsKeys);
+  const back = focusBack();
   onMount(() => {
     // A plugin's group is lit here, as a search hit is; a mailbox's page takes its section itself.
     const at = app.ui.settingsSection;
@@ -367,6 +392,7 @@
       app.ui.settingsSection = null;
       void reveal(at);
     } else if (!openedAtRow) void tick().then(() => searchInput?.focus());
+    return back;
   });
 </script>
 

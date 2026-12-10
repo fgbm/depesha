@@ -85,7 +85,9 @@ describe("which meetings the grid shows, and how", () => {
     expect(sub("2026-12-10T07:00Z", "2026-12-10T09:30Z")).toBe("10:00 AM – 12:30 PM");
     expect(sub("2026-12-10T20:00Z", "2026-12-10T22:00Z")).toBe("11:00 PM – 1:00 AM");
   });
+});
 
+describe("the clock a meeting's wall is read by", () => {
   it("takes a wall with an offset as that much east of UTC", () => {
     const moscow = { ...wall("2026-12-10T10:00Z"), zone: "Europe/Moscow", offset: 3 * 3600 };
     const [one] = show([{ ...event("2026-12-10T10:00Z", "2026-12-10T11:00Z"), start: moscow, end: { ...moscow, hour: 11 } }]);
@@ -93,10 +95,18 @@ describe("which meetings the grid shows, and how", () => {
     expect(one.extendedProps.sub).toBe("10:00–11:00");
   });
 
-  it("takes a CalDAV wall with a zone name and no offset as the clock of that zone", () => {
-    const moscow = { ...wall("2026-12-10T10:00Z"), zone: "Europe/Moscow", offset: null };
-    const [one] = show([{ ...event("2026-12-10T10:00Z", "2026-12-10T11:00Z"), start: moscow, end: { ...moscow, hour: 11 } }]);
+  it("takes a CalDAV wall with a zone name and no offset as the clock of that zone, not the reader's", () => {
+    const yekaterinburg = { ...wall("2026-12-10T10:00Z"), zone: "Asia/Yekaterinburg", offset: null };
+    const [one] = show([{ ...event("2026-12-10T10:00Z", "2026-12-10T11:00Z"), start: yekaterinburg, end: { ...yekaterinburg, hour: 11 } }]);
+    expect(one).toMatchObject({ start: "2026-12-10T05:00:00.000Z", end: "2026-12-10T06:00:00.000Z" });
+    expect(one.extendedProps.sub).toBe("8:00–9:00");
+  });
+
+  it("takes a floating wall, with neither a zone nor an offset, by the reader's clock", () => {
+    const floating = { ...wall("2026-12-10T10:00Z"), zone: null, offset: null };
+    const [one] = show([{ ...event("2026-12-10T10:00Z", "2026-12-10T11:00Z"), start: floating, end: { ...floating, hour: 11 } }]);
     expect(one).toMatchObject({ start: "2026-12-10T07:00:00.000Z", end: "2026-12-10T08:00:00.000Z" });
+    expect(one.extendedProps.sub).toBe("10:00–11:00");
   });
 });
 

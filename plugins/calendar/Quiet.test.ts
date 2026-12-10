@@ -67,12 +67,14 @@ describe("the quiet line of the mailboxes not connected (decision 1.1 А)", () =
     expect(dots()).toEqual(["#c77d1a", "#4a9a6a"]);
   });
 
-  it("opens the plugin's settings on «Подключить»", async () => {
-    const { openSettings } = await draw([status("y", "needs_password")]);
+  it("opens the plugin's settings on «Подключить», having handed the focus on first", async () => {
+    const { openSettings, hidden } = await draw([status("y", "needs_password")]);
     const connect = button("Подключить");
     expect(connect.type).toBe("button");
     connect.click();
     expect(openSettings).toHaveBeenCalledTimes(1);
+    expect(hidden).toHaveBeenCalledTimes(1);
+    expect(hidden.mock.invocationCallOrder[0]).toBeLessThan(openSettings.mock.invocationCallOrder[0]);
   });
 
   it("goes for good on ×, and hands the focus on", async () => {
