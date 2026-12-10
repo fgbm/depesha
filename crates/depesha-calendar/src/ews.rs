@@ -1,12 +1,17 @@
-//! The meetings of an Exchange mailbox, through EWS.
+//! The calendar folders of an Exchange mailbox and their meetings, through EWS.
+
+use std::collections::HashSet;
 
 use chrono::{DateTime, Datelike, Timelike, Utc};
 use depesha_core::calendar::{Party, Wall};
-use depesha_core::ews::{Session, child, parse, single, text};
+use depesha_core::ews::{Session, child, escape, parse, single, text};
 use depesha_core::{Error, Result, mailbox_tag};
 use roxmltree::Node;
 
+use crate::caldav::Calendar;
 use crate::{Event, Mine};
+
+const FOLDER_SHAPE: &str = r#"<m:FolderShape><t:BaseShape>IdOnly</t:BaseShape><t:AdditionalProperties><t:FieldURI FieldURI="folder:DisplayName"/></t:AdditionalProperties></m:FolderShape>"#;
 
 const FIELDS: [&str; 9] = [
     "item:Subject",
@@ -20,27 +25,88 @@ const FIELDS: [&str; 9] = [
     "calendar:UID",
 ];
 
-/// The meetings of the mailbox's calendar between `from` and `to`. Exchange expands a repeated
-/// meeting in a `CalendarView` itself: each occurrence comes as an item of its own.
-pub async fn events(s: &mut Session, account_id: &str, from: DateTime<Utc>, to: DateTime<Utc>) -> Result<Vec<Event>> {
-    let text_ = s.call(&find_body(from, to)).await?;
+/// The calendar folders of the mailbox: the default one first, then the others in the server's
+/// order, without those in Deleted Items. `href` holds the folder's EWS id.
+pub async fn calendars(s: &mut Session) -> Result<Vec<Calendar>> {
+    let get = format!(
+        r#"<m:GetFolder>{FOLDER_SHAPE}<m:FolderIds><t:DistinguishedFolderId Id="calendar"/></m:FolderIds></m:GetFolder>"#
+    );
+    let text_ = s.call(&get).await?;
     let doc = parse(&text_)?;
-    let resp = single(&doc)?;
-    let root = child(resp, "RootFolder").ok_or_else(|| Error::Protocol("FindItem without RootFolder".into()))?;
-    // A view cut short would hide meetings without a word.
+    let default = child(single(&doc)?, "Folders")
+        .and_then(|list| folders(list).into_iter().next())
+        .ok_or_else(|| Error::Protocol("GetFolder without the calendar".into()))?;
+    let found = find_calendars(s, "msgfolderroot").await?;
+    let deleted: HashSet<String> = find_calendars(s, "deleteditems")
+        .await?
+        .into_iter()
+        .map(|c| c.href)
+        .collect();
+    let others: Vec<Calendar> = found
+        .into_iter()
+        .filter(|c| c.href != default.href && !deleted.contains(&c.href))
+        .collect();
+    Ok(std::iter::once(default).chain(others).collect())
+}
+
+// `IsEqualTo` leaves out the calendars of other classes, such as `IPF.Appointment.Birthday`.
+async fn find_calendars(s: &mut Session, parent: &str) -> Result<Vec<Calendar>> {
+    let body = format!(
+        r#"<m:FindFolder Traversal="Deep">{FOLDER_SHAPE}<m:Restriction><t:IsEqualTo><t:FieldURI FieldURI="folder:FolderClass"/><t:FieldURIOrConstant><t:Constant Value="IPF.Appointment"/></t:FieldURIOrConstant></t:IsEqualTo></m:Restriction><m:ParentFolderIds><t:DistinguishedFolderId Id="{parent}"/></m:ParentFolderIds></m:FindFolder>"#
+    );
+    let text_ = s.call(&body).await?;
+    let doc = parse(&text_)?;
+    let root = whole_root(single(&doc)?, "FindFolder")?;
+    Ok(child(root, "Folders").map(folders).unwrap_or_default())
+}
+
+// Exchange gives a calendar folder as `CalendarFolder`, so any element counts. A folder without
+// its id is left out.
+fn folders(list: Node<'_, '_>) -> Vec<Calendar> {
+    list.children()
+        .filter(Node::is_element)
+        .filter_map(|f| {
+            Some(Calendar {
+                href: child(f, "FolderId")?.attribute("Id")?.to_owned(),
+                name: text(f, "DisplayName").unwrap_or_default().trim().to_owned(),
+                color: None,
+                ctag: None,
+            })
+        })
+        .collect()
+}
+
+// An answer cut short would hide meetings or calendars without a word.
+fn whole_root<'a, 'i>(resp: Node<'a, 'i>, op: &str) -> Result<Node<'a, 'i>> {
+    let root = child(resp, "RootFolder").ok_or_else(|| Error::Protocol(format!("{op} without RootFolder")))?;
     if root
         .attribute("IncludesLastItemInRange")
         .is_some_and(|last| matches!(last.trim(), "false" | "0"))
     {
-        return Err(Error::Protocol("the calendar view is cut short".into()));
+        return Err(Error::Protocol(format!("the answer to {op} is cut short")));
     }
+    Ok(root)
+}
+
+/// The meetings of the calendar folder `calendar` (its EWS id) between `from` and `to`. Exchange
+/// expands a repeated meeting in a `CalendarView` itself: each occurrence comes as an item of its own.
+pub async fn events(
+    s: &mut Session,
+    account_id: &str,
+    calendar: &str,
+    from: DateTime<Utc>,
+    to: DateTime<Utc>,
+) -> Result<Vec<Event>> {
+    let text_ = s.call(&find_body(calendar, from, to)).await?;
+    let doc = parse(&text_)?;
+    let root = whole_root(single(&doc)?, "FindItem")?;
     let items = child(root, "Items").ok_or_else(|| Error::Protocol("FindItem without Items".into()))?;
     let mut skipped = 0_usize;
     let events = items
         .children()
         .filter(Node::is_element)
         .filter_map(|it| {
-            let e = event(it, account_id);
+            let e = event(it, account_id, calendar);
             skipped += usize::from(e.is_none());
             e
         })
@@ -54,21 +120,22 @@ pub async fn events(s: &mut Session, account_id: &str, from: DateTime<Utc>, to: 
     Ok(events)
 }
 
-fn find_body(from: DateTime<Utc>, to: DateTime<Utc>) -> String {
+fn find_body(calendar: &str, from: DateTime<Utc>, to: DateTime<Utc>) -> String {
     let fields: String = FIELDS
         .iter()
         .map(|uri| format!(r#"<t:FieldURI FieldURI="{uri}"/>"#))
         .collect();
     let time = "%Y-%m-%dT%H:%M:%SZ";
     format!(
-        r#"<m:FindItem Traversal="Shallow"><m:ItemShape><t:BaseShape>IdOnly</t:BaseShape><t:AdditionalProperties>{fields}</t:AdditionalProperties></m:ItemShape><m:CalendarView StartDate="{}" EndDate="{}"/><m:ParentFolderIds><t:DistinguishedFolderId Id="calendar"/></m:ParentFolderIds></m:FindItem>"#,
+        r#"<m:FindItem Traversal="Shallow"><m:ItemShape><t:BaseShape>IdOnly</t:BaseShape><t:AdditionalProperties>{fields}</t:AdditionalProperties></m:ItemShape><m:CalendarView StartDate="{}" EndDate="{}"/><m:ParentFolderIds><t:FolderId Id="{}"/></m:ParentFolderIds></m:FindItem>"#,
         from.format(time),
         to.format(time),
+        escape(calendar),
     )
 }
 
 // An item without an id or its times is left out.
-fn event(it: Node<'_, '_>, account_id: &str) -> Option<Event> {
+fn event(it: Node<'_, '_>, account_id: &str, calendar: &str) -> Option<Event> {
     let item_id = child(it, "ItemId")?;
     let id = item_id.attribute("Id")?.to_owned();
     // An all-day meeting comes as the UTC instants of the mailbox's midnights, so its walls are
@@ -90,7 +157,7 @@ fn event(it: Node<'_, '_>, account_id: &str) -> Option<Event> {
         organizer: child(it, "Organizer").and_then(party),
         mine: mine(text(it, "MyResponseType").unwrap_or_default()),
         cancelled: text(it, "IsCancelled").is_some_and(boolean),
-        calendar: None,
+        calendar: Some(calendar.to_owned()),
     })
 }
 

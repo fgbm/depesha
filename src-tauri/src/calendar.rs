@@ -188,7 +188,7 @@ fn state_of(kind: Kind, has_secret: bool, refused: bool) -> State {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct CalendarOf {
     pub account_id: String,
-    // The path on the mailbox's CalDAV server, as `Event::calendar` gives it.
+    // The path on the mailbox's CalDAV server or the EWS folder id, as `Event::calendar` gives it.
     pub href: String,
     pub name: String,
 }
@@ -209,8 +209,8 @@ pub struct Span {
     pub events: Vec<Event>,
     /// Mailboxes and calendars that did not answer: one does not hide the meetings of the others.
     pub failed: Vec<Failed>,
-    // Every calendar of the CalDAV mailboxes asked, hidden ones too, in the server's order: a
-    // calendar keeps its place among its mailbox's, and so its shade, whatever is ticked.
+    // Every calendar of the mailboxes asked, hidden ones too, in the server's order: a calendar
+    // keeps its place among its mailbox's, and so its shade, whatever is ticked.
     pub calendars: Vec<CalendarOf>,
 }
 
@@ -295,11 +295,8 @@ pub async fn list(state: &Arc<AppState>, account_id: &str) -> CmdResult<Vec<Cale
     let Some(kind) = kind(&account) else {
         return Err(no_password());
     };
-    if kind == Kind::Exchange {
-        return Ok(Vec::new());
-    }
     let begun = state.calendar.generations();
-    let source = Source::caldav(state, kind, account, &state.settings())
+    let source = Source::of(state, kind, account, &state.settings())
         .await?
         .ok_or_else(not_connected)?;
     let slot = state.calendar.slot(account_id);
@@ -419,25 +416,19 @@ async fn sources(state: &Arc<AppState>) -> (Vec<Source>, Generations) {
     let settings = state.settings();
     let mut sources = Vec::new();
     for account in state.accounts() {
-        match kind(&account) {
-            Some(Kind::Exchange) => sources.push(Source::Exchange(Exchange {
-                state: state.clone(),
-                account,
-            })),
-            Some(kind) => {
-                let tag = mailbox_tag(&account.id);
-                match Source::caldav(state, kind, account, &settings).await {
-                    Ok(Some(mailbox)) => sources.push(mailbox),
-                    Ok(None) => {}
-                    Err(e) => tracing::warn!(
-                        account = %tag,
-                        kind = e.kind.as_str(),
-                        tag = e.tag,
-                        "calendar: the secret of the calendar was not read"
-                    ),
-                }
-            }
-            None => {}
+        let Some(kind) = kind(&account) else {
+            continue;
+        };
+        let tag = mailbox_tag(&account.id);
+        match Source::of(state, kind, account, &settings).await {
+            Ok(Some(mailbox)) => sources.push(mailbox),
+            Ok(None) => {}
+            Err(e) => tracing::warn!(
+                account = %tag,
+                kind = e.kind.as_str(),
+                tag = e.tag,
+                "calendar: the secret of the calendar was not read"
+            ),
         }
     }
     lock(&state.calendar.sessions).retain(|id, _| sources.iter().any(|s| s.id() == id));
@@ -519,7 +510,7 @@ struct Answer {
     events: Vec<Event>,
     // The calendars that failed on their own, while the rest of the mailbox answered.
     failed: Vec<(Calendar, Error)>,
-    // Of a CalDAV mailbox, hidden ones too, in the server's order.
+    // Hidden ones too, in the server's order.
     calendars: Vec<Calendar>,
 }
 
@@ -556,17 +547,15 @@ enum Source {
 }
 
 impl Source {
-    // None for Exchange, and until the user gives the mailbox's secret.
-    async fn caldav(
-        state: &Arc<AppState>,
-        kind: Kind,
-        account: Account,
-        settings: &Settings,
-    ) -> CmdResult<Option<Self>> {
+    // None for a CalDAV mailbox until the user gives its secret.
+    async fn of(state: &Arc<AppState>, kind: Kind, account: Account, settings: &Settings) -> CmdResult<Option<Self>> {
         let key = calendar_key(&account.id);
         Ok(match kind {
-            // Not a CalDAV mailbox: its calendar is asked over EWS.
-            Kind::Exchange => None,
+            Kind::Exchange => Some(Self::Exchange(Exchange {
+                state: state.clone(),
+                hidden: hidden(settings, &account.id),
+                account,
+            })),
             Kind::Yandex => secrets::get(&key).await?.map(|password| {
                 Self::Yandex(Yandex {
                     hidden: hidden(settings, &account.id),
@@ -588,9 +577,9 @@ impl Source {
 }
 
 pub enum Live {
-    Exchange(Session),
-    Yandex(Dav),
-    Google(Dav),
+    Exchange(Listing<Session>),
+    Yandex(Listing),
+    Google(Listing),
 }
 
 impl Mailbox for Source {
@@ -635,10 +624,11 @@ impl Mailbox for Source {
 struct Exchange {
     state: Arc<AppState>,
     account: Account,
+    hidden: HashSet<String>,
 }
 
 impl Mailbox for Exchange {
-    type Session = Session;
+    type Session = Listing<Session>;
 
     fn id(&self) -> &str {
         &self.account.id
@@ -649,24 +639,20 @@ impl Mailbox for Exchange {
         true
     }
 
-    async fn connect(&self) -> depesha_core::Result<Session> {
+    async fn connect(&self) -> depesha_core::Result<Listing<Session>> {
         match self.state.connect(&self.account).await? {
-            Conn::Ews(s) => Ok(s),
+            Conn::Ews(server) => Ok(Listing {
+                server,
+                calendars: None,
+            }),
             // Only a mailbox with `ews` set is asked, and it always connects over EWS.
             Conn::Imap(_) => Err(Error::Protocol("the mailbox is not on Exchange".into())),
         }
     }
 
-    // The mailbox has the one calendar, with nothing to list.
-    async fn answer(&self, session: &mut Session, ask: Ask) -> depesha_core::Result<Answer> {
-        let Ask::Events { from, to } = ask else {
-            return Ok(Answer::default());
-        };
-        let events = depesha_calendar::ews::events(session, &self.account.id, from, to).await?;
-        Ok(Answer {
-            events,
-            ..Answer::default()
-        })
+    async fn answer(&self, listing: &mut Listing<Session>, ask: Ask) -> depesha_core::Result<Answer> {
+        let now = Utc::now().timestamp();
+        listing.answer(ask, &self.hidden, &self.account.id, &[], now).await
     }
 }
 
@@ -676,15 +662,15 @@ struct Yandex {
     hidden: HashSet<String>,
 }
 
-// A CalDAV session. The calendars are read at its first ask, and again once the list is old or
-// after a calendar failed: a deleted calendar answers 404.
-pub struct Dav<S = CalDav> {
+// A session with the calendars it listed. They are read at its first ask, and again once the list
+// is old or after a calendar failed: a deleted calendar fails on its own.
+pub struct Listing<S = CalDav> {
     server: S,
     // With the moment they were read, unix seconds.
     calendars: Option<(Vec<Calendar>, i64)>,
 }
 
-// The two asks of a CalDAV server, apart from the server so that the tests need none.
+// The two asks of a calendar server, CalDAV or EWS, apart from the server so that the tests need none.
 trait Server: Send {
     fn list(&mut self) -> impl Future<Output = depesha_core::Result<Vec<Calendar>>> + Send;
 
@@ -715,8 +701,26 @@ impl Server for CalDav {
     }
 }
 
+impl Server for Session {
+    async fn list(&mut self) -> depesha_core::Result<Vec<Calendar>> {
+        depesha_calendar::ews::calendars(self).await
+    }
+
+    // `MyResponseType` tells what the user answered, so their addresses are not needed.
+    async fn read(
+        &mut self,
+        calendar: &str,
+        from: DateTime<Utc>,
+        to: DateTime<Utc>,
+        account_id: &str,
+        _: &[String],
+    ) -> depesha_core::Result<Vec<Event>> {
+        depesha_calendar::ews::events(self, account_id, calendar, from, to).await
+    }
+}
+
 // The bounds are on the methods: on the impl, the private trait would bound a public type.
-impl<S> Dav<S> {
+impl<S> Listing<S> {
     async fn listed(&mut self, fresh: bool, now: i64) -> depesha_core::Result<Vec<Calendar>>
     where
         S: Server,
@@ -785,7 +789,7 @@ fn client(account: &Account, password: &str) -> depesha_core::Result<CalDav> {
 }
 
 impl Mailbox for Yandex {
-    type Session = Dav;
+    type Session = Listing;
 
     fn id(&self) -> &str {
         &self.account.id
@@ -796,17 +800,17 @@ impl Mailbox for Yandex {
         false
     }
 
-    async fn connect(&self) -> depesha_core::Result<Dav> {
-        Ok(Dav {
+    async fn connect(&self) -> depesha_core::Result<Listing> {
+        Ok(Listing {
             server: client(&self.account, &self.password)?,
             calendars: None,
         })
     }
 
-    async fn answer(&self, dav: &mut Dav, ask: Ask) -> depesha_core::Result<Answer> {
+    async fn answer(&self, listing: &mut Listing, ask: Ask) -> depesha_core::Result<Answer> {
         let me = self.account.own_addresses();
         let now = Utc::now().timestamp();
-        dav.answer(ask, &self.hidden, &self.account.id, &me, now).await
+        listing.answer(ask, &self.hidden, &self.account.id, &me, now).await
     }
 }
 
@@ -821,7 +825,7 @@ struct Google {
 }
 
 impl Mailbox for Google {
-    type Session = Dav;
+    type Session = Listing;
 
     fn id(&self) -> &str {
         &self.account.id
@@ -832,7 +836,7 @@ impl Mailbox for Google {
         true
     }
 
-    async fn connect(&self) -> depesha_core::Result<Dav> {
+    async fn connect(&self) -> depesha_core::Result<Listing> {
         let google = OAuthProvider::Google;
         let client = self.client.as_ref().ok_or_else(|| oauth::not_configured(google))?;
         let tokens = oauth::refresh(google, client, &self.refresh).await?;
@@ -848,16 +852,16 @@ impl Mailbox for Google {
             );
         }
         let auth = Auth::Bearer(tokens.access_token);
-        Ok(Dav {
+        Ok(Listing {
             server: CalDav::new(&caldav::google(&self.account.email), &auth, None)?,
             calendars: None,
         })
     }
 
-    async fn answer(&self, dav: &mut Dav, ask: Ask) -> depesha_core::Result<Answer> {
+    async fn answer(&self, listing: &mut Listing, ask: Ask) -> depesha_core::Result<Answer> {
         let me = self.account.own_addresses();
         let now = Utc::now().timestamp();
-        dav.answer(ask, &self.hidden, &self.account.id, &me, now).await
+        listing.answer(ask, &self.hidden, &self.account.id, &me, now).await
     }
 }
 
@@ -998,7 +1002,7 @@ mod tests {
 
     use chrono::{FixedOffset, NaiveDateTime};
     use depesha_calendar::Mine;
-    use depesha_core::account::{AuthMethod, EwsConfig};
+    use depesha_core::account::{AuthMethod, Credentials, EwsConfig};
     use depesha_core::tls::CertProblem;
     use serde_json::json;
 
@@ -1016,7 +1020,7 @@ mod tests {
         answers: VecDeque<depesha_core::Result<Vec<Event>>>,
         // The session each ask went over.
         asked: Vec<usize>,
-        // As the server lists them; none for a mailbox with the one calendar, as on Exchange.
+        // As the server lists them; none for a mailbox that answers without a list.
         calendars: Option<Vec<Calendar>>,
         hidden: HashSet<String>,
         // The hrefs of the calendars asked.
@@ -1041,7 +1045,7 @@ mod tests {
 
     struct Seat {
         number: usize,
-        dav: Dav<Scripted>,
+        listing: Listing<Scripted>,
     }
 
     struct Scripted(Arc<Mutex<Script>>);
@@ -1088,14 +1092,14 @@ mod tests {
             script.opened += 1;
             Ok(Seat {
                 number: script.opened,
-                dav: Dav {
+                listing: Listing {
                     server: Scripted(self.script.clone()),
                     calendars: None,
                 },
             })
         }
 
-        // A mailbox with calendars answers as `Yandex` does.
+        // A mailbox with calendars answers as `Exchange`, `Yandex` and `Google` do.
         async fn answer(&self, seat: &mut Seat, ask: Ask) -> depesha_core::Result<Answer> {
             let (hidden, now) = {
                 let mut script = lock(&self.script);
@@ -1108,7 +1112,7 @@ mod tests {
                 }
                 (script.hidden.clone(), script.now)
             };
-            seat.dav.answer(ask, &hidden, self.id, &[], now).await
+            seat.listing.answer(ask, &hidden, self.id, &[], now).await
         }
     }
 
@@ -1648,6 +1652,127 @@ mod tests {
         assert_eq!(hrefs, ["/home/", "/work/"]);
         let script = lock(&a.script);
         assert_eq!((script.listed, script.opened), (2, 1));
+    }
+
+    // A fake Exchange on a local socket whose calendar folders are `cal` (the default), `work`
+    // and `home`. Each `FindItem` is kept by its folder id and answers one meeting.
+    async fn exchange(asked: Arc<Mutex<Vec<String>>>) -> Session {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/EWS/Exchange.asmx", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            while let Ok((stream, _)) = listener.accept().await {
+                tokio::spawn(serve_exchange(stream, asked.clone()));
+            }
+        });
+        let config = EwsConfig {
+            url,
+            trusted_cert: None,
+        };
+        let creds = Credentials::new("me", "secret");
+        depesha_core::ews::connect(&config, &creds, "me@x.test").await.unwrap()
+    }
+
+    async fn serve_exchange(stream: tokio::net::TcpStream, asked: Arc<Mutex<Vec<String>>>) {
+        use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt};
+        let mut stream = tokio::io::BufReader::new(stream);
+        loop {
+            let mut len = 0;
+            loop {
+                let mut line = String::new();
+                if stream.read_line(&mut line).await.unwrap_or(0) == 0 {
+                    return;
+                }
+                let line = line.trim_end().to_ascii_lowercase();
+                if line.is_empty() {
+                    break;
+                }
+                if let Some(n) = line.strip_prefix("content-length:") {
+                    len = n.trim().parse().unwrap();
+                }
+            }
+            let mut body = vec![0; len];
+            stream.read_exact(&mut body).await.unwrap();
+            let reply = exchange_reply(&String::from_utf8(body).unwrap(), &asked);
+            let head = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/xml; charset=utf-8\r\nContent-Length: {}\r\n\r\n",
+                reply.len()
+            );
+            if stream
+                .get_mut()
+                .write_all(format!("{head}{reply}").as_bytes())
+                .await
+                .is_err()
+            {
+                return;
+            }
+        }
+    }
+
+    fn exchange_reply(request: &str, asked: &Mutex<Vec<String>>) -> String {
+        let folders = |ids: &[&str]| -> String {
+            ids.iter()
+                .map(|id| {
+                    format!(
+                        r#"<t:CalendarFolder><t:FolderId Id="{id}"/><t:DisplayName>{id}</t:DisplayName></t:CalendarFolder>"#
+                    )
+                })
+                .collect()
+        };
+        let (op, inner) = if request.contains("<m:GetFolder>") {
+            // The login reads the inbox, the list reads the default calendar: both get `cal`.
+            ("GetFolder", format!("<m:Folders>{}</m:Folders>", folders(&["cal"])))
+        } else if request.contains("<m:FindFolder ") {
+            let found = if request.contains(r#"Id="deleteditems""#) {
+                String::new()
+            } else {
+                folders(&["work", "cal", "home"])
+            };
+            let root = format!(
+                r#"<m:RootFolder IncludesLastItemInRange="true"><t:Folders>{found}</t:Folders></m:RootFolder>"#
+            );
+            ("FindFolder", root)
+        } else {
+            let folder = request
+                .split(r#"<t:FolderId Id=""#)
+                .nth(1)
+                .and_then(|rest| rest.split('"').next())
+                .unwrap();
+            lock(asked).push(folder.to_owned());
+            let item = format!(
+                r#"<t:CalendarItem><t:ItemId Id="in-{folder}"/><t:Start>2026-12-09T09:00:00Z</t:Start><t:End>2026-12-09T10:00:00Z</t:End></t:CalendarItem>"#
+            );
+            let root =
+                format!(r#"<m:RootFolder IncludesLastItemInRange="true"><t:Items>{item}</t:Items></m:RootFolder>"#);
+            ("FindItem", root)
+        };
+        format!(
+            r#"<?xml version="1.0" encoding="utf-8"?><s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/"><s:Body><m:{op}Response xmlns:m="http://schemas.microsoft.com/exchange/services/2006/messages" xmlns:t="http://schemas.microsoft.com/exchange/services/2006/types"><m:ResponseMessages><m:{op}ResponseMessage ResponseClass="Success"><m:ResponseCode>NoError</m:ResponseCode>{inner}</m:{op}ResponseMessage></m:ResponseMessages></m:{op}Response></s:Body></s:Envelope>"#
+        )
+    }
+
+    #[tokio::test]
+    async fn an_exchange_mailbox_asks_each_calendar_folder_but_the_hidden_ones() {
+        let asked = Arc::default();
+        let mut listing = Listing {
+            server: exchange(Arc::clone(&asked)).await,
+            calendars: None,
+        };
+        let from = Utc.with_ymd_and_hms(2026, 12, 6, 21, 0, 0).unwrap();
+        let to = Utc.with_ymd_and_hms(2026, 12, 13, 21, 0, 0).unwrap();
+        let hidden = HashSet::from(["work".to_owned()]);
+        let answer = listing
+            .answer(Ask::Events { from, to }, &hidden, "a", &[], 1_796_590_800)
+            .await
+            .unwrap();
+        let listed: Vec<&str> = answer.calendars.iter().map(|c| c.href.as_str()).collect();
+        assert_eq!(listed, ["cal", "work", "home"]);
+        assert_eq!(*lock(&asked), ["cal", "home"]);
+        let carried: Vec<_> = answer
+            .events
+            .iter()
+            .map(|e| (e.id.as_str(), e.calendar.as_deref()))
+            .collect();
+        assert_eq!(carried, [("in-cal", Some("cal")), ("in-home", Some("home"))]);
     }
 
     #[test]

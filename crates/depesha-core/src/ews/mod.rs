@@ -447,7 +447,8 @@ pub fn text<'a>(n: Node<'a, '_>, name: &str) -> Option<&'a str> {
     child(n, name).and_then(|c| c.text())
 }
 
-pub(crate) fn escape(s: &str) -> String {
+/// Text made safe for an XML attribute or element; control characters XML 1.0 forbids are dropped.
+pub fn escape(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for ch in s.chars() {
         match ch {

@@ -1,5 +1,5 @@
-//! The meetings of an Exchange calendar for a window: one `FindItem` with a `CalendarView`.
-//! A fake Exchange on a local socket; no stand needed.
+//! The calendar folders of an Exchange mailbox, and the meetings of one of them for a window:
+//! one `FindItem` with a `CalendarView`. A fake Exchange on a local socket; no stand needed.
 
 #![cfg(test)]
 
@@ -29,12 +29,28 @@ enum Find {
     Refused(&'static str),
 }
 
+/// The calendar folders of the mailbox, `(id, name)` each.
+#[derive(Default)]
+struct Folders {
+    /// The answer to `GetFolder` of `calendar`.
+    default: (String, String),
+    /// Found under `msgfolderroot`: the default and the deleted ones too.
+    all: Vec<(String, String)>,
+    /// Found under `deleteditems`.
+    deleted: Vec<(String, String)>,
+    /// The search under `msgfolderroot` says it was cut short of its last folder.
+    cut: bool,
+}
+
 struct Server {
     find: Find,
+    folders: Folders,
     /// Every operation asked for, in order.
     ops: Vec<String>,
     /// Each `FindItem` as it came, envelope and all, to parse with its namespaces.
     finds: Vec<String>,
+    /// Each `GetFolder` and `FindFolder` of the calendars, the same way.
+    folder_asks: Vec<String>,
 }
 
 type Shared = Arc<Mutex<Server>>;
@@ -70,6 +86,25 @@ fn el<'a, 'i>(doc: &'a Document<'i>, name: &str) -> Option<Node<'a, 'i>> {
         .find(|n| n.is_element() && n.tag_name().name() == name)
 }
 
+/// Exchange gives a calendar folder as `CalendarFolder`, not `Folder`.
+fn calendar_folders(folders: &[(String, String)]) -> String {
+    folders
+        .iter()
+        .map(|(id, name)| {
+            format!(
+                r#"<t:CalendarFolder><t:FolderId Id="{id}" ChangeKey="CK"/><t:DisplayName>{name}</t:DisplayName></t:CalendarFolder>"#
+            )
+        })
+        .collect()
+}
+
+/// The `Id` of the `DistinguishedFolderId` a request names.
+fn distinguished<'a>(doc: &'a Document<'_>) -> &'a str {
+    el(doc, "DistinguishedFolderId")
+        .and_then(|n| n.attribute("Id"))
+        .unwrap()
+}
+
 fn answer(server: &mut Server, request: &str) -> String {
     let doc = Document::parse(request).expect("request XML");
     let op = el(&doc, "Body").and_then(|b| b.first_element_child()).unwrap();
@@ -77,10 +112,33 @@ fn answer(server: &mut Server, request: &str) -> String {
     server.ops.push(op.to_owned());
     let message = match op {
         // `ews::connect` logs in by reading the inbox.
-        "GetFolder" => ok(
+        "GetFolder" if distinguished(&doc) == "inbox" => ok(
             op,
             r#"<m:Folders><t:Folder><t:FolderId Id="I"/></t:Folder></m:Folders>"#,
         ),
+        "GetFolder" => {
+            server.folder_asks.push(request.to_owned());
+            assert_eq!(distinguished(&doc), "calendar");
+            let default = calendar_folders(std::slice::from_ref(&server.folders.default));
+            ok(op, &format!("<m:Folders>{default}</m:Folders>"))
+        }
+        "FindFolder" => {
+            server.folder_asks.push(request.to_owned());
+            let f = &server.folders;
+            let (found, last) = match distinguished(&doc) {
+                "msgfolderroot" => (&f.all, if f.cut { "false" } else { "true" }),
+                "deleteditems" => (&f.deleted, "true"),
+                other => panic!("FindFolder under {other}"),
+            };
+            ok(
+                op,
+                &format!(
+                    r#"<m:RootFolder TotalItemsInView="{}" IncludesLastItemInRange="{last}"><t:Folders>{}</t:Folders></m:RootFolder>"#,
+                    found.len(),
+                    calendar_folders(found)
+                ),
+            )
+        }
         "FindItem" => {
             server.finds.push(request.to_owned());
             match &server.find {
@@ -130,8 +188,10 @@ async fn connection(stream: TcpStream, server: Shared) {
 async fn exchange(find: Find) -> (Shared, Session) {
     let server = Arc::new(Mutex::new(Server {
         find,
+        folders: Folders::default(),
         ops: Vec::new(),
         finds: Vec::new(),
+        folder_asks: Vec::new(),
     }));
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let config = EwsConfig {
@@ -159,10 +219,13 @@ fn week() -> (DateTime<Utc>, DateTime<Utc>) {
     )
 }
 
+/// The folder id of the calendar the tests read, as `ews::calendars` gives it.
+const CALENDAR: &str = "AAMkCal=";
+
 async fn events_of(items: &str) -> Vec<Event> {
     let (_, mut session) = exchange(Find::Items(items.to_owned())).await;
     let (from, to) = week();
-    ews::events(&mut session, ACCOUNT, from, to).await.unwrap()
+    ews::events(&mut session, ACCOUNT, CALENDAR, from, to).await.unwrap()
 }
 
 /// A `CalendarItem` with its id, subject and times; `more` holds the rest of its properties.
@@ -195,7 +258,7 @@ fn utc(year: i32, month: u32, day: u32, hour: u32, minute: u32) -> Wall {
 async fn asks_the_calendar_for_exactly_the_window_in_utc() {
     let (server, mut session) = exchange(Find::Items(String::new())).await;
     let (from, to) = week();
-    let events = ews::events(&mut session, ACCOUNT, from, to).await.unwrap();
+    let events = ews::events(&mut session, ACCOUNT, CALENDAR, from, to).await.unwrap();
     assert!(events.is_empty());
 
     let server = server.lock().unwrap();
@@ -210,8 +273,8 @@ async fn asks_the_calendar_for_exactly_the_window_in_utc() {
     let folders = el(&doc, "ParentFolderIds").unwrap();
     let folder: Vec<_> = folders.children().filter(Node::is_element).collect();
     assert_eq!(folder.len(), 1);
-    assert_eq!(folder[0].tag_name().name(), "DistinguishedFolderId");
-    assert_eq!(folder[0].attribute("Id"), Some("calendar"));
+    assert_eq!(folder[0].tag_name().name(), "FolderId");
+    assert_eq!(folder[0].attribute("Id"), Some(CALENDAR));
     assert_eq!(el(&doc, "BaseShape").and_then(|n| n.text()), Some("IdOnly"));
     let fields: Vec<_> = doc
         .descendants()
@@ -264,7 +327,7 @@ async fn a_meeting_parses_into_an_event() {
             }),
             mine: Mine::Accepted,
             cancelled: false,
-            calendar: None,
+            calendar: Some(CALENDAR.into()),
         }]
     );
 }
@@ -334,7 +397,7 @@ async fn each_answer_of_mine_is_read() {
 async fn a_refused_view_is_an_ews_error_with_its_code() {
     let (_, mut session) = exchange(Find::Refused("ErrorCalendarViewRangeTooBig")).await;
     let (from, to) = week();
-    match ews::events(&mut session, ACCOUNT, from, to).await {
+    match ews::events(&mut session, ACCOUNT, CALENDAR, from, to).await {
         Err(Error::Ews { code, .. }) => assert_eq!(code, "ErrorCalendarViewRangeTooBig"),
         other => panic!("expected an EWS error, got {other:?}"),
     }
@@ -358,7 +421,7 @@ async fn a_bare_meeting_parses_with_nones() {
             organizer: None,
             mine: Mine::Unknown,
             cancelled: false,
-            calendar: None,
+            calendar: Some(CALENDAR.into()),
         }]
     );
 }
@@ -419,7 +482,7 @@ async fn an_item_without_a_change_key_has_none() {
 async fn protocol_error_of(find: Find) {
     let (_, mut session) = exchange(find).await;
     let (from, to) = week();
-    match ews::events(&mut session, ACCOUNT, from, to).await {
+    match ews::events(&mut session, ACCOUNT, CALENDAR, from, to).await {
         Err(Error::Protocol(_)) => {}
         other => panic!("expected a protocol error, got {other:?}"),
     }
@@ -434,4 +497,123 @@ async fn an_answer_without_its_root_folder_is_a_protocol_error() {
 async fn a_view_cut_short_of_its_last_item_is_a_protocol_error() {
     let items = meeting("AAMk8", "2026-12-10T09:00:00Z", "2026-12-10T10:00:00Z", "");
     protocol_error_of(Find::Cut(items)).await;
+}
+
+fn folder(id: &str, name: &str) -> (String, String) {
+    (id.to_owned(), name.to_owned())
+}
+
+/// A mailbox with a default calendar, three calendars of the user's and one in Deleted Items. The
+/// deep search under `msgfolderroot` finds the default and the deleted one too.
+fn a_mailbox_of_calendars() -> Folders {
+    Folders {
+        default: folder("cal", "Календарь"),
+        all: vec![
+            folder("work", "Работа"),
+            folder("cal", "Календарь"),
+            folder("gone", "Старый"),
+            folder("home", "Дом"),
+            folder("kids", "Дети"),
+        ],
+        deleted: vec![folder("gone", "Старый")],
+        cut: false,
+    }
+}
+
+#[tokio::test]
+async fn the_default_calendar_comes_first_then_the_others_without_the_deleted_ones() {
+    let (server, mut session) = exchange(Find::Items(String::new())).await;
+    server.lock().unwrap().folders = a_mailbox_of_calendars();
+    let calendars = ews::calendars(&mut session).await.unwrap();
+    let listed: Vec<_> = calendars.iter().map(|c| (c.href.as_str(), c.name.as_str())).collect();
+    assert_eq!(
+        listed,
+        [
+            ("cal", "Календарь"),
+            ("work", "Работа"),
+            ("home", "Дом"),
+            ("kids", "Дети"),
+        ]
+    );
+    assert!(calendars.iter().all(|c| c.color.is_none() && c.ctag.is_none()));
+
+    let server = server.lock().unwrap();
+    assert_eq!(server.ops, ["GetFolder", "GetFolder", "FindFolder", "FindFolder"]);
+    let asks: Vec<_> = server.folder_asks.iter().map(|r| Document::parse(r).unwrap()).collect();
+    let get = &asks[0];
+    assert_eq!(el(get, "BaseShape").and_then(|n| n.text()), Some("IdOnly"));
+    let field = el(get, "FieldURI").and_then(|n| n.attribute("FieldURI"));
+    assert_eq!(field, Some("folder:DisplayName"));
+    let mut parents = Vec::new();
+    for find in &asks[1..] {
+        assert_eq!(
+            el(find, "FindFolder").and_then(|n| n.attribute("Traversal")),
+            Some("Deep")
+        );
+        let restriction = el(find, "Restriction").unwrap();
+        let equal = restriction.first_element_child().unwrap();
+        assert_eq!(equal.tag_name().name(), "IsEqualTo");
+        let fields: Vec<_> = equal
+            .descendants()
+            .filter(|n| n.tag_name().name() == "FieldURI")
+            .filter_map(|n| n.attribute("FieldURI"))
+            .collect();
+        assert_eq!(fields, ["folder:FolderClass"]);
+        let constant = el(find, "Constant").and_then(|n| n.attribute("Value"));
+        assert_eq!(constant, Some("IPF.Appointment"));
+        parents.push(distinguished(find).to_owned());
+    }
+    assert_eq!(parents, ["msgfolderroot", "deleteditems"]);
+}
+
+#[tokio::test]
+async fn every_meeting_carries_the_folder_it_was_asked_from() {
+    let start = "2026-12-10T09:00:00Z";
+    let end = "2026-12-10T10:00:00Z";
+    let items = [meeting("m1", start, end, ""), meeting("m2", start, end, "")].concat();
+    let (server, mut session) = exchange(Find::Items(items)).await;
+    let (from, to) = week();
+    let events = ews::events(&mut session, ACCOUNT, "work", from, to).await.unwrap();
+    let carried: Vec<_> = events.iter().map(|e| (e.id.as_str(), e.calendar.as_deref())).collect();
+    assert_eq!(carried, [("m1", Some("work")), ("m2", Some("work"))]);
+
+    let server = server.lock().unwrap();
+    let doc = Document::parse(&server.finds[0]).unwrap();
+    let parents = el(&doc, "ParentFolderIds").unwrap();
+    let ids: Vec<_> = parents
+        .children()
+        .filter(Node::is_element)
+        .map(|n| (n.tag_name().name(), n.attribute("Id")))
+        .collect();
+    assert_eq!(ids, [("FolderId", Some("work"))]);
+}
+
+#[tokio::test]
+async fn a_folder_id_is_escaped_in_the_request() {
+    let (server, mut session) = exchange(Find::Items(String::new())).await;
+    let (from, to) = week();
+    let id = r#"AA&BB"CC<"#;
+    ews::events(&mut session, ACCOUNT, id, from, to).await.unwrap();
+    let server = server.lock().unwrap();
+    let request = &server.finds[0];
+    assert!(
+        request.contains(r#"<t:FolderId Id="AA&amp;BB&quot;CC&lt;"/>"#),
+        "{request}"
+    );
+    let doc = Document::parse(request).unwrap();
+    let asked = el(&doc, "FolderId").and_then(|n| n.attribute("Id"));
+    assert_eq!(asked, Some(id));
+}
+
+#[tokio::test]
+async fn a_search_of_calendars_cut_short_is_a_protocol_error() {
+    let (server, mut session) = exchange(Find::Items(String::new())).await;
+    server.lock().unwrap().folders = Folders {
+        cut: true,
+        ..a_mailbox_of_calendars()
+    };
+    match ews::calendars(&mut session).await {
+        Err(Error::Protocol(_)) => {}
+        other => panic!("expected a protocol error, got {other:?}"),
+    }
 }

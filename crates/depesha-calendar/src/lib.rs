@@ -10,8 +10,8 @@ pub use ical::events_in;
 use depesha_core::calendar::{Party, Wall};
 use serde::Serialize;
 
-/// A meeting of a mailbox's calendar in the window asked for. Exchange gives its walls in UTC; a
-/// CalDAV meeting keeps its own wall clock, with `offset` from its `VTIMEZONE` or `None` when unknown.
+/// A meeting of one of a mailbox's calendars in the window asked for. Exchange gives its walls in
+/// UTC; a CalDAV meeting keeps its own wall clock, with `offset` from its `VTIMEZONE` or `None` when unknown.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub struct Event {
@@ -30,8 +30,8 @@ pub struct Event {
     pub organizer: Option<Party>,
     pub mine: Mine,
     pub cancelled: bool,
-    /// The href of the CalDAV calendar the meeting comes from, as given to
-    /// [`caldav::CalDav::events`]; `None` on Exchange.
+    /// The CalDAV href or the EWS folder id of the calendar the meeting comes from, as given to
+    /// [`caldav::CalDav::events`] or [`ews::events`].
     pub calendar: Option<String>,
 }
 
