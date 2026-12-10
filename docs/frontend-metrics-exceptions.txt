@@ -118,3 +118,4 @@ function	plugins/mcp/journal.ts::setText	23	пять новых видов за�
 component	src/components/sidebar/SmartSections.svelte	94	пункт страницы плагина после «Контактов» в полной панели и плитка в свёрнутой (ui.page, 0.9.0): по блоку {#each} в каждом виде
 function	src/lib/meeting.ts::kindLabel	7	своя встреча (METHOD:PUBLISH) называется «Встреча», а не «Приглашение»: её показывает карточка встречи в сетке календаря
 component	src/components/MeetingMenu.svelte	54	фокус при любом закрытии меню (0.9.0): close и pick передают meetingAnswers элемент меню, и фокус из убранной кнопки возвращается туда, откуда меню открыто, а не падает на body; Popover не меняется, остальные его меню ведут себя как прежде
+component	src/components/Popover.svelte	241	курсор меню, открытого клавишей (0.9.0): после щелчка мышью WebKitGTK не даёт :focus-visible фокусу из скрипта, и пункт в фокусе получает фон по метке последнего ввода data-input (inputMode.ts) — одно правило стиля

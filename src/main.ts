@@ -2,6 +2,7 @@ import { mount } from "svelte";
 import App from "./App.svelte";
 import MessageWindow from "./MessageWindow.svelte";
 import { keepEngineHandsOff, keepEngineMenuOut, undoByKeys } from "./lib/engine";
+import { trackInput } from "./lib/inputMode";
 import { applySavedTheme } from "./lib/theme";
 import { registerCoreViewers } from "./lib/viewers";
 import "./app.css";
@@ -13,6 +14,8 @@ registerCoreViewers();
 // its menu of the right button, its «select all», the keys that reload the page.
 keepEngineMenuOut();
 keepEngineHandsOff(document, import.meta.env.PROD);
+// Before any component listens: the menus' cursor reads the last input (Popover.svelte).
+trackInput();
 
 // A letter opened in a window of its own: index.html?message=<id>.
 const message = Number(new URLSearchParams(location.search).get("message"));

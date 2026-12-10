@@ -207,6 +207,12 @@
     outline: none;
   }
 
+  /* After a click WebKitGTK gives no :focus-visible to the item a key's menu focuses (inputMode.ts). */
+  :global(:root[data-input="keyboard"]) .pop :global(button.mi:focus) {
+    background: var(--hover);
+    outline: none;
+  }
+
   .pop :global(button.mi:disabled) {
     opacity: 0.5;
     cursor: default;
