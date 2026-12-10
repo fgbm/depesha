@@ -52,6 +52,8 @@ function common(app: AppStore) {
     listen("people-changed", () => peopleBook.changed()),
     // Settings saved elsewhere (another window, a plugin) may change the language too.
     listen("settings-changed", () => settingsChanged()),
+    // A mailbox changed outside its page in Settings (an agent edited its signatures): the mailboxes follow.
+    listen("accounts-changed", () => void app.mailboxes.loadAccounts().catch((e) => app.ui.fail(e))),
     // A label taken off every letter finishes in the background: the list follows.
     listen<{ account_id: string }>("labels-changed", (e) => {
       if (e.payload.account_id) void labels.refresh(e.payload.account_id);
@@ -65,16 +67,17 @@ function common(app: AppStore) {
 }
 
 /**
- * Settings changed in another window: read them again, and follow the language and the
- * extensions only when their own fields changed (#71).
+ * Settings changed in another window: read them again, and follow the language, the
+ * extensions and the conversations of the list only when their own fields changed (#71).
  */
 async function applySettingsChanged(app: AppStore) {
   const before = app.settingsCtl.settings;
-  const language = before.language;
+  const { language, threads } = before;
   const disabled = (before.disabled_extensions ?? []).join("\u0000");
   await app.settingsCtl.loadSettings();
   if (app.settingsCtl.settings.language !== language) await app.settingsCtl.loadLanguage();
   if ((app.settingsCtl.settings.disabled_extensions ?? []).join("\u0000") !== disabled) await extensions.load();
+  if (app.settingsCtl.settings.threads !== threads) await app.selection.reload();
 }
 
 /** The main window: the list, the outbox, tasks, mail rules and updates. */

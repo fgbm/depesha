@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { PluginContext } from "../plugin-api";
 
 const { settings, applied } = vi.hoisted(() => ({
@@ -47,6 +47,7 @@ import { host } from "./host.svelte";
 import { registry } from "./registry.svelte";
 import { app } from "../lib/store.svelte";
 import { BUILTIN } from "../../plugins";
+import { i18n } from "../lib/i18n.svelte";
 
 const offByDefault = BUILTIN.find((p) => p.manifest.id === "off-by-default")!;
 
@@ -216,5 +217,65 @@ describe("the replacement table of a compose plugin", () => {
     host.sync();
     expect(offByDefault.activate).not.toHaveBeenCalled();
     expect(vi.mocked(registry.add).mock.calls.filter((c) => c[0] === "composeReplacements")).toEqual([]);
+  });
+});
+
+// The settings an agent may change through the MCP plugin: it names each in its toast and journal.
+const OFFERED = [
+  "threads", "list_avatars", "offline_attachments", "sender_logos", "quota_warn", "tray_count", "hints", "markdown_parts_note", "notify",
+  "language", "theme", "look", "offline", "compose_format", "letter_view", "meeting_letter", "quota_repeat", "undo_send_secs",
+  "bulk_ask_above", "large_mb", "image_max_px", "quota_levels", "day_start", "evening_start", "work_days", "dnd_until", "default_account_id",
+];
+
+describe("names of settings and plugins for a plugin to show", () => {
+  const ctxOf = () => {
+    const alwaysOn = BUILTIN.find((p) => p.manifest.id === "always-on")!;
+    host.setEnabled("always-on", false);
+    host.sync();
+    host.setEnabled("always-on", true);
+    host.sync();
+    return vi.mocked(alwaysOn.activate).mock.calls.at(-1)![0];
+  };
+  afterEach(() => void (i18n.lang = "en"));
+
+  it.each(["ru", "en"] as const)("give every setting on offer a name of its own in %s", (lang) => {
+    i18n.lang = lang;
+    const ctx = ctxOf();
+    for (const key of OFFERED) {
+      const name = ctx.settingName(key);
+      expect(name, key).toBeTruthy();
+      expect(name, key).not.toBe(key);
+    }
+  });
+
+  it("name a setting as Settings does, in the user's language, and «Do not disturb» by its button", () => {
+    const ctx = ctxOf();
+    expect(ctx.settingName("threads")).toBe("Group mail into conversations");
+    expect(ctx.settingName("dnd_until")).toBe("Do not disturb");
+    i18n.lang = "ru";
+    expect(ctx.settingName("threads")).toBe("Собирать переписку в цепочки");
+    expect(ctx.settingName("dnd_until")).toBe("Не беспокоить");
+  });
+
+  it("name a dependent row after the row it hangs under", () => {
+    const ctx = ctxOf();
+    expect(ctx.settingName("quota_levels")).toBe("Warn when a mailbox fills up: levels");
+    i18n.lang = "ru";
+    expect(ctx.settingName("quota_repeat")).toBe("Предупреждать, когда ящик заполнен: повторять");
+    expect(ctx.settingName("offline_attachments")).toBe("Скачивать письма целиком: письма с вложениями тоже");
+  });
+
+  it("give no name for a key Settings does not name", () => {
+    const ctx = ctxOf();
+    expect(ctx.settingName("no_such_setting")).toBeUndefined();
+    expect(ctx.settingName("plugin_settings")).toBeUndefined();
+  });
+
+  it("name a built-in plugin by its manifest, and none for an unknown id", () => {
+    const ctx = ctxOf();
+    expect(ctx.pluginName("off-by-default")).toBe("B");
+    i18n.lang = "ru";
+    expect(ctx.pluginName("off-by-default")).toBe("Б");
+    expect(ctx.pluginName("no-such-plugin")).toBeUndefined();
   });
 });

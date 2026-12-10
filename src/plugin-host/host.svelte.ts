@@ -5,7 +5,8 @@ import { listen } from "@tauri-apps/api/event";
 import { BUILTIN } from "../../plugins";
 import type { Command, KeyBinding, Plugin, PluginContext, Text } from "../plugin-api";
 import { call } from "../lib/api";
-import { i18n } from "../lib/i18n.svelte";
+import { i18n, t } from "../lib/i18n.svelte";
+import { PAGES } from "../lib/settingsCatalog";
 import { app } from "../lib/store.svelte";
 import { coreCommands } from "../lib/commands";
 import { keyAnchor } from "../lib/anchor";
@@ -22,6 +23,26 @@ function fill(s: string, params?: Record<string, string | number>): string {
 
 function pick(text: Text): string {
   return i18n.lang === "ru" ? text.ru : text.en;
+}
+
+// `dnd_until` has no row of Settings: the bell of the sidebar sets it. A dependent row
+// ("Levels") is named after the row it hangs under, which says what it is about.
+function settingName(key: string): string | undefined {
+  if (key === "dnd_until") return t("dnd.title");
+  for (const group of PAGES.flatMap((p) => p.groups)) {
+    let parent = "";
+    for (const row of group.rows) {
+      const label = row.label();
+      if ("key" in row && row.key === key) return row.dep && parent ? `${parent}: ${label.charAt(0).toLowerCase()}${label.slice(1)}` : label;
+      if (!row.dep) parent = label;
+    }
+  }
+  return undefined;
+}
+
+function pluginName(id: string): string | undefined {
+  const name = BUILTIN.find((p) => p.manifest.id === id)?.manifest.name;
+  return name && pick(name);
 }
 
 /**
@@ -137,6 +158,8 @@ function context(plugin: Plugin, disposers: (() => void)[], live: () => boolean)
     fail: (e, prefix) => app.ui.fail(e, prefix),
     anchor: () => keyAnchor(),
     workTime: () => workTimeFrom(app.settingsCtl.settings),
+    settingName,
+    pluginName,
     settings: {
       get: <T>(key: string, fallback: T) => (key in own() ? ($state.snapshot(own()[key]) as T) : fallback),
       set: (key, value) => app.settingsCtl.savePluginSettings(id, { ...own(), [key]: value }),

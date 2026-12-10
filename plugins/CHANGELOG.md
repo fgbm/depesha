@@ -6,6 +6,7 @@ Changes of `@depesha/plugin-api`, the contract plugins live by. The exact surfac
 
 - `ctx.mail.draftToSend` and `ctx.mail.sendDraft`: a plugin reads a saved draft as it would leave, with the warnings of the checks before sending, and sends it the way the user does, after a delay of whole seconds and with a 10-second toast whose undo takes the letter back into a window; the toast names who sends it (`by`) and the recipients, the Outbox row names `by`, and a draft open in a window is refused. `sendDraft` answers when the letter leaves and to whom (`at`, `to`), and refuses a delay that is not a finite number of seconds, zero or more. A plugin that does not call them is unaffected.
 - `size` (the byte count of a file in the user's language, as the core shows it) is exported. A plugin that does not use it is unaffected.
+- `ctx.settingName` and `ctx.pluginName`: a plugin names a field of the app settings as Settings does, and a built-in plugin by its manifest, in the user's language, so it can say what it changed; both give none for a key or an id the app does not know. A plugin that does not call them is unaffected.
 
 ## 0.8.26
 

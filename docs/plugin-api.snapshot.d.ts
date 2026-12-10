@@ -380,6 +380,8 @@ export interface PluginContext {
     fail(e: unknown, prefix?: string): void;
     anchor(): Anchor;
     workTime(): WorkTime;
+    settingName(key: string): string | undefined;
+    pluginName(id: string): string | undefined;
     settings: {
         get<T>(key: string, fallback: T): T;
         set(key: string, value: unknown): void;

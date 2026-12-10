@@ -8,7 +8,7 @@ vi.mock("./api", async (orig) => ({ ...(await orig<object>()), api: (await impor
 
 vi.mock("./theme", () => ({ applyTheme: () => {} }));
 
-import { listenMain } from "./events";
+import { listenMain, listenWindow } from "./events";
 import { api, emit, flush, resetFakes, settings } from "./testing";
 import type { AppStore } from "./store.svelte";
 
@@ -276,5 +276,54 @@ describe("a quit while a text is being written (#120, ревью 1 и 2)", () =>
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe("settings and mailboxes changed outside the window", () => {
+  const outside = async (fresh: { threads: boolean }, listen: (app: AppStore) => Promise<unknown> = listenMain) => {
+    resetFakes();
+    let current = settings();
+    const settingsCtl = {
+      get settings() {
+        return current;
+      },
+      loadSettings: vi.fn(async () => void (current = { ...current, ...fresh })),
+      loadLanguage: vi.fn(async () => {}),
+    };
+    const app = {
+      compose: { windows: [] },
+      settingsCtl,
+      mailboxes: { accounts: [], loadAccounts: vi.fn(async () => {}) },
+      ui: { toast: vi.fn(), fail: vi.fn() },
+      selection: { reload: vi.fn(async () => {}) },
+    };
+    await listen(app as unknown as AppStore);
+    return app;
+  };
+
+  it("reloads the list when the conversations were switched, and only then", async () => {
+    vi.useFakeTimers();
+    try {
+      for (const threads of [false, true]) {
+        const app = await outside({ threads });
+        emit("settings-changed");
+        await vi.advanceTimersByTimeAsync(300);
+        expect(app.settingsCtl.loadSettings).toHaveBeenCalledTimes(1);
+        expect(app.selection.reload).toHaveBeenCalledTimes(threads ? 0 : 1);
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([
+    ["the main window", listenMain],
+    ["a letter's window", listenWindow],
+  ])("reads the mailboxes again in %s when one of them changed", async (_, listen) => {
+    const app = await outside({ threads: true }, listen);
+    emit("accounts-changed", {});
+    await flush();
+    expect(app.mailboxes.loadAccounts).toHaveBeenCalledTimes(1);
+    expect(app.ui.fail).not.toHaveBeenCalled();
   });
 });

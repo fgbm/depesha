@@ -333,6 +333,10 @@ export interface PluginContext {
   anchor(): Anchor;
   /** The user's day from Settings → Snooze and waiting: when the day and the evening begin, the working days. Reactive. */
   workTime(): WorkTime;
+  /** What Settings calls a field of the app settings (`threads`, `dnd_until`), in the user's language; none for a key it does not name. */
+  settingName(key: string): string | undefined;
+  /** A built-in plugin's name from its manifest, in the user's language; none for an unknown id. */
+  pluginName(id: string): string | undefined;
 
   /** Per-plugin settings, kept with the app settings. Reactive; `get` hands out a copy, only `set` changes them. */
   settings: {

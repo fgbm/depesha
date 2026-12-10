@@ -83,7 +83,7 @@ component	src/components/Confirm.svelte	132	вопрос о массовом д�
 function	src/components/Confirm.svelte::onKey	17	вопрос о массовом действии (#196): Enter подтверждает, хотя фокус стоит на «Отмена»
 component	src/components/reader/AttachmentStrip.svelte	181	проп onForwardAttachment: он же у файла в свёрнутом списке и у чипа (#97)
 component	src/components/reader/ReaderHeader.svelte	251	проп onForwardAttachment и его проброс в строку вложений (#97)
-function	src/plugin-host/host.svelte.ts::context	83	точка подключения плагина к таблице замен композера (типографика, 0.8.18): одна строка в ui рядом с composeControl; mail.saveDraft и mail.editDraft: две строки прямых вызовов app.compose (#57)
+function	src/plugin-host/host.svelte.ts::context	85	точка подключения плагина к таблице замен композера (типографика, 0.8.18): одна строка в ui рядом с composeControl; mail.saveDraft и mail.editDraft: две строки прямых вызовов app.compose (#57); settingName и pluginName: имена настройки и плагина для тоста агента (#57)
 function	src/plugin-host/registry.svelte.ts::empty	19	таблица замен композера (типографика, 0.8.18): ещё одна строка списка рядом с sendChecks
 component	src/components/MarkdownEditor.svelte	96	таблица замен типографики в Markdown-письме (0.8.18): импорт registry и replaceOnKey, строка replacements у createEditor и тот же replaceOnKey в запасном поле — три строки, чтобы тире и многоточие работали и без CodeMirror
 component	src/components/account/AccountPage.svelte	273	сохранение текста страницы ящика по visibilitychange: hide() может не дать второй blur (#120)
@@ -100,7 +100,7 @@ function	src/MessageWindow.svelte::onKey	37	клавиша ответа на п�
 function	src/components/reader/MeetingCard.svelte.test.ts::notice	13	поля ответа в образце уведомления (answer, previous_answer, answerable)
 function	src/components/reader/MeetingCard.svelte.test.ts::draw	19	письмо, на которое отвечают, передаётся карточке
 function	src/lib/commands.ts::meetingCommands	24	три команды ответа на приглашение рядом с командами файла (0.8.24)
-function	src/lib/events.ts::common	31	подписка meeting-answered: ответ запоминается, список читается заново (0.8.24)
+function	src/lib/events.ts::common	33	подписка meeting-answered: ответ запоминается, список читается заново (0.8.24); подписка accounts-changed: ящики и подписи, изменённые агентом (#57)
 function	src/lib/background.svelte.ts::listenBackground	11	неотправленные ответы на приглашения (0.8.24): подписка meeting-answers-unsent рядом с outbox-missed
 function	src/lib/background.svelte.ts::askQuit	17	вопрос при выходе называет и ответы на приглашения (0.8.24): у них своя фраза, они уходят сами при следующем запуске
 function	plugins/mcp/drafts.ts::wording	10	получателей выбрал агент (новое письмо, пересылка, их правка): тост называет первого адресата и число остальных
@@ -110,3 +110,4 @@ function	plugins/mcp/Question.svelte::title	6	вопрос об удалении
 function	plugins/mcp/Question.svelte::note	5	вопрос об отправке (#57): строка под письмом называет задержку из настройки
 function	plugins/mcp/Question.svelte::onKey	13	вопрос об отправке (#57): ↑/↓/PgUp/PgDn листают длинное письмо, фокус остаётся на кнопках
 function	plugins/mcp/toasts.ts::follow	13	тост об удалении писем насовсем (#57): подписка mcp-erased рядом с mcp-moved, без «Отменить»
+function	src/lib/events.ts::applySettingsChanged	9	смена цепочек вне окна перечитывает список, как своя (#57)
