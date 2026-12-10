@@ -439,7 +439,7 @@ pub(crate) enum Cut {
 // an override of its own goes as its series. The object keeps every `VEVENT` held live. An
 // occurrence cancelled alone leaves by an `EXDATE`; a cancelled series leaves with its cancelled
 // overrides, and its live ones stay as they are (an object of overrides alone is valid, RFC 4791
-// §4.1). An object with nothing live left goes whole.
+// §4.1). An object with nothing live left goes whole, unless it holds more than meetings.
 pub(crate) fn cut(ics: &[u8], key: Option<&str>, me: &[String], letter: Option<u32>) -> Cut {
     let lines: Vec<&[u8]> = ics.split_inclusive(|&b| b == b'\n').collect();
     let props = unfolded(&lines);
@@ -494,7 +494,7 @@ pub(crate) fn cut(ics: &[u8], key: Option<&str>, me: &[String], letter: Option<u
         return Cut::Refuse;
     }
     if series_off.unwrap_or(true) && overrides.iter().all(|(_, _, off)| *off) {
-        return Cut::Whole;
+        return if only_meetings(&props) { Cut::Whole } else { Cut::Refuse };
     }
     let (gone, exdate) = match (master, series_off) {
         (Some((block, _)), Some(true)) => {
@@ -520,6 +520,37 @@ pub(crate) fn cut(ics: &[u8], key: Option<&str>, me: &[String], letter: Option<u
         }
     };
     Cut::Edit(rewritten(&lines, &gone, exdate))
+}
+
+// Whether the object holds nothing but meetings and the zones they name. RFC 4791 §4.1 keeps a
+// `VTODO` or a `VJOURNAL` out of an object of meetings, but a server may not, and `meetings`
+// does not see it.
+fn only_meetings(props: &[Prop]) -> bool {
+    let mut depth = 0_usize;
+    for prop in props {
+        let name = name(&prop.text);
+        if name.eq_ignore_ascii_case("END") {
+            depth = depth.saturating_sub(1);
+            continue;
+        }
+        if !name.eq_ignore_ascii_case("BEGIN") {
+            continue;
+        }
+        let component = head_and_value(&prop.text).map_or("", |(_, v)| v.trim());
+        let allowed = match depth {
+            0 => component.eq_ignore_ascii_case("VCALENDAR"),
+            1 => ["VEVENT", "VTIMEZONE"]
+                .iter()
+                .any(|c| component.eq_ignore_ascii_case(c)),
+            // Alarms of a meeting, and the rules of a zone.
+            _ => true,
+        };
+        if !allowed {
+            return false;
+        }
+        depth += 1;
+    }
+    true
 }
 
 // The object without the physical lines of `gone`, with `exdate` after its line.
@@ -842,6 +873,24 @@ mod tests {
         let ics = object(&[&older, &newer]);
         assert_eq!(cut_of(&ics, "20261214T070000Z", Some(2)), edit(&[&newer]));
         assert_eq!(cut_of(&ics, "20261221T070000Z", Some(2)), Cut::Refuse);
+    }
+
+    /// `meetings` does not see them, and the object's delete would take them along.
+    #[test]
+    fn an_object_that_holds_more_than_meetings_is_not_deleted() {
+        let task = "BEGIN:VTODO\r\nUID:t@example.org\r\nSUMMARY:Отчёт\r\nEND:VTODO\r\n";
+        let note = "BEGIN:VJOURNAL\r\nUID:j@example.org\r\nEND:VJOURNAL\r\n";
+        for other in [task, note] {
+            let ics = object(&[&series(OFF), other]);
+            assert_eq!(cut_of(&ics, "20261214T070000Z", None), Cut::Refuse, "{other}");
+        }
+        let zone = "BEGIN:VTIMEZONE\r\nTZID:Europe/Moscow\r\nBEGIN:STANDARD\r\nDTSTART:19700101T000000\r\n\
+            TZOFFSETFROM:+0300\r\nTZOFFSETTO:+0300\r\nEND:STANDARD\r\nEND:VTIMEZONE\r\n";
+        let alarmed = series(&format!(
+            "{OFF}BEGIN:VALARM\r\nACTION:DISPLAY\r\nTRIGGER:-PT5M\r\nEND:VALARM\r\n"
+        ));
+        let ics = object(&[zone, &alarmed]);
+        assert_eq!(cut_of(&ics, "20261214T070000Z", None), Cut::Whole);
     }
 
     #[test]

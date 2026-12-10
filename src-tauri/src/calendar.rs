@@ -264,13 +264,13 @@ async fn cancel_by_letters(store: &Arc<Store>, events: &mut [Event]) {
     mark_cancelled(events, &cancelled);
 }
 
-// The `SEQUENCE` of the newest letter that cancels the meeting `e` in its mailbox, as the listing
-// reads it for `cancel_by_letters`.
+// The `SEQUENCE` of the newest letter about the UID of the meeting `e` in its mailbox, when that
+// letter is a cancellation. It is read even when the letters may not cancel `e` itself: the other
+// `VEVENT`s of its object are held by it as the listing holds them, and `cancelled_by` decides
+// for each.
 async fn letter_about(store: &Arc<Store>, e: &Event) -> Option<u32> {
-    let open = open_uids(std::slice::from_ref(e));
-    if open.is_empty() {
-        return None;
-    }
+    let uid = e.uid.clone()?;
+    let open = HashMap::from([(e.account_id.clone(), HashSet::from([uid]))]);
     let cancelled = cancellations(store, open).await;
     letter_of(e, &cancelled)
 }
@@ -1831,7 +1831,9 @@ mod tests {
         assert_eq!(script.listed, 1);
     }
 
-    /// The meeting read for the removal is held cancelled by the letters the listing reads.
+    /// The removal is given the letter about the UID of the meeting it read, whatever the server
+    /// says of that meeting: the other `VEVENT`s of its object are held by the letter as the
+    /// listing holds them.
     #[tokio::test]
     async fn a_removal_is_given_the_letter_that_cancels_the_meeting_it_read() {
         let store = Store::open_in_memory().unwrap();
@@ -1858,7 +1860,12 @@ mod tests {
         let removes: Vec<(&str, Option<u32>)> = script.removes.iter().map(|(id, l)| (id.as_str(), *l)).collect();
         assert_eq!(
             removes,
-            [("live", Some(1)), ("held", None), ("flagged", None), ("mine", None)]
+            [
+                ("live", Some(1)),
+                ("held", None),
+                ("flagged", Some(1)),
+                ("mine", Some(1))
+            ]
         );
     }
 

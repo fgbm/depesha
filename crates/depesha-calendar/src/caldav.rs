@@ -285,7 +285,8 @@ impl CalDav {
     /// occurrence cancelled alone (its overriding `VEVENT` is, its series is not) leaves its series
     /// by an `EXDATE`; a cancelled series leaves with its cancelled overrides, and its live ones
     /// stay as they are; an object with nothing live left is deleted. `VEVENT`s of more than one
-    /// UID in one object are refused, and an object gone already is no error.
+    /// UID in one object are refused, as is the delete of an object that holds more than
+    /// meetings, and an object gone already is no error.
     pub async fn remove(&mut self, found: Found, letter: Option<u32>) -> Result<()> {
         if cancelled_by(&found.event, letter).is_none() {
             return Err(Error::Said(Say::CalendarChanged));

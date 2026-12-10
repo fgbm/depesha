@@ -1676,6 +1676,53 @@ async fn a_letter_cancels_the_versions_it_covers() {
     assert_eq!(writes(&fake)[1], request("DELETE", &series_at(), Some("\"7\"")));
 }
 
+/// The series cancelled by its server and its moved occurrence, numbered on its own, by the
+/// letter of the series' version: the grid shows them all cancelled, and the object goes whatever
+/// occurrence the removal names. Put back without its series, the moved one would be held at its
+/// own version, above the letter's, and come back live.
+#[tokio::test]
+async fn a_cancelled_series_goes_whole_with_the_moved_occurrence_its_letter_cancels() {
+    let master = "BEGIN:VEVENT\r\nUID:sync@example.org\r\nDTSTART:20261207T070000Z\r\nDTEND:20261207T080000Z\r\n\
+        RRULE:FREQ=WEEKLY\r\nSEQUENCE:2\r\nSTATUS:CANCELLED\r\nORGANIZER:mailto:boss@example.org\r\n\
+        SUMMARY:Sync\r\nEND:VEVENT\r\n";
+    let moved = "BEGIN:VEVENT\r\nUID:sync@example.org\r\nRECURRENCE-ID:20261221T070000Z\r\n\
+        DTSTART:20261222T070000Z\r\nDTEND:20261222T080000Z\r\nSEQUENCE:3\r\n\
+        ORGANIZER:mailto:boss@example.org\r\nSUMMARY:Sync, moved\r\nEND:VEVENT\r\n";
+    let ics = calendar_object(&[master, moved]);
+    assert!(live(&ics, Some(2)).is_empty());
+    assert_eq!(
+        live(&calendar_object(&[moved]), Some(2)),
+        [occurrence("20261221T070000Z")]
+    );
+    for key in ["20261214T070000Z", "20261221T070000Z"] {
+        let (fake, mut dav) = keeping(&series_at(), &ics, |_| {}).await;
+        remove(&mut dav, &occurrence(key), Some("\"7\""), Some(2))
+            .await
+            .unwrap();
+        assert_eq!(
+            writes(&fake),
+            [
+                request("GET", &series_at(), None),
+                request("DELETE", &series_at(), Some("\"7\""))
+            ],
+            "{key}"
+        );
+    }
+}
+
+/// A task is no meeting, and the object's delete would take it along. RFC 4791 §4.1 keeps it out
+/// of an object of meetings, but a server may not.
+#[tokio::test]
+async fn an_object_with_a_task_beside_the_cancelled_meeting_is_left() {
+    let task = "BEGIN:VTODO\r\nUID:task@yandex.ru\r\nSUMMARY:Купить хлеб\r\nEND:VTODO\r\nEND:VCALENDAR\r\n";
+    let ics = cancelled_single().replace("END:VCALENDAR\r\n", task);
+    let (fake, mut dav) = keeping(&single_at(), &ics, |_| {}).await;
+    let e = remove(&mut dav, &single_at(), Some("\"7\""), None).await.unwrap_err();
+    assert!(matches!(e, Error::Protocol(_)), "{e}");
+    assert_eq!(writes(&fake), [request("GET", &single_at(), None)]);
+    assert_eq!(fake.lock().unwrap().objects.len(), 1);
+}
+
 /// An `EXDATE` would leave the occurrences after or before it in the series.
 #[tokio::test]
 async fn an_override_of_a_range_of_occurrences_is_left() {
