@@ -67,6 +67,8 @@ pub struct Fake {
     pub same_name: Mutex<Option<String>>,
     /// The client is revoked while a letter is being downloaded.
     pub revoke_in_raw: Mutex<bool>,
+    /// The client is revoked while the settings are being read.
+    pub revoke_in_settings: Mutex<bool>,
     /// What `draft` was asked: the client, the letter.
     pub drafts: Mutex<Vec<(String, NewLetter)>>,
     /// The answer of `draft`; `None`: saved, and the server does not show it.
@@ -232,6 +234,7 @@ impl Fake {
             delay: Mutex::new(std::time::Duration::ZERO),
             same_name: Mutex::new(None),
             revoke_in_raw: Mutex::new(false),
+            revoke_in_settings: Mutex::new(false),
             drafts: Mutex::new(Vec::new()),
             drafted: Mutex::new(None),
             links: Mutex::new(true),
@@ -439,6 +442,9 @@ impl Host for Fake {
         (*self.links.lock().unwrap()).then(|| format!("depesha://test/{}/{}", row.account_id, row.id))
     }
     fn settings(&self, _client: &Grant) -> BoxFuture<Result<SettingsView, String>> {
+        if *self.revoke_in_settings.lock().unwrap() {
+            self.clients.lock().unwrap().clear();
+        }
         let view = self.view.lock().unwrap().clone();
         Box::pin(async move { Ok(view) })
     }

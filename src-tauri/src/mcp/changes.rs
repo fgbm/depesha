@@ -29,6 +29,7 @@ const MOVED_AGAIN: &str = "The letters are no longer where the move put them. No
 const SNOOZING_OFF: &str = "The user has snoozing switched off.";
 const CHANGED_SINCE: &str = "It was changed since; nothing was taken back.";
 const NOT_SAVED: &str = "The settings could not be saved. Try again later.";
+const UNFIT: &str = "The old values no longer fit the settings; nothing was taken back.";
 
 /// What an agent's action did, kept so the agent or the user can take it back.
 pub(super) struct Undo {
@@ -107,6 +108,33 @@ fn mark_undone(journal: &mut VecDeque<McpEntry>, id: u64) {
     for entry in journal.iter_mut().filter(|e| e.undo == Some(id)) {
         entry.outcome = McpOutcome::Undone;
         entry.undo = None;
+    }
+}
+
+/// The journal entry of the call that made `id` stays done but can no longer be taken back.
+fn forget(journal: &mut VecDeque<McpEntry>, id: u64) {
+    for entry in journal.iter_mut().filter(|e| e.undo == Some(id)) {
+        entry.undo = None;
+    }
+}
+
+/// Settles an undo in the list of actions and in the journal: an action a later try may take back is kept; any other
+/// is dropped, and its journal entry loses the undo.
+fn ended(undos: &mut Undos, journal: &mut VecDeque<McpEntry>, undo: Undo, outcome: &Result<(), NotUndone>) {
+    let again = match (outcome, &undo.what) {
+        (Ok(()), _) => {
+            mark_undone(journal, undo.id);
+            return;
+        }
+        (Err(NotUndone::Unsaved(_)), _) | (Err(NotUndone::Paused), Undoable::Moved(_)) => true,
+        // `NotFound`: nothing is left where the move put it.
+        (Err(NotUndone::Failed(e)), Undoable::Moved(_)) => e.kind != ErrorKind::NotFound,
+        (Err(_), _) => false,
+    };
+    if again {
+        undos.put_back(undo);
+    } else {
+        forget(journal, undo.id);
     }
 }
 
@@ -422,6 +450,8 @@ pub(super) enum NotUndone {
     Changed,
     /// Writing the config failed; a later try may work.
     Unsaved(CmdError),
+    /// The old values do not merge into the settings; a later try fails the same way.
+    Unfit(CmdError),
 }
 
 impl NotUndone {
@@ -437,6 +467,10 @@ impl NotUndone {
             Self::Unsaved(e) => {
                 tracing::debug!(kind = e.kind.as_str(), "mcp: the settings were not put back");
                 NOT_SAVED.to_owned()
+            }
+            Self::Unfit(e) => {
+                tracing::debug!(kind = e.kind.as_str(), "mcp: the old settings did not merge");
+                UNFIT.to_owned()
             }
         }
     }
@@ -458,7 +492,7 @@ impl NotUndone {
                     "настройки с тех пор изменили: отменять нечего"
                 ),
             ),
-            Self::Unsaved(e) => e,
+            Self::Unsaved(e) | Self::Unfit(e) => e,
         }
     }
 }
@@ -480,61 +514,35 @@ async fn undo_in_task(app: &AppHandle, id: u64, client: Option<&str>) -> Result<
         .map_err(|_| NotUndone::Interrupted)?
 }
 
-/// Ends the undo of a change apart from the mail: the journal and the window learn how it went.
-fn settled(state: &AppState, undo: Undo, restored: Result<(), NotUndone>) -> Result<(), NotUndone> {
-    match &restored {
-        Ok(()) => mark_undone(&mut lock(&state.mcp.journal), undo.id),
-        // A failed write may work on the next try.
-        Err(NotUndone::Unsaved(_)) => lock(&state.mcp.undos).put_back(undo),
-        Err(_) => {}
-    }
-    state.emit_main("mcp-changed", json!({}));
-    restored
-}
-
 async fn undo_now(app: &AppHandle, id: u64, client: Option<&str>) -> Result<(), NotUndone> {
     let state = app.try_state::<Arc<AppState>>().ok_or(NotUndone::Interrupted)?;
     let state = state.inner().clone();
     let undo = lock(&state.mcp.undos).take(id, client).ok_or(NotUndone::Nothing)?;
-    let moved = match &undo.what {
-        Undoable::Moved(moved) => moved.clone(),
+    let outcome = match &undo.what {
+        Undoable::Moved(moved) if client.is_some() && !moved.iter().all(|m| running(&state, &m.account_id)) => {
+            Err(NotUndone::Paused)
+        }
+        Undoable::Moved(moved) => commands::undo(app.state::<Arc<AppState>>(), moved.clone())
+            .await
+            .map_err(NotUndone::Failed),
         Undoable::Settings { settings, plugins } => {
-            let restored = super::settings::restore(&state, settings, plugins);
-            return settled(&state, undo, restored);
+            super::settings::restore(state.clone(), settings.clone(), plugins.clone()).await
         }
         Undoable::Signatures {
             account_id,
             before,
             after,
-        } => {
-            let restored = super::signatures::restore(&state, account_id, before, after);
-            return settled(&state, undo, restored);
-        }
-        Undoable::Rule { email, before, after } => {
-            let restored = super::rules::restore(&state, email, before, after);
-            return settled(&state, undo, restored);
-        }
+        } => super::signatures::restore(&state, account_id, before, after),
+        Undoable::Rule { email, before, after } => super::rules::restore(&state, email, before, after),
     };
-    if client.is_some() && !moved.iter().all(|m| running(&state, &m.account_id)) {
-        lock(&state.mcp.undos).put_back(undo);
-        return Err(NotUndone::Paused);
-    }
-    match commands::undo(app.state::<Arc<AppState>>(), moved).await {
-        Ok(()) => {
-            mark_undone(&mut lock(&state.mcp.journal), id);
-            state.emit_main("mcp-changed", json!({}));
-            Ok(())
-        }
-        // Nothing is left where the action put it: the action is not kept.
-        Err(e) if e.kind == ErrorKind::NotFound => {
-            state.emit_main("mcp-changed", json!({}));
-            Err(NotUndone::Failed(e))
-        }
-        Err(e) => {
-            lock(&state.mcp.undos).put_back(undo);
-            Err(NotUndone::Failed(e))
-        }
-    }
+    ended(
+        &mut lock(&state.mcp.undos),
+        &mut lock(&state.mcp.journal),
+        undo,
+        &outcome,
+    );
+    state.emit_main("mcp-changed", json!({}));
+    outcome
 }
 
 /// A letter of mailbox `a` in «INBOX».
@@ -608,9 +616,8 @@ mod tests {
         assert_eq!(undos.list.len(), UNDOS_MAX);
     }
 
-    #[test]
-    fn an_undone_call_shows_as_undone_and_loses_its_number() {
-        let entry = |undo| McpEntry {
+    fn entry(undo: Option<u64>) -> McpEntry {
+        McpEntry {
             id: 0,
             at: 0,
             client: "c".into(),
@@ -621,7 +628,50 @@ mod tests {
             undo,
             to: None,
             set: None,
+        }
+    }
+
+    // Whether the action is still kept after `outcome`, and how its journal entry ends.
+    fn end(what: Undoable, outcome: Result<(), NotUndone>) -> (bool, (McpOutcome, Option<u64>)) {
+        let mut undos = Undos::default();
+        let id = undos.push("c", what);
+        let mut journal = VecDeque::from([entry(Some(id))]);
+        let undo = undos.take(id, None).unwrap();
+        ended(&mut undos, &mut journal, undo, &outcome);
+        (undos.has(id), (journal[0].outcome, journal[0].undo))
+    }
+
+    #[test]
+    fn an_undo_that_may_work_later_keeps_its_action_and_any_other_leaves_the_journal_without_it() {
+        let settings = || Undoable::Settings {
+            settings: vec![],
+            plugins: vec![],
         };
+        let error = |kind| CmdError::new(kind, "text");
+        let (kept, undone, gone) = (
+            (true, (McpOutcome::Done, Some(1))),
+            (false, (McpOutcome::Undone, None)),
+            (false, (McpOutcome::Done, None)),
+        );
+        assert_eq!(end(settings(), Ok(())), undone);
+        assert_eq!(end(settings(), Err(NotUndone::Unsaved(error(ErrorKind::Io)))), kept);
+        assert_eq!(end(settings(), Err(NotUndone::Changed)), gone);
+        assert_eq!(
+            end(settings(), Err(NotUndone::Unfit(error(ErrorKind::BadRequest)))),
+            gone
+        );
+        assert_eq!(end(settings(), Err(NotUndone::Interrupted)), gone);
+        assert_eq!(end(moved("m"), Ok(())), undone);
+        assert_eq!(end(moved("m"), Err(NotUndone::Paused)), kept);
+        assert_eq!(end(moved("m"), Err(NotUndone::Failed(error(ErrorKind::Network)))), kept);
+        assert_eq!(
+            end(moved("m"), Err(NotUndone::Failed(error(ErrorKind::NotFound)))),
+            gone
+        );
+    }
+
+    #[test]
+    fn an_undone_call_shows_as_undone_and_loses_its_number() {
         let mut journal = VecDeque::from([entry(Some(7)), entry(Some(8)), entry(None)]);
         mark_undone(&mut journal, 7);
         assert_eq!((journal[0].outcome, journal[0].undo), (McpOutcome::Undone, None));
@@ -681,6 +731,9 @@ mod tests {
         assert_eq!(NotUndone::Changed.for_user().kind, ErrorKind::NotFound);
         let unsaved = NotUndone::Unsaved(CmdError::new(ErrorKind::Io, "disk full"));
         assert_eq!(unsaved.for_agent(), NOT_SAVED);
+        let unfit = NotUndone::Unfit(CmdError::new(ErrorKind::BadRequest, "invalid type"));
+        assert_eq!(unfit.for_agent(), UNFIT);
+        assert_eq!(unfit.for_user().kind, ErrorKind::BadRequest);
         let own = failed(ErrorKind::NoRights).for_user();
         assert_eq!((own.kind, own.message.as_str()), (ErrorKind::NoRights, "text"));
     }

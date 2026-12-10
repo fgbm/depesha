@@ -237,6 +237,76 @@ async fn the_default_mailbox_is_one_the_agent_sees() {
 }
 
 #[tokio::test]
+async fn a_default_mailbox_the_agent_does_not_see_stays_as_it_is() {
+    let fake = Fake::settings(&["a"]);
+    let hidden = |id: &str| {
+        fake.view
+            .lock()
+            .unwrap()
+            .values
+            .insert("default_account_id".into(), json!(id));
+    };
+    hidden("b");
+    let server = start(&fake).await;
+    for wanted in [json!("a"), json!("none"), Value::Null] {
+        let said = change(
+            &server,
+            &json!({ "settings": { "theme": "dark", "default_account_id": wanted } }),
+        )
+        .await;
+        assert!(said.error, "{wanted}");
+        assert_eq!(
+            said.text, "The default mailbox is one you do not see. Nothing was changed.",
+            "{wanted}"
+        );
+    }
+    assert!(fake.setting_changes.lock().unwrap().is_empty());
+    let said = change(&server, &json!({ "settings": { "theme": "dark" } })).await;
+    assert!(!said.error, "{}", said.text);
+    // A mailbox that is gone is no one's: read_settings shows such a default as none.
+    hidden("gone");
+    let said = change(&server, &json!({ "settings": { "default_account_id": "a" } })).await;
+    assert!(!said.error, "{}", said.text);
+    assert_eq!(asked(&fake)["default_account_id"], json!("a"));
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn the_end_of_do_not_disturb_as_read_is_taken_back_as_the_same_time() {
+    let fake = Fake::settings(&["a"]);
+    let later = (Local::now() + chrono::Duration::days(2))
+        .format("%Y-%m-%d 09:00")
+        .to_string();
+    let naive = NaiveDateTime::parse_from_str(&later, "%Y-%m-%d %H:%M").unwrap();
+    let at = Local.from_local_datetime(&naive).earliest().unwrap().timestamp();
+    fake.view.lock().unwrap().values.insert("dnd_until".into(), json!(at));
+    let server = start(&fake).await;
+    let read = tool(server.addr(), "read_settings", "{}").await.text;
+    let shown = read
+        .lines()
+        .find_map(|line| line.strip_prefix("dnd_until: "))
+        .and_then(|line| line.split(" — ").next())
+        .unwrap()
+        .to_owned();
+    let said = change(&server, &json!({ "settings": { "dnd_until": shown } })).await;
+    assert!(!said.error, "{shown}: {}", said.text);
+    assert_eq!(asked(&fake)["dnd_until"], json!(at), "{shown}");
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn a_client_revoked_while_its_settings_are_read_gets_no_answer() {
+    let fake = Fake::settings(&["a"]);
+    *fake.revoke_in_settings.lock().unwrap() = true;
+    let server = start(&fake).await;
+    let reply = call_stateless(server.addr(), "tools/call", r#""name":"read_settings","arguments":{},"#).await;
+    assert!(!reply.body.contains("notify"), "{}", reply.body);
+    assert!(reply.body.contains("access was revoked"), "{}", reply.body);
+    assert_eq!(fake.calls.lock().unwrap()[0].outcome, Outcome::Refused);
+    server.stop().await;
+}
+
+#[tokio::test]
 async fn the_settings_are_read_without_closed_keys_and_with_the_plugins() {
     let fake = Fake::settings(&["a"]);
     fake.view

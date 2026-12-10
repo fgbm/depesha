@@ -168,15 +168,21 @@ pub fn patch_locked(config: &Mutex<Config>, path: &std::path::Path, patch: serde
 
 /// Runs `change` on the settings of `config` and writes them, all under `config`'s lock, so a
 /// read-modify-write from one window never rolls back what another wrote meanwhile. Returns
-/// the settings as they are after the change.
+/// the settings as they are after the change. The change goes onto a copy that replaces the
+/// settings only once the file is written: a change that fails or is not written is not kept.
 pub fn update_locked(
     config: &Mutex<Config>,
     path: &std::path::Path,
     change: impl FnOnce(&mut Settings) -> CmdResult<()>,
 ) -> CmdResult<Settings> {
     let mut config = lock(config);
-    change(&mut config.settings)?;
-    config::save(path, &config)?;
+    let mut changed = config.settings.clone();
+    change(&mut changed)?;
+    let before = std::mem::replace(&mut config.settings, changed);
+    if let Err(e) = config::save(path, &config) {
+        config.settings = before;
+        return Err(e.into());
+    }
     Ok(config.settings.clone())
 }
 
@@ -570,6 +576,34 @@ mod tests {
             "",
             "a write that failed stayed in memory"
         );
+        removed("remove the test folder", std::fs::remove_dir_all(&dir));
+    }
+
+    // A change kept in memory would be saved without a word by the next write of anyone.
+    #[test]
+    fn a_change_of_the_settings_that_is_not_written_is_not_kept() {
+        let dir = std::env::temp_dir().join(format!("depesha-settings-fail-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let blocker = dir.join("blocker");
+        std::fs::write(&blocker, b"x").unwrap();
+        let config = Mutex::new(Config::default());
+        let res = update_locked(&config, &blocker.join("accounts.json"), |settings| {
+            settings.theme = "dark".into();
+            Ok(())
+        });
+        assert!(res.is_err());
+        assert_eq!(
+            lock(&config).settings,
+            Settings::default(),
+            "a write that failed stayed"
+        );
+        let res = update_locked(&config, &dir.join("accounts.json"), |settings| {
+            settings.theme = "dark".into();
+            Err(CmdError::new(depesha_core::ErrorKind::BadRequest, "refused"))
+        });
+        assert!(res.is_err());
+        assert_eq!(lock(&config).settings, Settings::default(), "a refused change stayed");
+        assert!(!dir.join("accounts.json").exists(), "a refused change was written");
         removed("remove the test folder", std::fs::remove_dir_all(&dir));
     }
 

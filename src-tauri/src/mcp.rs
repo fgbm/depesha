@@ -11,7 +11,7 @@ use depesha_core::store::{MessageRow, Reader};
 use depesha_core::{Error, ErrorKind, message};
 use depesha_mcp::{
     BoxFuture, Call, CancellationToken, Change, Changed, Client, Drafted, Grant, Host, Mailbox, NewLetter, NotDone,
-    Outcome, Right, RuleChange, RuleDone, Sender, Sent, SentTo, Server, SetNote, SettingsChange, SettingsDone,
+    Outcome, PLUGIN, Right, RuleChange, RuleDone, Sender, Sent, SentTo, Server, SetNote, SettingsChange, SettingsDone,
     SettingsView, SignatureDone, SignatureWrite,
 };
 use serde::Serialize;
@@ -33,9 +33,6 @@ mod settings;
 mod signatures;
 
 pub use drafts::DraftCopy;
-
-/// The id of the built-in plugin that turns the server on.
-pub const PLUGIN: &str = "mcp";
 
 const JOURNAL_MAX: usize = 200;
 const CLIENTS_MAX: usize = 20;

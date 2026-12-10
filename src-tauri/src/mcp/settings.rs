@@ -1,16 +1,19 @@
 //! The settings an agent with the right to them reads and changes: the work of `Host::settings` and
 //! `Host::change_settings`, and the taking back of such a change.
 
+use std::sync::Arc;
+
+use chrono::Utc;
 use depesha_core::ErrorKind;
 use depesha_mcp::{
-    BuiltinPlugin, Grant, PluginSwitch, Right, SetNote, SettingsChange, SettingsDone, SettingsView, builtin_plugins,
-    is_open,
+    BuiltinPlugin, Grant, PLUGIN, PluginSwitch, Right, SetNote, SettingsChange, SettingsDone, SettingsView,
+    builtin_plugins, is_open,
 };
 use serde_json::{Map, Value, json};
 use tauri::AppHandle;
 
 use super::changes::{INTERRUPTED, NotUndone, REVOKED, Undoable, Undos, app_state, still_member};
-use super::{PLUGIN, rules, signatures};
+use super::{rules, signatures};
 use crate::commands::{apply_side_effects, merged_settings};
 use crate::config::Settings;
 use crate::error::{CmdError, CmdResult};
@@ -21,6 +24,9 @@ const CLOSED: &str = "That setting or plugin is closed to agents. Nothing was ch
 const NOT_READ: &str = "The settings could not be read.";
 const NOT_SAVED: &str = "The settings could not be saved. Nothing was changed.";
 const NO_LIST: &str = "The list of built-in plugins could not be read.";
+const HIDDEN_DEFAULT: &str = "The default mailbox is one you do not see. Nothing was changed.";
+const DEFAULT_MAILBOX: &str = "default_account_id";
+const QUIET: &str = "dnd_until";
 
 /// What a change does: each key with its value before and after, each plugin with whether it was on before.
 #[derive(Debug, Default, PartialEq)]
@@ -83,13 +89,46 @@ fn view_of(settings: &Settings, known: &[BuiltinPlugin]) -> CmdResult<SettingsVi
     })
 }
 
-/// The keys and plugins of `change` that differ from `settings`.
-fn differences(settings: &Settings, change: &SettingsChange, known: &[BuiltinPlugin]) -> CmdResult<Diff> {
+// The host's own check, whatever the server let through. `accounts` are all the user's mailboxes: a default that is
+// gone is no one's.
+fn refusal(
+    settings: &Settings,
+    change: &SettingsChange,
+    client: &Grant,
+    accounts: &[String],
+    known: &[BuiltinPlugin],
+) -> Option<&'static str> {
+    let open = change.settings.iter().all(|(key, _)| is_open(key));
+    let built_in = change
+        .plugins
+        .iter()
+        .all(|(id, _)| id != PLUGIN && plugin(known, id).is_some());
+    if !open || !built_in {
+        return Some(CLOSED);
+    }
+    let hidden = settings
+        .default_account_id
+        .as_ref()
+        .is_some_and(|id| !client.accounts.contains(id) && accounts.contains(id));
+    let asked = change.settings.iter().any(|(key, _)| key == DEFAULT_MAILBOX);
+    (hidden && asked).then_some(HIDDEN_DEFAULT)
+}
+
+// A «Do not disturb» that has ended is off, whatever time it still holds.
+fn working(key: &str, value: &Value, now: i64) -> Value {
+    match value.as_i64() {
+        Some(until) if key == QUIET && until <= now => Value::from(0),
+        _ => value.clone(),
+    }
+}
+
+/// The keys and plugins of `change` that differ from `settings` at `now`, in Unix seconds.
+fn differences(settings: &Settings, change: &SettingsChange, known: &[BuiltinPlugin], now: i64) -> CmdResult<Diff> {
     let values = values_of(settings)?;
     let mut diff = Diff::default();
     for (key, after) in &change.settings {
         let before = values.get(key).cloned().unwrap_or(Value::Null);
-        if before != *after {
+        if working(key, &before, now) != working(key, after, now) {
             diff.settings.push((key.clone(), before, after.clone()));
         }
     }
@@ -123,8 +162,8 @@ fn apply(settings: &mut Settings, diff: &Diff, known: &[BuiltinPlugin]) -> CmdRe
 }
 
 /// Applies what of `change` differs from `settings`, and answers that.
-fn changed(settings: &mut Settings, change: &SettingsChange, known: &[BuiltinPlugin]) -> CmdResult<Diff> {
-    let diff = differences(settings, change, known)?;
+fn changed(settings: &mut Settings, change: &SettingsChange, known: &[BuiltinPlugin], now: i64) -> CmdResult<Diff> {
+    let diff = differences(settings, change, known, now)?;
     if !diff.is_empty() {
         apply(settings, &diff, known)?;
     }
@@ -181,7 +220,7 @@ fn put_back(
     switched: &[(String, bool)],
     known: &[BuiltinPlugin],
 ) -> Result<(), NotUndone> {
-    let values = values_of(settings).map_err(NotUndone::Unsaved)?;
+    let values = values_of(settings).map_err(NotUndone::Unfit)?;
     let back = Diff {
         settings: changed
             .iter()
@@ -197,7 +236,7 @@ fn put_back(
     if back.is_empty() {
         return Err(NotUndone::Changed);
     }
-    apply(settings, &back, known).map_err(NotUndone::Unsaved)
+    apply(settings, &back, known).map_err(NotUndone::Unfit)
 }
 
 /// With the signatures of the client's mailboxes and the rules of contacts, which are read from the mail cache.
@@ -236,32 +275,36 @@ fn change_now(app: &AppHandle, client: &Grant, change: &SettingsChange) -> Resul
         return Err(NO_RIGHT.to_owned());
     }
     let known = builtin_plugins().ok_or_else(|| NO_LIST.to_owned())?;
-    let open = change.settings.iter().all(|(key, _)| is_open(key));
-    let built_in = change
-        .plugins
-        .iter()
-        .all(|(id, _)| id != PLUGIN && plugin(known, id).is_some());
-    if !open || !built_in {
-        return Err(CLOSED.to_owned());
-    }
     let state = app_state(app)?;
+    let accounts: Vec<String> = state.accounts().into_iter().map(|a| a.id).collect();
+    let before = state.settings();
+    if let Some(why) = refusal(&before, change, client, &accounts, known) {
+        return Err(why.to_owned());
+    }
     if !still_member(&state, client) {
         return Err(REVOKED.to_owned());
     }
-    let before = state.settings();
-    if differences(&before, change, known).is_ok_and(|diff| diff.is_empty()) {
+    let now = Utc::now().timestamp();
+    if differences(&before, change, known, now).is_ok_and(|diff| diff.is_empty()) {
         return Ok(SettingsDone::default());
     }
-    let mut diff = Diff::default();
-    let after = state
-        .update_settings(|settings| {
-            diff = changed(settings, change, known)?;
-            Ok(())
-        })
-        .map_err(|e| {
-            tracing::debug!(error = %e, "mcp: the settings were not changed");
-            NOT_SAVED.to_owned()
-        })?;
+    let (mut diff, mut refused) = (Diff::default(), None);
+    let after = state.update_settings(|settings| {
+        // Again under the lock: the user may have chosen another default mailbox meanwhile.
+        if let Some(why) = refusal(settings, change, client, &accounts, known) {
+            refused = Some(why);
+            return Err(CmdError::new(ErrorKind::BadRequest, why));
+        }
+        diff = changed(settings, change, known, now)?;
+        Ok(())
+    });
+    if let Some(why) = refused {
+        return Err(why.to_owned());
+    }
+    let after = after.map_err(|e| {
+        tracing::debug!(error = %e, "mcp: the settings were not changed");
+        NOT_SAVED.to_owned()
+    })?;
     let Some((done, event)) = settle(&mut lock(&state.mcp.undos), client, diff) else {
         return Ok(SettingsDone::default());
     };
@@ -271,21 +314,35 @@ fn change_now(app: &AppHandle, client: &Grant, change: &SettingsChange) -> Resul
 }
 
 /// Takes back a change of the settings under one write, with the side effects a change has.
-pub(super) fn restore(
+pub(super) async fn restore(
+    state: Arc<AppState>,
+    changed: Vec<(String, Value, Value)>,
+    switched: Vec<(String, bool)>,
+) -> Result<(), NotUndone> {
+    tauri::async_runtime::spawn_blocking(move || restore_now(&state, &changed, &switched))
+        .await
+        .map_err(|_| NotUndone::Interrupted)?
+}
+
+fn restore_now(
     state: &AppState,
     changed: &[(String, Value, Value)],
     switched: &[(String, bool)],
 ) -> Result<(), NotUndone> {
     let known = builtin_plugins().unwrap_or_default();
     let before = state.settings();
-    let mut outcome = Err(NotUndone::Changed);
-    let after = state
-        .update_settings(|settings| {
-            outcome = put_back(settings, changed, switched, known);
-            Ok(())
+    let mut refused = None;
+    // A refusal of `put_back` leaves the config unwritten.
+    let after = state.update_settings(|settings| {
+        put_back(settings, changed, switched, known).map_err(|why| {
+            refused = Some(why);
+            CmdError::new(ErrorKind::Other, "nothing was put back")
         })
-        .map_err(NotUndone::Unsaved)?;
-    outcome?;
+    });
+    if let Some(why) = refused {
+        return Err(why);
+    }
+    let after = after.map_err(NotUndone::Unsaved)?;
     apply_side_effects(state, before, after);
     Ok(())
 }
@@ -302,12 +359,14 @@ mod tests {
         plugin(known(), id).unwrap()
     }
 
+    const NOW: i64 = 1_000;
+
     fn agent() -> Grant {
         Grant {
             client_id: "c1".into(),
             client_name: "Agent".into(),
             rights: vec![Right::Read, Right::Settings],
-            accounts: vec![],
+            accounts: vec!["a".into()],
         }
     }
 
@@ -382,7 +441,7 @@ mod tests {
             &[("notify", json!("people")), ("work_days", json!([1, 2, 3, 4, 5]))],
             &[("typography", false), ("snooze", true)],
         );
-        let diff = changed(&mut settings, &same, known()).unwrap();
+        let diff = changed(&mut settings, &same, known(), NOW).unwrap();
         assert!(diff.is_empty());
         assert_eq!(settings, Settings::default());
         let mut undos = Undos::default();
@@ -397,7 +456,7 @@ mod tests {
             &[("notify", json!("all")), ("theme", json!("system"))],
             &[("typography", true)],
         );
-        let diff = changed(&mut settings, &wanted, known()).unwrap();
+        let diff = changed(&mut settings, &wanted, known(), NOW).unwrap();
         assert_eq!(
             diff,
             Diff {
@@ -428,6 +487,71 @@ mod tests {
     }
 
     #[test]
+    fn a_do_not_disturb_that_has_ended_is_already_off() {
+        let mut settings = Settings {
+            dnd_until: NOW,
+            ..Settings::default()
+        };
+        let off = asking(&[("dnd_until", json!(0))], &[]);
+        let diff = changed(&mut settings, &off, known(), NOW).unwrap();
+        assert!(diff.is_empty(), "{diff:?}");
+        assert_eq!(settings.dnd_until, NOW);
+        settings.dnd_until = NOW + 1;
+        let diff = changed(&mut settings, &off, known(), NOW).unwrap();
+        assert_eq!(diff.settings, [("dnd_until".to_owned(), json!(NOW + 1), json!(0))]);
+        assert_eq!(settings.dnd_until, 0);
+    }
+
+    #[test]
+    fn the_host_refuses_a_closed_key_or_plugin_the_server_let_through() {
+        let settings = Settings::default();
+        let accounts = ["a".to_owned(), "b".to_owned()];
+        for change in [
+            asking(&[("attachments_dir", json!("/tmp"))], &[]),
+            asking(&[("theme", json!("dark")), ("oauth_clients", json!({}))], &[]),
+            asking(&[("nope", json!(1))], &[]),
+            asking(&[], &[(PLUGIN, false)]),
+            asking(&[("theme", json!("dark"))], &[("nope", true)]),
+        ] {
+            assert_eq!(
+                refusal(&settings, &change, &agent(), &accounts, known()),
+                Some(CLOSED),
+                "{:?} {:?}",
+                change.settings,
+                change.plugins
+            );
+        }
+        let open = asking(&[("theme", json!("dark"))], &[("typography", true)]);
+        assert_eq!(refusal(&settings, &open, &agent(), &accounts, known()), None);
+    }
+
+    #[test]
+    fn the_host_keeps_a_default_mailbox_the_client_does_not_see() {
+        let accounts = ["a".to_owned(), "b".to_owned()];
+        let mut settings = Settings {
+            default_account_id: Some("b".into()),
+            ..Settings::default()
+        };
+        let refused =
+            |settings: &Settings, change: &SettingsChange| refusal(settings, change, &agent(), &accounts, known());
+        for wanted in [json!("a"), Value::Null] {
+            let change = asking(&[("default_account_id", wanted)], &[]);
+            assert_eq!(refused(&settings, &change), Some(HIDDEN_DEFAULT));
+        }
+        assert_eq!(refused(&settings, &asking(&[("theme", json!("dark"))], &[])), None);
+        let to_a = asking(&[("default_account_id", json!("a"))], &[]);
+        settings.default_account_id = Some("gone".into());
+        assert_eq!(refused(&settings, &to_a), None);
+        settings.default_account_id = Some("a".into());
+        assert_eq!(
+            refused(&settings, &asking(&[("default_account_id", Value::Null)], &[])),
+            None
+        );
+        settings.default_account_id = None;
+        assert_eq!(refused(&settings, &to_a), None);
+    }
+
+    #[test]
     fn undo_puts_back_only_what_is_still_as_the_agent_set_it() {
         let mut settings = Settings::default();
         let wanted = asking(
@@ -438,7 +562,7 @@ mod tests {
             ],
             &[("typography", true), ("snooze", false)],
         );
-        let diff = changed(&mut settings, &wanted, known()).unwrap();
+        let diff = changed(&mut settings, &wanted, known(), NOW).unwrap();
         settings.theme = "light".into();
         switch(&mut settings, found("snooze"), true);
         put_back(&mut settings, &diff.settings, &diff.plugins, known()).unwrap_or_else(|_| panic!("not put back"));

@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use chrono::{Local, LocalResult, NaiveDateTime, TimeZone, Utc};
+use chrono::{DateTime, Local, LocalResult, NaiveDateTime, TimeZone, Utc};
 use depesha_core::{
     domain::FolderRole,
     store::{FolderInfo, MessageRow, Reader},
@@ -168,14 +168,21 @@ fn report(verb: &str, total: usize, changed: &Changed, until: Option<&str>) -> S
     out
 }
 
-/// Local time, to the minute, as unix seconds; `name` is the argument the refusals name.
+/// Local time, to the minute, as unix seconds; the offset `letters::date` adds may follow, so a time an answer showed
+/// can be given back. `name` is the argument the refusals name.
 pub(crate) fn parse_until(wanted: &str, now: i64, name: &str) -> Result<i64, String> {
     let bad = || format!("{name} must be local time like 2026-12-12 09:00.");
-    let naive =
-        NaiveDateTime::parse_from_str(&wanted.trim().replacen('T', " ", 1), "%Y-%m-%d %H:%M").map_err(|_| bad())?;
-    let at = match Local.from_local_datetime(&naive) {
-        LocalResult::Single(at) | LocalResult::Ambiguous(at, _) => at.timestamp(),
-        LocalResult::None => return Err("That time does not exist on the user's clock. Choose another.".to_owned()),
+    let wanted = wanted.trim().replacen('T', " ", 1);
+    let at = if let Ok(at) = DateTime::parse_from_str(&wanted, "%Y-%m-%d %H:%M %:z") {
+        at.timestamp()
+    } else {
+        let naive = NaiveDateTime::parse_from_str(&wanted, "%Y-%m-%d %H:%M").map_err(|_| bad())?;
+        match Local.from_local_datetime(&naive) {
+            LocalResult::Single(at) | LocalResult::Ambiguous(at, _) => at.timestamp(),
+            LocalResult::None => {
+                return Err("That time does not exist on the user's clock. Choose another.".to_owned());
+            }
+        }
     };
     if at < now + SOONEST {
         return Err(format!("{name} must be at least a minute ahead."));
@@ -511,5 +518,17 @@ mod tests {
         );
         assert!(parse_until(&local(86400), now, "until").is_ok());
         assert!(parse_until(&local(86400).replacen(' ', "T", 1), now, "until").is_ok());
+    }
+
+    #[test]
+    fn a_time_an_answer_showed_is_read_back_as_the_same_time() {
+        let now = Utc::now().timestamp();
+        let at = (now + 86400) / 60 * 60;
+        assert_eq!(parse_until(&letters::date(at), now, "until"), Ok(at));
+        assert_eq!(
+            parse_until("2030-01-01 09:00 +00:00", 1_893_456_000, "until"),
+            Ok(1_893_488_400)
+        );
+        assert!(parse_until(&letters::date(now - 3600), now, "until").is_err());
     }
 }

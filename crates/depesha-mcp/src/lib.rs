@@ -20,5 +20,5 @@ pub use host::{
     SettingsView, SignatureChange, SignatureDone, SignatureView, SignatureWrite, Target,
 };
 pub use server::Server;
-pub use settings::{BuiltinPlugin, builtin_plugins, is_open, open_keys};
+pub use settings::{BuiltinPlugin, PLUGIN, builtin_plugins, is_open, open_keys};
 pub use tokio_util::sync::CancellationToken;

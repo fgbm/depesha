@@ -16,9 +16,11 @@ use crate::{
 const MOST_ENTRIES: usize = 40;
 // What the window's «Do not disturb» sets for «until switched off» (DndButton.svelte): 2100-01-01 UTC.
 const DND_FOREVER: i64 = 4_102_444_800;
-// The plugin «ИИ-агенты»: the host knows it as `mcp::PLUGIN`.
-const AGENTS: &str = "mcp";
+/// The id of the built-in plugin «ИИ-агенты», which runs this server and is closed to agents.
+pub const PLUGIN: &str = "mcp";
 pub(crate) const NOTHING_CHANGED: &str = "Nothing was changed.";
+const DEFAULT_MAILBOX: &str = "default_account_id";
+const HIDDEN_DEFAULT: &str = "The default mailbox is one you do not see.";
 const NO_LIST: &str = "The list of built-in plugins could not be read.";
 const CLOSED_TO_AGENTS: &str = "Closed to agents: updates, start with the system, the closing of the window and the \
 tray icon, the attachments folder, sign-in keys, extensions and the plugin of agents.";
@@ -308,7 +310,7 @@ fn open_of(key: &str) -> Result<&'static Open, String> {
 }
 
 fn plugin_checked(known: &[BuiltinPlugin], id: &str) -> Result<(), String> {
-    if id == AGENTS {
+    if id == PLUGIN {
         return Err(format!("The plugin of agents is closed to agents. {NOTHING_CHANGED}"));
     }
     if !known.iter().any(|p| p.id == id) {
@@ -403,13 +405,24 @@ impl Env {
                 .map_or_else(|| "off".to_owned(), |until| quiet(until, now)),
             (Kind::Mailbox, Value::String(id)) => match self.mailboxes().into_iter().find(|m| &m.id == id) {
                 Some(seen) => letters::field(&seen.email),
-                None if self.host.mailboxes().iter().any(|m| &m.id == id) => "a mailbox you do not see".to_owned(),
+                None if self.hidden(id) => "a mailbox you do not see".to_owned(),
                 None => "none".to_owned(),
             },
             (Kind::Mailbox, _) => "none".to_owned(),
             (_, Value::String(text)) => letters::field(text),
             _ => letters::field(&value.to_string()),
         }
+    }
+
+    // A mailbox that is gone is not hidden: it reads as none.
+    fn hidden(&self, id: &str) -> bool {
+        !self.mailboxes().iter().any(|m| m.id == id) && self.host.mailboxes().iter().any(|m| m.id == id)
+    }
+
+    async fn default_is_hidden(&self) -> Result<bool, String> {
+        let view = self.host.settings(&self.grant).await?;
+        let current = view.values.get(DEFAULT_MAILBOX).and_then(Value::as_str);
+        Ok(current.is_some_and(|id| self.hidden(id)))
     }
 
     pub async fn read_settings(&self) -> Out {
@@ -429,7 +442,7 @@ impl Env {
             ));
         }
         out.push_str("\nBuilt-in plugins (on or off; switch them with change_settings plugins):\n");
-        for (id, on) in view.plugins.iter().filter(|(id, _)| id != AGENTS) {
+        for (id, on) in view.plugins.iter().filter(|(id, _)| id != PLUGIN) {
             out.push_str(&format!("{}: {}\n", letters::field(id), on_off(*on)));
         }
         out.push('\n');
@@ -468,6 +481,9 @@ impl Env {
                 change.plugins.push((id, on));
             }
         }
+        if change.settings.iter().any(|(key, _)| key == DEFAULT_MAILBOX) && self.default_is_hidden().await? {
+            return Err(format!("{HIDDEN_DEFAULT} {NOTHING_CHANGED}"));
+        }
         let done = self.host.change_settings(&self.grant, change).await?;
         if done.settings.is_empty() && done.plugins.is_empty() {
             return text("Nothing changed: the settings already are so.".to_owned());
@@ -496,7 +512,7 @@ mod tests {
     fn the_list_of_built_in_plugins_parses_and_names_the_plugin_of_agents_off_by_default() {
         let list = builtin_plugins().unwrap();
         assert!(list.len() >= 2);
-        let agents = list.iter().find(|p| p.id == AGENTS).unwrap();
+        let agents = list.iter().find(|p| p.id == PLUGIN).unwrap();
         assert!(agents.default_off);
         let mut ids: Vec<&str> = list.iter().map(|p| p.id.as_str()).collect();
         ids.sort_unstable();

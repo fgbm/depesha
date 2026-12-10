@@ -67,6 +67,16 @@ pub(crate) fn may_call(grant: &Grant, tool: &str) -> bool {
     rights_of(tool).is_some_and(|rights| rights.iter().any(|right| grant.may(*right)))
 }
 
+// A read is stopped after `CALL_LIMIT` and its answer is withheld from a client revoked meanwhile; any other call
+// is brought to its end.
+fn only_reads(router: &ToolRouter<Tools>, tool: &str) -> bool {
+    router
+        .get(tool)
+        .and_then(|t| t.annotations.as_ref())
+        .and_then(|a| a.read_only_hint)
+        == Some(true)
+}
+
 #[derive(Clone)]
 pub struct Tools {
     host: Arc<dyn Host>,
@@ -411,9 +421,9 @@ impl ServerHandler for Tools {
         let note = Note::default();
         let mut context = context;
         context.extensions.insert(note.clone());
-        let reads = rights == Some(&[Right::Read][..]);
+        let reads = only_reads(&self.router, &request.name);
         let (outcome, result) = if allowed {
-            let ran = self.run(request, context).await;
+            let ran = self.run(request, context, reads).await;
             // A read can outlast the revoking of its client: the answer must not reach it.
             if reads && !self.host.clients().iter().any(|c| c.id == grant.client_id) {
                 (
@@ -454,12 +464,12 @@ impl Tools {
         &self,
         request: CallToolRequestParams,
         context: RequestContext<RoleServer>,
+        reads: bool,
     ) -> (Outcome, Result<CallToolResponse, ErrorData>) {
         let cancelled = context.ct.clone();
-        let writes = rights_of(&request.name).is_some_and(|rights| rights != [Right::Read]);
         let call = self.router.call(ToolCallContext::new(self, request, context));
         // A change is brought to its end, so that the journal tells what happened.
-        if writes {
+        if !reads {
             return judge(call.await);
         }
         let result = tokio::select! {
@@ -526,6 +536,16 @@ mod tests {
             ("set_contact_rule", &[Right::Settings]),
         ];
         assert_eq!(RIGHTS, expected);
+    }
+
+    #[test]
+    fn a_tool_is_a_read_when_its_annotation_says_it_only_reads() {
+        let router = Tools::tool_router();
+        for (name, rights) in RIGHTS {
+            let reads = *rights == [Right::Read] || *name == "read_settings";
+            assert_eq!(only_reads(&router, name), reads, "{name}");
+        }
+        assert!(!only_reads(&router, "nothing"));
     }
 
     #[test]
