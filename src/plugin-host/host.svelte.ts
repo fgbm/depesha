@@ -3,15 +3,16 @@
 
 import { listen } from "@tauri-apps/api/event";
 import { BUILTIN } from "../../plugins";
-import type { Command, KeyBinding, Plugin, PluginContext, Text } from "../plugin-api";
+import type { Command, KeyBinding, KeyCheck, KeyInfo, Plugin, PluginContext, Text } from "../plugin-api";
 import { call } from "../lib/api";
-import { i18n, t } from "../lib/i18n.svelte";
+import { i18n, t, type Key } from "../lib/i18n.svelte";
+import { changed, resolve, tryKeys, type Custom } from "../lib/keymap";
 import { PAGES } from "../lib/settingsCatalog";
 import { app } from "../lib/store.svelte";
 import { coreCommands } from "../lib/commands";
 import { keyAnchor } from "../lib/anchor";
 import { workTimeFrom } from "../lib/workTime";
-import { shortcuts } from "../lib/shortcuts.svelte";
+import { listed, shortcuts } from "../lib/shortcuts.svelte";
 import { addressesOf, allMailQuery, blankPerson, matchPerson } from "../lib/people";
 import { peopleBook } from "../lib/peopleBook.svelte";
 import { registry } from "./registry.svelte";
@@ -43,6 +44,62 @@ function settingName(key: string): string | undefined {
 function pluginName(id: string): string | undefined {
   const name = BUILTIN.find((p) => p.manifest.id === id)?.manifest.name;
   return name && pick(name);
+}
+
+// The labels of the rows of a mailbox's page. `waiting` is named by its switch; the quota's two
+// share the row «Own limit», and `quota_warn` goes by the word its toast gives it.
+const MAILBOX_FIELDS: Record<string, Key> = {
+  label: "wizard.mailboxName",
+  color: "account.colorRow",
+  display_name: "account.senderName",
+  save_sent_copy: "account.saveSent",
+  compose_format: "wizard.composeFormat",
+  letter_view: "settings.letterView",
+  waiting: "account.waiting.park",
+  trust_by_address: "account.trustByAddress",
+  quota_warn: "storage.warnings",
+  quota_limit_mb: "storage.own",
+};
+
+function mailboxFieldName(key: string): string | undefined {
+  return Object.hasOwn(MAILBOX_FIELDS, key) ? t(MAILBOX_FIELDS[key]) : undefined;
+}
+
+/** The commands of the «Keys» page and the user's keys, as the page has them now; none in a letter's window. */
+function keysPage() {
+  if (app.windowOf !== null) return null;
+  const others = allCommands();
+  const custom: Custom = $state.snapshot(shortcuts.saved().custom);
+  const cmds = shortcuts.commands(others, custom);
+  return { cmds, custom, shown: cmds.filter((c) => listed(c, cmds, others, custom)) };
+}
+
+function keyList(): KeyInfo[] {
+  const page = keysPage();
+  if (!page) return [];
+  const { cmds, custom, shown } = page;
+  const now = resolve(cmds, custom).keys;
+  return shown.map((c) => ({
+    id: c.id,
+    title: c.title(),
+    keys: now[c.id] ?? [],
+    defaults: [...c.keys],
+    scope: c.scope,
+    group: c.group,
+    owner: c.owner,
+    locked: !!c.locked,
+    changed: changed(cmds, custom, c.id),
+  }));
+}
+
+function keyCheck(id: string, keys: string[]): KeyCheck {
+  const page = keysPage();
+  if (!page?.shown.some((c) => c.id === id)) return { unknown: true };
+  const r = tryKeys(page.cmds, page.custom, id, keys);
+  if ("ok" in r) return { ok: { ...r.ok, base: page.custom } };
+  if (!("conflict" in r)) return r;
+  const otherTitle = page.cmds.find((c) => c.id === r.conflict.other)?.title() ?? r.conflict.other;
+  return { conflict: { ...r.conflict, otherTitle } };
 }
 
 /**
@@ -160,6 +217,8 @@ function context(plugin: Plugin, disposers: (() => void)[], live: () => boolean)
     workTime: () => workTimeFrom(app.settingsCtl.settings),
     settingName,
     pluginName,
+    mailboxFieldName,
+    keys: { list: keyList, check: keyCheck },
     settings: {
       get: <T>(key: string, fallback: T) => (key in own() ? ($state.snapshot(own()[key]) as T) : fallback),
       set: (key, value) => app.settingsCtl.savePluginSettings(id, { ...own(), [key]: value }),

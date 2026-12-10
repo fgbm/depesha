@@ -85,6 +85,50 @@ export interface KeyBinding {
   where?: "everywhere" | "list";
 }
 
+/** A command of the «Keys» page, as the page shows it. */
+export interface KeyInfo {
+  id: string;
+  title: string;
+  /** The keys in force now, best first: a default key someone else took is not among them. */
+  keys: string[];
+  defaults: string[];
+  /** `main`: the main window outside text fields; `compose`: the composition window; `all`: both. */
+  scope: "main" | "compose" | "all";
+  /** The area of the page; `other` holds the commands of the palette. */
+  group: "everywhere" | "list" | "compose" | "other";
+  /** "core" or the plugin's id. */
+  owner: string;
+  /** Its keys are not changed: Ctrl+K of the palette. */
+  locked: boolean;
+  /** The user gave it keys other than the defaults. */
+  changed: boolean;
+}
+
+/** What giving a command exactly some keys would do; nothing is saved. */
+export type KeyCheck =
+  | {
+      ok: {
+        keys: string[];
+        /** The command's entry of `keybindings.custom` to save; null when the keys are the defaults and the entry goes. */
+        entry: string[] | null;
+        /** The user's keys the check was made against, by command id. */
+        base: Record<string, string[]>;
+      };
+    }
+  | { unknown: true }
+  | { locked: true }
+  /** A text that names no key, as it was written. */
+  | { bad: { key: string } }
+  | {
+      problem: {
+        key: string;
+        /** `system`: copy, paste and cut; `palette`: Ctrl+K; `letter`: a key that types, in the composition window. */
+        kind: "system" | "palette" | "letter";
+      };
+    }
+  /** The key is another command's that works at the same time; it is never taken from it. */
+  | { conflict: { key: string; other: string; otherTitle: string } };
+
 export interface MessageAction {
   id: string;
   title: () => string;
@@ -337,6 +381,14 @@ export interface PluginContext {
   settingName(key: string): string | undefined;
   /** A built-in plugin's name from its manifest, in the user's language; none for an unknown id. */
   pluginName(id: string): string | undefined;
+  /** What a mailbox's page calls a field of the mailbox (`label`, `waiting`), in the user's language; none for a key it does not name. */
+  mailboxFieldName(key: string): string | undefined;
+  /** The «Keys» page in the main window; a letter's window lists no command and knows none. */
+  keys: {
+    list(): KeyInfo[];
+    /** What giving the command exactly `keys` would do: written as people write them, duplicates dropped, none taking all its keys away. */
+    check(id: string, keys: string[]): KeyCheck;
+  };
 
   /** Per-plugin settings, kept with the app settings. Reactive; `get` hands out a copy, only `set` changes them. */
   settings: {

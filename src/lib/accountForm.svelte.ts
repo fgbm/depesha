@@ -492,7 +492,7 @@ export class AccountForm {
     if (!ok) return;
     try {
       await api.accountRemove(existing.id);
-      await Promise.all([app.mailboxes.loadAccounts(), app.mailboxes.loadFolders()]);
+      await app.mailboxes.reload();
       this.done();
       app.selection.setView(app.mailboxes.home());
     } catch (e) {

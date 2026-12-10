@@ -153,6 +153,45 @@ export interface KeyBinding {
     where?: "everywhere" | "list";
 }
 
+export type KeyCheck = {
+    ok: {
+        keys: string[];
+        entry: string[] | null;
+        base: Record<string, string[]>;
+    };
+} | {
+    unknown: true;
+} | {
+    locked: true;
+} | {
+    bad: {
+        key: string;
+    };
+} | {
+    problem: {
+        key: string;
+        kind: "system" | "palette" | "letter";
+    };
+} | {
+    conflict: {
+        key: string;
+        other: string;
+        otherTitle: string;
+    };
+};
+
+export interface KeyInfo {
+    id: string;
+    title: string;
+    keys: string[];
+    defaults: string[];
+    scope: "main" | "compose" | "all";
+    group: "everywhere" | "list" | "compose" | "other";
+    owner: string;
+    locked: boolean;
+    changed: boolean;
+}
+
 export declare const Keys: Component<KeysProps>;
 
 export interface KeysProps {
@@ -382,6 +421,11 @@ export interface PluginContext {
     workTime(): WorkTime;
     settingName(key: string): string | undefined;
     pluginName(id: string): string | undefined;
+    mailboxFieldName(key: string): string | undefined;
+    keys: {
+        list(): KeyInfo[];
+        check(id: string, keys: string[]): KeyCheck;
+    };
     settings: {
         get<T>(key: string, fallback: T): T;
         set(key: string, value: unknown): void;

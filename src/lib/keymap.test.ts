@@ -11,6 +11,7 @@ import {
   keyText,
   modName,
   matches,
+  normalizeKey,
   pressName,
   pressNames,
   problem,
@@ -21,8 +22,10 @@ import {
   setKeys,
   swap,
   take,
+  tryKeys,
   type KeyCommand,
 } from "./keymap";
+import { CORE_KEYS } from "./keyCommands";
 
 function press(key: string, code = "", mods: Partial<KeyPress> = {}): KeyPress {
   return { key, code, shiftKey: false, ctrlKey: false, metaKey: false, altKey: false, ...mods };
@@ -356,5 +359,106 @@ describe("search", () => {
     expect(matches("ctrl", "Ссылка", ["Mod+l"])).toBe(true);
     expect(matches("ctrl", "Ответить", ["r"])).toBe(false);
     expect(matches("", "Ответить", ["r"])).toBe(true);
+  });
+});
+
+describe("a key as written into its name", () => {
+  it("leaves every saved name as it is: the core's keys and real presses", () => {
+    for (const key of CORE_KEYS.flatMap((c) => c.keys)) expect(normalizeKey(key), key).toBe(key);
+    const presses = [
+      press("e", "KeyE"),
+      press("R", "KeyR", { shiftKey: true }),
+      press("Д", "KeyL", { ctrlKey: true, shiftKey: true }),
+      press("l", "KeyL", { metaKey: true, altKey: true }),
+      press("#", "Digit3", { shiftKey: true }),
+      press("#", "Digit3", { ctrlKey: true, shiftKey: true }),
+      press("+", "Equal", { ctrlKey: true, shiftKey: true }),
+      press("_", "Minus", { shiftKey: true }),
+      press(".", "Slash"),
+      press(" ", "Space", { shiftKey: true }),
+      press("ArrowDown", "ArrowDown", { shiftKey: true }),
+      press("Enter", "Enter", { ctrlKey: true }),
+      press("F10", "F10", { shiftKey: true }),
+      press("PageDown", "PageDown", { altKey: true }),
+    ];
+    for (const e of presses) {
+      const name = pressName(e)!;
+      expect(normalizeKey(name), name).toBe(name);
+    }
+  });
+
+  it("reads the modifiers by any of their names, in any order, with + or -", () => {
+    expect(normalizeKey("ctrl-k")).toBe("Mod+k");
+    expect(normalizeKey("Cmd+Shift+P")).toBe("Mod+Shift+p");
+    expect(normalizeKey("shift+command+p")).toBe("Mod+Shift+p");
+    expect(normalizeKey("Alt+Control+Shift+L")).toBe("Mod+Shift+Alt+l");
+    expect(normalizeKey("Option+p")).toBe("Alt+p");
+    expect(normalizeKey("META + Enter")).toBe("Mod+Enter");
+    expect(normalizeKey("Mod+,")).toBe("Mod+,");
+    // The key "-" after a dash, and "+" after a plus.
+    expect(normalizeKey("ctrl--")).toBe("Mod+-");
+    expect(normalizeKey("Ctrl++")).toBe("Mod++");
+    expect(normalizeKey("-")).toBe("-");
+  });
+
+  it("gives a character its Shift as a press does", () => {
+    expect(normalizeKey("Shift+3")).toBe("#");
+    expect(normalizeKey("Shift+#")).toBe("#");
+    expect(normalizeKey("Ctrl+Shift+3")).toBe(pressName(press("#", "Digit3", { ctrlKey: true, shiftKey: true })));
+    expect(normalizeKey("Shift+=")).toBe("+");
+    expect(normalizeKey("Shift+r")).toBe("Shift+r");
+    expect(normalizeKey("R")).toBe("r");
+    expect(normalizeKey("Shift+Tab")).toBe("Shift+Tab");
+  });
+});
+
+describe("a key as written: named keys, Russian letters and what is no key", () => {
+  it("names the named keys as a press does", () => {
+    expect(normalizeKey("Esc")).toBe("Escape");
+    expect(normalizeKey("del")).toBe("Delete");
+    expect(normalizeKey("Up")).toBe("ArrowUp");
+    expect(normalizeKey("shift+down")).toBe("Shift+ArrowDown");
+    expect(normalizeKey("Return")).toBe("Enter");
+    expect(normalizeKey("space")).toBe("Space");
+    expect(normalizeKey("pageup")).toBe("PageUp");
+    expect(normalizeKey("f12")).toBe("F12");
+  });
+
+  it("reads a Russian letter as the key it sits on", () => {
+    expect(normalizeKey("у")).toBe("e");
+    expect(normalizeKey("Ctrl+К")).toBe("Mod+r");
+    expect(normalizeKey("№")).toBe("#");
+    expect(normalizeKey("ж")).toBe(";");
+    expect(normalizeKey("Shift+х")).toBe(pressName(press("Х", "BracketLeft", { shiftKey: true })));
+  });
+
+  it("gives nothing for what is not one key", () => {
+    for (const junk of ["", "  ", "Ctrl", "Ctrl+", "Shift+Alt", "k+l", "Ctrl+K+L", "Ctrl+Ctrl+k", "Cmd+Ctrl+k", "Hyper+k", "F13", "é", "кк", "Ctrl+-k", "Enter+Esc"]) {
+      expect(normalizeKey(junk), junk).toBeNull();
+    }
+  });
+});
+
+describe("keys tried for a command without saving", () => {
+  it("names the keys and the entry to save; the defaults leave no entry", () => {
+    expect(tryKeys(COMMANDS, {}, "core.sync", ["ctrl-y", "Y"])).toEqual({ ok: { keys: ["Mod+y", "y"], entry: ["Mod+y", "y"] } });
+    expect(tryKeys(COMMANDS, { "core.reply": ["x"] }, "core.reply", ["R", "к"])).toEqual({ ok: { keys: ["r"], entry: null } });
+    // No keys at all is a choice too.
+    expect(tryKeys(COMMANDS, {}, "core.reply", [])).toEqual({ ok: { keys: [], entry: [] } });
+  });
+
+  it("refuses an unknown or locked command, a text that is no key and a key that may not be assigned", () => {
+    expect(tryKeys(COMMANDS, {}, "no.such", ["x"])).toEqual({ unknown: true });
+    expect(tryKeys(COMMANDS, {}, "palette", ["Mod+p"])).toEqual({ locked: true });
+    expect(tryKeys(COMMANDS, {}, "core.sync", ["y", "Ctrl+Hyper"])).toEqual({ bad: { key: "Ctrl+Hyper" } });
+    expect(tryKeys(COMMANDS, {}, "core.sync", ["ctrl+c"])).toEqual({ problem: { key: "Mod+c", kind: "system" } });
+    expect(tryKeys(COMMANDS, {}, "compose.link", ["l"])).toEqual({ problem: { key: "l", kind: "letter" } });
+  });
+
+  it("calls a key held by a command of the same window a conflict, and takes nothing", () => {
+    expect(tryKeys(COMMANDS, {}, "core.forward", ["f", "e"])).toEqual({ conflict: { key: "e", other: "core.archive" } });
+    // The user's own key wins over a plugin's default: still a conflict, not a quiet take.
+    expect(tryKeys(COMMANDS, { "core.sync": ["h"] }, "core.reply", ["h"])).toEqual({ conflict: { key: "h", other: "core.sync" } });
+    expect(tryKeys(COMMANDS, {}, "core.sync", ["Mod+l"])).toEqual({ ok: { keys: ["Mod+l"], entry: ["Mod+l"] } });
   });
 });

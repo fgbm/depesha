@@ -72,3 +72,15 @@ describe("the first read of the sidebar's data (#158)", () => {
     expect(boxes.folders).toEqual([]);
   });
 });
+
+describe("the mailboxes read again after a change outside their pages (#57)", () => {
+  it("reads the folders with them and names the mailboxes gone since", async () => {
+    api.accounts.mockResolvedValueOnce([{ id: "a" }, { id: "b" }]).mockResolvedValueOnce([{ id: "a" }]);
+    api.folders.mockResolvedValue([folder]);
+    const boxes = new MailboxController({ ui: { fail: vi.fn() } });
+    await boxes.loadAccounts();
+    expect(await boxes.reload()).toEqual(["b"]);
+    expect(boxes.accounts).toEqual([{ id: "a" }]);
+    expect(boxes.folders).toEqual([folder]);
+  });
+});

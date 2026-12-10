@@ -40,6 +40,13 @@ export class MailboxController {
     this.accounts = accounts;
   }
 
+  /** Reads the mailboxes and their folders again; the ids of the mailboxes gone since. */
+  async reload(): Promise<string[]> {
+    const before = this.accounts.map((a) => a.id);
+    await Promise.all([this.loadAccounts(), this.loadFolders()]);
+    return before.filter((id) => !this.account(id));
+  }
+
   scheduleFolders() {
     if (this.foldersTimer) return;
     this.foldersTimer = setTimeout(() => {

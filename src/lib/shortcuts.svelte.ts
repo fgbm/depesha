@@ -5,7 +5,7 @@
 import { registry } from "../plugin-host/registry.svelte";
 import { i18n, t } from "./i18n.svelte";
 import { CORE_KEYS } from "./keyCommands";
-import { findCommand, keyText, PALETTE_KEY, pressNames, resolve, type Custom, type KeyCommand, type KeyPress, type Lost, type Resolved } from "./keymap";
+import { changed, findCommand, keyText, PALETTE_KEY, pressNames, resolve, type Custom, type KeyCommand, type KeyPress, type Lost, type Resolved } from "./keymap";
 import type { KeySettings } from "./types";
 
 export interface TitledCommand extends KeyCommand {
@@ -28,6 +28,11 @@ const other = (id: string, title: () => string): TitledCommand => ({
   group: "other",
   owner: id.startsWith("core.") ? "core" : "other",
 });
+
+/** On the «Keys» page: a command of the palette not on offer now shows only with keys of the user's own. */
+export function listed(c: KeyCommand, cmds: KeyCommand[], others: OtherCommand[], custom: Custom): boolean {
+  return c.group !== "other" || others.some((o) => o.id === c.id) || changed(cmds, custom, c.id);
+}
 
 class Shortcuts {
   private source: () => KeySettings | undefined = () => undefined;

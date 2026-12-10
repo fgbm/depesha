@@ -14,6 +14,8 @@ const { table } = vi.hoisted(() => ({
 }));
 
 vi.mock("../lib/api", () => ({ call: callMock }));
+// The palette's commands of the core read the whole app; the «Keys» page here has the core's keys and the plugins' alone.
+vi.mock("../lib/commands", () => ({ coreCommands: () => [] }));
 
 vi.mock("../../plugins", () => ({
   BUILTIN: [
@@ -29,6 +31,7 @@ vi.mock("../../plugins", () => ({
 // and every patch is kept so a test can see it carries only the list that changed.
 vi.mock("../lib/store.svelte", () => ({
   app: {
+    windowOf: null as number | null,
     settingsCtl: {
       settings,
       pending: false,
@@ -41,13 +44,14 @@ vi.mock("../lib/store.svelte", () => ({
   },
 }));
 
-vi.mock("./registry.svelte", () => ({ registry: { removeOwner: vi.fn(), add: vi.fn() } }));
+vi.mock("./registry.svelte", () => ({ registry: { removeOwner: vi.fn(), add: vi.fn(), items: () => [], lists: { keybindings: [] as unknown[] } } }));
 
 import { host } from "./host.svelte";
 import { registry } from "./registry.svelte";
 import { app } from "../lib/store.svelte";
 import { BUILTIN } from "../../plugins";
 import { i18n } from "../lib/i18n.svelte";
+import { shortcuts } from "../lib/shortcuts.svelte";
 
 const offByDefault = BUILTIN.find((p) => p.manifest.id === "off-by-default")!;
 
@@ -227,15 +231,16 @@ const OFFERED = [
   "bulk_ask_above", "large_mb", "image_max_px", "quota_levels", "day_start", "evening_start", "work_days", "dnd_until", "default_account_id",
 ];
 
+/** The context of the plugin on from the start, started afresh. */
+const ctxOf = () => {
+  host.setEnabled("always-on", false);
+  host.sync();
+  host.setEnabled("always-on", true);
+  host.sync();
+  return vi.mocked(BUILTIN.find((p) => p.manifest.id === "always-on")!.activate).mock.calls.at(-1)![0];
+};
+
 describe("names of settings and plugins for a plugin to show", () => {
-  const ctxOf = () => {
-    const alwaysOn = BUILTIN.find((p) => p.manifest.id === "always-on")!;
-    host.setEnabled("always-on", false);
-    host.sync();
-    host.setEnabled("always-on", true);
-    host.sync();
-    return vi.mocked(alwaysOn.activate).mock.calls.at(-1)![0];
-  };
   afterEach(() => void (i18n.lang = "en"));
 
   it.each(["ru", "en"] as const)("give every setting on offer a name of its own in %s", (lang) => {
@@ -277,5 +282,85 @@ describe("names of settings and plugins for a plugin to show", () => {
     i18n.lang = "ru";
     expect(ctx.pluginName("off-by-default")).toBe("Б");
     expect(ctx.pluginName("no-such-plugin")).toBeUndefined();
+  });
+});
+
+describe("names of a mailbox's fields for a plugin to show", () => {
+  afterEach(() => void (i18n.lang = "en"));
+
+  it("name each field as the mailbox's page does, in the user's language", () => {
+    const ctx = ctxOf();
+    i18n.lang = "ru";
+    const names = ["label", "color", "display_name", "save_sent_copy", "compose_format", "letter_view", "waiting", "trust_by_address", "quota_warn", "quota_limit_mb"].map((k) => ctx.mailboxFieldName(k));
+    expect(names).toEqual([
+      "Название ящика",
+      "Цвет",
+      "Имя отправителя",
+      "Сохранять копию отправленных писем",
+      "Формат писем",
+      "Показывать письма",
+      "Убирать письмо из входящих после ответа",
+      "Доверять по адресу, если проверить нельзя",
+      "Предупреждения",
+      "Свой лимит",
+    ]);
+    i18n.lang = "en";
+    expect(ctx.mailboxFieldName("label")).toBe("Mailbox name");
+  });
+
+  it("give no name for a field the page does not name", () => {
+    const ctx = ctxOf();
+    expect(ctx.mailboxFieldName("password")).toBeUndefined();
+    expect(ctx.mailboxFieldName("toString")).toBeUndefined();
+  });
+});
+
+describe("the «Keys» page for a plugin", () => {
+  const palette = { owner: "command-palette", item: { id: "palette.open", title: () => "Palette", key: "Mod+k", run: () => {} } };
+  let custom: Record<string, string[]> = {};
+  beforeEach(() => {
+    custom = {};
+    shortcuts.use(() => ({ custom, dismissed: [] }));
+    registry.lists.keybindings.splice(0, Infinity, palette as never);
+  });
+  afterEach(() => {
+    app.windowOf = null;
+    registry.lists.keybindings.length = 0;
+  });
+
+  it("lists every command as the page shows it, with the keys in force and the user's own", () => {
+    custom = { "core.archive": ["Mod+e"] };
+    const list = ctxOf().keys.list();
+    expect(list.find((k) => k.id === "core.reply")).toEqual({
+      id: "core.reply",
+      title: "Reply",
+      keys: ["r"],
+      defaults: ["r"],
+      scope: "main",
+      group: "list",
+      owner: "core",
+      locked: false,
+      changed: false,
+    });
+    expect(list.find((k) => k.id === "core.archive")).toMatchObject({ keys: ["Mod+e"], defaults: ["e"], changed: true });
+    expect(list.find((k) => k.id === "palette.open")).toMatchObject({ owner: "command-palette", locked: true, scope: "all" });
+  });
+
+  it("checks keys without saving: the entry, the user's keys it was checked against, the title of a command in conflict", () => {
+    custom = { "core.sync": ["Mod+y"] };
+    const ctx = ctxOf();
+    expect(ctx.keys.check("core.archive", ["ctrl-e", "у"])).toEqual({ ok: { keys: ["Mod+e", "e"], entry: ["Mod+e", "e"], base: { "core.sync": ["Mod+y"] } } });
+    expect(ctx.keys.check("core.archive", ["r"])).toEqual({ conflict: { key: "r", other: "core.reply", otherTitle: "Reply" } });
+    expect(ctx.keys.check("palette.open", ["Mod+p"])).toEqual({ locked: true });
+    expect(ctx.keys.check("compose.send", ["s"])).toEqual({ problem: { key: "s", kind: "letter" } });
+    expect(ctx.keys.check("no.such", [])).toEqual({ unknown: true });
+    expect(custom).toEqual({ "core.sync": ["Mod+y"] });
+  });
+
+  it("has no commands in a letter's window", () => {
+    const ctx = ctxOf();
+    app.windowOf = 7;
+    expect(ctx.keys.list()).toEqual([]);
+    expect(ctx.keys.check("core.reply", ["r"])).toEqual({ unknown: true });
   });
 });

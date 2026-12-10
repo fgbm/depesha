@@ -11,6 +11,7 @@ vi.mock("./theme", () => ({ applyTheme: () => {} }));
 import { listenMain, listenWindow } from "./events";
 import { api, emit, flush, resetFakes, settings } from "./testing";
 import type { AppStore } from "./store.svelte";
+import type { View } from "./list.svelte";
 
 describe("quit, cancel, quit", () => {
   it("saves the drafts both times and reports them again after the cancel", async () => {
@@ -291,9 +292,10 @@ describe("settings and mailboxes changed outside the window", () => {
       loadLanguage: vi.fn(async () => {}),
     };
     const app = {
+      windowOf: listen === listenWindow ? 7 : null,
       compose: { windows: [] },
       settingsCtl,
-      mailboxes: { accounts: [], loadAccounts: vi.fn(async () => {}) },
+      mailboxes: { accounts: [], loadAccounts: vi.fn(async () => {}), reload: vi.fn(async () => []) },
       ui: { toast: vi.fn(), fail: vi.fn() },
       selection: { reload: vi.fn(async () => {}) },
     };
@@ -317,13 +319,78 @@ describe("settings and mailboxes changed outside the window", () => {
   });
 
   it.each([
-    ["the main window", listenMain],
-    ["a letter's window", listenWindow],
-  ])("reads the mailboxes again in %s when one of them changed", async (_, listen) => {
+    ["the main window", listenMain, "reload"],
+    ["a letter's window", listenWindow, "loadAccounts"],
+  ] as const)("reads the mailboxes again in %s when one of them changed", async (_, listen, read) => {
     const app = await outside({ threads: true }, listen);
     emit("accounts-changed", {});
     await flush();
-    expect(app.mailboxes.loadAccounts).toHaveBeenCalledTimes(1);
+    expect(app.mailboxes[read]).toHaveBeenCalledTimes(1);
     expect(app.ui.fail).not.toHaveBeenCalled();
+  });
+});
+
+describe("a mailbox removed outside its page (#57)", () => {
+  const HOME = { kind: "unified", role: "inbox" };
+  const mainWith = async (view: View, opened: string | null = null, gone = ["b"]) => {
+    resetFakes();
+    const app = {
+      windowOf: null,
+      compose: { windows: [] },
+      settingsCtl: { settings: settings() },
+      list: { view },
+      reader: { opened: opened ? { row: { account_id: opened } } : null },
+      mailboxes: { accounts: [], reload: vi.fn(async () => gone), home: () => HOME },
+      ui: { toast: vi.fn(), fail: vi.fn() },
+      selection: { setView: vi.fn(async () => {}), scheduleReload: vi.fn() },
+    };
+    await listenMain(app as unknown as AppStore);
+    emit("accounts-changed", {});
+    await flush();
+    return app;
+  };
+
+  it("takes the main window home from a folder of the mailbox gone", async () => {
+    const app = await mainWith({ kind: "folder", account_id: "b", folder: "INBOX" });
+    expect(app.selection.setView).toHaveBeenCalledWith(HOME);
+  });
+
+  it("takes it home from a letter of that mailbox in a shared list", async () => {
+    const app = await mainWith({ kind: "unified", role: "inbox" }, "b");
+    expect(app.selection.setView).toHaveBeenCalledWith(HOME);
+  });
+
+  it("leaves another mailbox's folder and only reads its list again", async () => {
+    const app = await mainWith({ kind: "folder", account_id: "a", folder: "INBOX" }, "a");
+    expect(app.selection.setView).not.toHaveBeenCalled();
+    expect(app.selection.scheduleReload).toHaveBeenCalledTimes(1);
+  });
+
+  it("does nothing more when no mailbox is gone", async () => {
+    const app = await mainWith({ kind: "folder", account_id: "a", folder: "INBOX" }, null, []);
+    expect(app.selection.setView).not.toHaveBeenCalled();
+    expect(app.selection.scheduleReload).not.toHaveBeenCalled();
+  });
+});
+
+describe("keys an agent saved through the backend (#57)", () => {
+  it("are in force at once: «settings-changed» reads them, and the shortcuts follow without a restart", async () => {
+    vi.useFakeTimers();
+    try {
+      resetFakes();
+      const { SettingsController } = await import("./settings.svelte");
+      const { shortcuts } = await import("./shortcuts.svelte");
+      const settingsCtl = new SettingsController({ ui: { fail: vi.fn(), toast: vi.fn() }, selection: { reload: vi.fn() } } as never);
+      await settingsCtl.loadSettings();
+      expect(shortcuts.keys("core.archive")).toEqual(["e"]);
+      const app = { windowOf: null, compose: { windows: [] }, settingsCtl, mailboxes: { accounts: [] }, ui: { toast: vi.fn(), fail: vi.fn() }, selection: { reload: vi.fn() } };
+      await listenMain(app as unknown as AppStore);
+      api.settings.mockResolvedValue({ ...settings(), keybindings: { custom: { "core.archive": ["Mod+e"] }, dismissed: [] } });
+      emit("settings-changed");
+      await vi.advanceTimersByTimeAsync(300);
+      expect(shortcuts.keys("core.archive")).toEqual(["Mod+e"]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

@@ -6,7 +6,7 @@
 import { tick } from "svelte";
 import { app } from "../../lib/store.svelte";
 import { allCommands } from "../../plugin-host/host.svelte";
-import { shortcuts, type TitledCommand } from "../../lib/shortcuts.svelte";
+import { listed, shortcuts, type TitledCommand } from "../../lib/shortcuts.svelte";
 import {
   canSwap,
   changed,
@@ -89,8 +89,7 @@ export class KeyEditor {
         c.group === group &&
         (this.filtering || this.showMore || !this.folded.includes(c)) &&
         this.fits(c) &&
-        // A command the palette does not offer now shows only when it has the user's key.
-        (c.group !== "other" || this.others.some((o) => o.id === c.id) || this.isChanged(c.id)),
+        listed(c, this.cmds, this.others, this.custom),
     );
   }
 

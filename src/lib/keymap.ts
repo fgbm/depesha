@@ -157,6 +157,59 @@ export function frameKey(name: string): FrameKey | null {
   return last.length === 1 ? { key: last, mod, alt } : { key: last, mod, alt, shift };
 }
 
+const MOD_WORDS: Record<string, "Mod" | "Shift" | "Alt"> = {
+  ctrl: "Mod",
+  control: "Mod",
+  cmd: "Mod",
+  command: "Mod",
+  meta: "Mod",
+  mod: "Mod",
+  shift: "Shift",
+  alt: "Alt",
+  option: "Alt",
+};
+/** A modifier and the "+" or "-" after it; a "-" right after is then the key itself. */
+const MOD_PART = new RegExp(`^(${Object.keys(MOD_WORDS).join("|")})\\s*[+-]\\s*`, "i");
+
+const NAMED = ["Escape", "Delete", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Enter", "Space", "Tab", "Backspace", "Home", "End", "PageUp", "PageDown", "Insert", "ContextMenu"];
+/** Named keys by their names in lower case, the short ones people write included. */
+const KEY_WORDS: Record<string, string> = { esc: "Escape", del: "Delete", up: "ArrowUp", down: "ArrowDown", left: "ArrowLeft", right: "ArrowRight", return: "Enter" };
+for (const k of [...NAMED, ...Array.from({ length: 12 }, (_, i) => `F${i + 1}`)]) KEY_WORDS[k.toLowerCase()] = k;
+
+/** What a character key of the US layout types with Shift: "3" → "#". */
+const SHIFTED: Record<string, string> = Object.fromEntries(Object.values(US));
+
+/** The key of a written key, as a press names it; Shift turns a character into the one it types. */
+function writtenKey(word: string, shift: boolean): string | null {
+  const name = KEY_WORDS[word.toLowerCase()];
+  if (name) return name;
+  if ([...word].length !== 1) return null;
+  const c = FROM_RU[word.toLowerCase()] ?? word.toLowerCase();
+  if (/^[a-z]$/.test(c)) return c;
+  if (!/^[\x21-\x7e]$/.test(c)) return null;
+  return shift ? (SHIFTED[c] ?? c) : c;
+}
+
+/**
+ * A key as a person or an agent writes it ("ctrl-k", "Cmd+Shift+P", "Shift+3", "у") under the
+ * name a press of it is saved by ("Mod+k", "Mod+Shift+p", "#", "e"). Null for anything but one key
+ * with each modifier at most once.
+ */
+export function normalizeKey(text: string): string | null {
+  let rest = text.trim();
+  const held = new Set<string>();
+  for (let m = MOD_PART.exec(rest); m; m = MOD_PART.exec(rest)) {
+    const mod = MOD_WORDS[m[1].toLowerCase()];
+    if (held.has(mod)) return null;
+    held.add(mod);
+    rest = rest.slice(m[0].length);
+  }
+  const key = writtenKey(rest, held.has("Shift"));
+  if (key === null) return null;
+  const shift = held.has("Shift") && !holdsShift(key);
+  return (held.has("Mod") ? "Mod+" : "") + (shift ? "Shift+" : "") + (held.has("Alt") ? "Alt+" : "") + key;
+}
+
 /** The modifiers held while recording: "Ctrl + …". */
 export function heldMods(e: KeyPress): ("Mod" | "Shift" | "Alt")[] {
   const out: ("Mod" | "Shift" | "Alt")[] = [];
@@ -325,9 +378,48 @@ export function take(cmds: KeyCommand[], custom: Custom, id: string, idx: number
   const mine = r.keys[id] ?? [];
   if (mine[idx] === key) return { ok: custom };
   if (mine.includes(key)) return { same: true };
-  const other = cmds.find((c) => c.id !== id && overlaps(c.scope, cmd.scope) && r.keys[c.id]?.includes(key));
+  const other = heldBy(cmds, r, cmd, key);
   if (other) return { conflict: { other: other.id } };
   return { ok: put(cmds, custom, r, id, idx, key) };
+}
+
+/** Another command working at the same time as `cmd` that has `key` now. */
+function heldBy(cmds: KeyCommand[], r: Resolved, cmd: KeyCommand, key: string): KeyCommand | undefined {
+  return cmds.find((c) => c.id !== cmd.id && overlaps(c.scope, cmd.scope) && r.keys[c.id]?.includes(key));
+}
+
+export type Tried =
+  | { ok: { keys: string[]; entry: string[] | null } }
+  | { unknown: true }
+  | { locked: true }
+  | { bad: { key: string } }
+  | { problem: { key: string; kind: Problem["kind"] } }
+  | { conflict: { key: string; other: string } };
+
+/**
+ * What giving the command exactly these keys would do, nothing saved: each key as `normalizeKey`
+ * reads it, duplicates dropped. `entry` is the command's entry of the user's keys to save, null when
+ * the keys are the defaults. A key held by another command working at the same time is a conflict:
+ * it is never taken from that command.
+ */
+export function tryKeys(cmds: KeyCommand[], custom: Custom, id: string, written: string[]): Tried {
+  const cmd = cmds.find((c) => c.id === id);
+  if (!cmd) return { unknown: true };
+  if (cmd.locked) return { locked: true };
+  const keys: string[] = [];
+  for (const text of written) {
+    const key = normalizeKey(text);
+    if (key === null) return { bad: { key: text } };
+    if (!keys.includes(key)) keys.push(key);
+  }
+  const r = resolve(cmds, custom);
+  for (const key of keys) {
+    const bad = problem(key, cmd.scope);
+    if (bad) return { problem: { key, kind: bad.kind } };
+    const other = heldBy(cmds, r, cmd, key);
+    if (other) return { conflict: { key, other: other.id } };
+  }
+  return { ok: { keys, entry: setKeys(cmds, custom, id, keys)[id] ?? null } };
 }
 
 function put(cmds: KeyCommand[], custom: Custom, r: Resolved, id: string, idx: number, key: string): Custom {

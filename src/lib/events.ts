@@ -52,8 +52,8 @@ function common(app: AppStore) {
     listen("people-changed", () => peopleBook.changed()),
     // Settings saved elsewhere (another window, a plugin) may change the language too.
     listen("settings-changed", () => settingsChanged()),
-    // A mailbox changed outside its page in Settings (an agent edited its signatures): the mailboxes follow.
-    listen("accounts-changed", () => void app.mailboxes.loadAccounts().catch((e) => app.ui.fail(e))),
+    // A mailbox changed outside its page in Settings (an agent edited, added or removed one): the mailboxes follow.
+    listen("accounts-changed", () => void accountsChanged(app).catch((e) => app.ui.fail(e))),
     // A label taken off every letter finishes in the background: the list follows.
     listen<{ account_id: string }>("labels-changed", (e) => {
       if (e.payload.account_id) void labels.refresh(e.payload.account_id);
@@ -78,6 +78,23 @@ async function applySettingsChanged(app: AppStore) {
   if (app.settingsCtl.settings.language !== language) await app.settingsCtl.loadLanguage();
   if ((app.settingsCtl.settings.disabled_extensions ?? []).join("\u0000") !== disabled) await extensions.load();
   if (app.settingsCtl.settings.threads !== threads) await app.selection.reload();
+}
+
+/**
+ * Mailboxes changed outside their pages. The main window reads their folders too, and a list or a letter of a
+ * mailbox gone goes home, as after «Remove»; an open page of that mailbox in Settings falls back by itself.
+ * A letter's window only reads the mailboxes: a letter of a mailbox gone stays as it is.
+ */
+async function accountsChanged(app: AppStore) {
+  if (app.windowOf !== null) return app.mailboxes.loadAccounts();
+  const gone = await app.mailboxes.reload();
+  if (!gone.length) return;
+  const v = app.list.view;
+  const opened = app.reader.opened?.row.account_id;
+  const shown = (v.kind === "folder" && gone.includes(v.account_id)) || (!!opened && gone.includes(opened));
+  if (shown) await app.selection.setView(app.mailboxes.home());
+  // A shared list loses the letters of the mailbox gone.
+  else app.selection.scheduleReload();
 }
 
 /** The main window: the list, the outbox, tasks, mail rules and updates. */
