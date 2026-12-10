@@ -63,6 +63,7 @@ pub struct CalDav {
     base: Url,
     pinned: Option<String>,
     authorization: String,
+    bearer: bool,
     conn: Option<Connection>,
 }
 
@@ -73,8 +74,8 @@ struct Reply {
     body: String,
 }
 
-// What a 403 refuses. Finding the calendars needs the login itself; a single calendar may be
-// closed to the user while the rest of the mailbox stays open.
+// What a 403 refuses under a password. Finding the calendars needs the login itself; a single
+// calendar may be closed to the user while the rest of the mailbox stays open.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Forbidden {
     Login,
@@ -97,6 +98,7 @@ impl CalDav {
             base,
             pinned: trusted_cert,
             authorization,
+            bearer: matches!(auth, Auth::Bearer(_)),
             conn: None,
         })
     }
@@ -104,10 +106,8 @@ impl CalDav {
     /// Every collection of the mailbox that may hold meetings; those of tasks alone are left out.
     pub async fn calendars(&mut self) -> Result<Vec<Calendar>> {
         let principal = self.principal().await?;
-        let reply = checked(
-            self.call("PROPFIND", &principal, "0", HOME_SET).await?,
-            Forbidden::Login,
-        )?;
+        let reply = self.call("PROPFIND", &principal, "0", HOME_SET).await?;
+        let reply = self.checked(reply, Forbidden::Login)?;
         let doc = multistatus(&reply.body)?;
         let hrefs: Vec<String> = responses(&doc)
             .filter_map(|r| prop(r, CALDAV, "calendar-home-set"))
@@ -180,10 +180,8 @@ impl CalDav {
         me: &[String],
     ) -> Result<Vec<Event>> {
         let path = self.here(&self.base.path, calendar)?;
-        let reply = checked(
-            self.call("REPORT", &path, "1", &query(from, to)).await?,
-            Forbidden::Calendar,
-        )?;
+        let reply = self.call("REPORT", &path, "1", &query(from, to)).await?;
+        let reply = self.checked(reply, Forbidden::Calendar)?;
         let doc = multistatus(&reply.body)?;
         let mut events = Vec::new();
         for r in responses(&doc) {
@@ -206,7 +204,7 @@ impl CalDav {
 
     // The calendars in the answer of a home, and how many other collections it holds.
     fn home(&self, reply: Reply) -> Result<(Vec<Calendar>, usize)> {
-        let reply = checked(reply, Forbidden::Login)?;
+        let reply = self.checked(reply, Forbidden::Login)?;
         let doc = multistatus(&reply.body)?;
         let mut calendars = Vec::new();
         let mut others = 0;
@@ -227,7 +225,7 @@ impl CalDav {
         if matches!(reply.status, 404 | 405) {
             reply = self.call("PROPFIND", "/.well-known/caldav", "0", PRINCIPAL).await?;
         }
-        let reply = checked(reply, Forbidden::Login)?;
+        let reply = self.checked(reply, Forbidden::Login)?;
         let doc = multistatus(&reply.body)?;
         let principal = responses(&doc)
             .find_map(|r| prop(r, DAV, "current-user-principal"))
@@ -268,6 +266,20 @@ impl CalDav {
     // An href the server gave, as a path on this server.
     fn here(&self, path: &str, href: &str) -> Result<String> {
         resolve(&self.base, path, href).ok_or_else(elsewhere)
+    }
+
+    // A bearer is refused with 401 (RFC 6750 §3.1), and a 403 under it refuses the resource:
+    // Google answers so when its project has the CalDAV API off or does not take the scope. Held
+    // as a refused login, that would look like a revoked grant.
+    fn checked(&self, reply: Reply, forbidden: Forbidden) -> Result<Reply> {
+        match reply.status {
+            200..=299 => Ok(reply),
+            401 => Err(Error::Auth("CalDAV: HTTP 401".into())),
+            403 if forbidden == Forbidden::Login && !self.bearer => Err(Error::Auth("CalDAV: HTTP 403".into())),
+            // 500 is the server's own fault and may well repeat, as on EWS.
+            status @ (429 | 502..=504) => Err(Error::Said(Say::CalendarUnavailable { status })),
+            status => Err(Error::Said(Say::CalendarHttp { status })),
+        }
     }
 
     // Follows redirects within the server only: the login must not go elsewhere.
@@ -335,17 +347,6 @@ fn query(from: DateTime<Utc>, to: DateTime<Utc>) -> String {
         from.format(at),
         to.format(at),
     )
-}
-
-fn checked(reply: Reply, forbidden: Forbidden) -> Result<Reply> {
-    match reply.status {
-        200..=299 => Ok(reply),
-        401 => Err(Error::Auth("CalDAV: HTTP 401".into())),
-        403 if forbidden == Forbidden::Login => Err(Error::Auth("CalDAV: HTTP 403".into())),
-        // 500 is the server's own fault and may well repeat, as on EWS.
-        status @ (429 | 502..=504) => Err(Error::Said(Say::CalendarUnavailable { status })),
-        status => Err(Error::Said(Say::CalendarHttp { status })),
-    }
 }
 
 fn missing(prop: &str) -> Error {

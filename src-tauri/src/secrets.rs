@@ -5,7 +5,8 @@ use crate::tr;
 
 const SERVICE: &str = "ru.depesha.mail";
 
-// The entry of the app password a mailbox's calendar logs in with, beside the mailbox's own.
+// The entry of the mailbox's calendar's own secret, beside the mailbox's: Yandex's app password or
+// Google's refresh token of the calendar.
 pub fn calendar_key(account_id: &str) -> String {
     format!("{account_id}:calendar")
 }

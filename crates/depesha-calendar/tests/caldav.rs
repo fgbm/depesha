@@ -328,8 +328,12 @@ fn aladdin() -> Auth {
 }
 
 async fn calendars_of(setup: impl FnOnce(&mut Fake)) -> (Shared, depesha_core::Result<Vec<Calendar>>) {
+    calendars_as(&aladdin(), setup).await
+}
+
+async fn calendars_as(auth: &Auth, setup: impl FnOnce(&mut Fake)) -> (Shared, depesha_core::Result<Vec<Calendar>>) {
     let (fake, base) = server(setup).await;
-    let mut dav = CalDav::new(&base, &aladdin(), None).unwrap();
+    let mut dav = CalDav::new(&base, auth, None).unwrap();
     let found = dav.calendars().await;
     (fake, found)
 }
@@ -466,6 +470,23 @@ async fn a_refused_calendar_is_not_a_refused_login() {
     let e = got.unwrap_err();
     assert_eq!(e.kind(), ErrorKind::Other, "{e}");
     assert!(matches!(e, Error::Said(Say::CalendarHttp { status: 403 })), "{e}");
+}
+
+// Google answers 403 to a bearer when its project has the CalDAV API off or does not take the
+// scope; a mailbox held as refused would look like one whose grant was revoked.
+#[tokio::test]
+async fn a_403_refuses_the_login_of_a_password_but_not_of_a_bearer() {
+    let bearer = Auth::Bearer("ya29.token".into());
+    for at in ["/", PRINCIPAL, HOME] {
+        let (_, got) = calendars_as(&bearer, |f| f.refuse = Some((403, Some(at)))).await;
+        let e = got.unwrap_err();
+        assert_eq!(e.kind(), ErrorKind::Other, "{at}: {e}");
+        assert!(matches!(e, Error::Said(Say::CalendarHttp { status: 403 })), "{at}: {e}");
+        let (_, got) = calendars_as(&bearer, |f| f.refuse = Some((401, Some(at)))).await;
+        assert_eq!(got.unwrap_err().kind(), ErrorKind::Auth, "401 at {at}");
+        let (_, got) = calendars_of(|f| f.refuse = Some((403, Some(at)))).await;
+        assert_eq!(got.unwrap_err().kind(), ErrorKind::Auth, "Basic at {at}");
+    }
 }
 
 #[tokio::test]

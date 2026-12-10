@@ -68,13 +68,14 @@ impl<S> Default for Service<S> {
 
 impl<S> Service<S> {
     /// Drops the mailbox's session and lets the background ask it again: its settings changed,
-    /// or the mailbox is gone.
-    pub fn forget(&self, account_id: &str) {
+    /// or the mailbox is gone. True when it cleared the mark of a refused login, for
+    /// [`tell_refused`].
+    pub fn forget(&self, account_id: &str) -> bool {
         lock(&self.sessions).remove(account_id);
         let mut marks = lock(&self.marks);
         *marks.generations.entry(account_id.to_owned()).or_default() += 1;
         marks.held.remove(account_id);
-        marks.refused.remove(account_id);
+        marks.refused.remove(account_id)
     }
 
     fn slot(&self, account_id: &str) -> Slot<S> {
@@ -250,7 +251,7 @@ pub async fn background_events(
 // The plugin reads the marks of refused logins through `status` and hears of a change here, once
 // the lock of the marks is released. A mark that changed nothing tells nothing, so the plugin's
 // asks that follow cannot loop.
-fn tell_refused(state: &AppState, changed: bool) {
+pub fn tell_refused(state: &AppState, changed: bool) {
     if changed {
         state.emit("calendar-changed", serde_json::json!({}));
     }
@@ -298,7 +299,7 @@ pub async fn list(state: &Arc<AppState>, account_id: &str) -> CmdResult<Vec<Cale
         return Ok(Vec::new());
     }
     let begun = state.calendar.generations();
-    let source = Source::caldav(kind, account, &state.settings())
+    let source = Source::caldav(state, kind, account, &state.settings())
         .await?
         .ok_or_else(not_connected)?;
     let slot = state.calendar.slot(account_id);
@@ -322,13 +323,7 @@ pub async fn allow(
 ) -> CmdResult<Vec<CalendarOf>> {
     let account = state.account(account_id)?;
     if kind(&account) != Some(Kind::Google) {
-        return Err(CmdError::new(
-            ErrorKind::BadRequest,
-            tr!(
-                "the calendar of this mailbox does not connect through Google",
-                "календарь этого ящика не подключается через Google"
-            ),
-        ));
+        return Err(not_google());
     }
     let google = OAuthProvider::Google;
     let settings = state.settings();
@@ -343,11 +338,13 @@ pub async fn allow(
     let hint = Some(account.email.as_str());
     let grant = oauth::sign_in_for(google, access, &client, hint, open, cancel, &words).await?;
     granted_to(&account.email, &grant.email)?;
+    let account = still_google(state.account(account_id), &account.email)?;
     let refresh = grant.tokens.refresh_token;
     secrets::set(&calendar_key(account_id), refresh.clone()).await?;
     state.calendar.forget(account_id);
     state.emit("calendar-changed", serde_json::json!({}));
     let source = Source::Google(Google {
+        state: state.clone(),
         hidden: hidden(&settings, account_id),
         client: Some(client),
         account,
@@ -355,6 +352,29 @@ pub async fn allow(
     });
     let answer = ask(&state.calendar.slot(account_id), &source, Ask::Calendars).await?;
     Ok(calendars_of(account_id, answer.calendars))
+}
+
+// The consent page waits up to ten minutes, and a token is refreshed long after the mailbox was
+// read. Meanwhile the mailbox may be removed, switched to a password or given another address,
+// and a token kept then would outlive it. `now` is the mailbox read again, `email` the address
+// the token is for.
+fn still_google(now: CmdResult<Account>, email: &str) -> CmdResult<Account> {
+    let now = now?;
+    if kind(&now) != Some(Kind::Google) {
+        return Err(not_google());
+    }
+    granted_to(&now.email, email)?;
+    Ok(now)
+}
+
+fn not_google() -> CmdError {
+    CmdError::new(
+        ErrorKind::BadRequest,
+        tr!(
+            "the calendar of this mailbox does not connect through Google",
+            "календарь этого ящика не подключается через Google"
+        ),
+    )
 }
 
 // Google lets the user pick any of their accounts on the consent page.
@@ -406,7 +426,7 @@ async fn sources(state: &Arc<AppState>) -> (Vec<Source>, Generations) {
             })),
             Some(kind) => {
                 let tag = mailbox_tag(&account.id);
-                match Source::caldav(kind, account, &settings).await {
+                match Source::caldav(state, kind, account, &settings).await {
                     Ok(Some(mailbox)) => sources.push(mailbox),
                     Ok(None) => {}
                     Err(e) => tracing::warn!(
@@ -537,28 +557,33 @@ enum Source {
 
 impl Source {
     // None for Exchange, and until the user gives the mailbox's secret.
-    async fn caldav(kind: Kind, account: Account, settings: &Settings) -> CmdResult<Option<Self>> {
-        if kind == Kind::Exchange {
-            return Ok(None);
-        }
-        let Some(secret) = secrets::get(&calendar_key(&account.id)).await? else {
-            return Ok(None);
-        };
-        let hidden = hidden(settings, &account.id);
-        Ok(Some(if kind == Kind::Yandex {
-            Self::Yandex(Yandex {
-                account,
-                password: secret,
-                hidden,
-            })
-        } else {
-            Self::Google(Google {
-                client: settings.oauth_client(OAuthProvider::Google),
-                account,
-                refresh: secret,
-                hidden,
-            })
-        }))
+    async fn caldav(
+        state: &Arc<AppState>,
+        kind: Kind,
+        account: Account,
+        settings: &Settings,
+    ) -> CmdResult<Option<Self>> {
+        let key = calendar_key(&account.id);
+        Ok(match kind {
+            // Not a CalDAV mailbox: its calendar is asked over EWS.
+            Kind::Exchange => None,
+            Kind::Yandex => secrets::get(&key).await?.map(|password| {
+                Self::Yandex(Yandex {
+                    hidden: hidden(settings, &account.id),
+                    account,
+                    password,
+                })
+            }),
+            Kind::Google => secrets::get(&key).await?.map(|refresh| {
+                Self::Google(Google {
+                    state: state.clone(),
+                    client: settings.oauth_client(OAuthProvider::Google),
+                    hidden: hidden(settings, &account.id),
+                    account,
+                    refresh,
+                })
+            }),
+        })
     }
 }
 
@@ -786,6 +811,7 @@ impl Mailbox for Yandex {
 }
 
 struct Google {
+    state: Arc<AppState>,
     account: Account,
     // The calendar's own, kept under the calendar's key: the mail's token is never used here.
     refresh: String,
@@ -812,6 +838,7 @@ impl Mailbox for Google {
         let tokens = oauth::refresh(google, client, &self.refresh).await?;
         if !tokens.refresh_token.is_empty()
             && tokens.refresh_token != self.refresh
+            && still_google(self.state.account(&self.account.id), &self.account.email).is_ok()
             && let Err(e) = secrets::set(&calendar_key(&self.account.id), tokens.refresh_token).await
         {
             tracing::warn!(
@@ -1275,6 +1302,7 @@ mod tests {
             assert!(span.failed.is_empty());
             assert_eq!(ids(&span), ["m"]);
             assert_eq!(opened_and_asked(&a), (2, vec![1, 1, 2]));
+            assert!(!service.refused("a"));
         }
     }
 
@@ -1536,13 +1564,31 @@ mod tests {
         );
     }
 
+    // Saving a refused mailbox clears its mark, and the plugin hears of it from `account_save`:
+    // the next ask that answers finds no mark to clear.
+    #[tokio::test]
+    async fn forgetting_a_mailbox_reports_only_a_mark_of_a_refused_login_it_cleared() {
+        let service = Service::default();
+        assert!(!service.forget("a"), "a mailbox never asked");
+        let a = fake("a", vec![refused(), Err(Error::Closed)]);
+        lock(&a.script).fixed_login = true;
+        ask_once(&service, &[&a]).await;
+        assert!(service.forget("a"));
+        assert!(!service.refused("a"));
+        assert!(!service.forget("a"), "the mark is gone already");
+        ask_once(&service, &[&a]).await;
+        assert!(!service.forget("a"), "a failure other than a refused login");
+    }
+
     // The background may ask with the old password while the user saves a new one.
     #[tokio::test]
     async fn a_refusal_that_comes_after_the_mailbox_was_forgotten_marks_nothing() {
         let service = Service::default();
         let a = fake("a", vec![refused()]);
         let mailboxes = [&a];
-        let (span, ()) = tokio::join!(biased; background(&service, &mailboxes), async { service.forget("a") });
+        let (span, ()) = tokio::join!(biased; background(&service, &mailboxes), async {
+            service.forget("a");
+        });
         assert_eq!(failed(&span), ["a"]);
         assert!(!service.refused("a"));
         assert!(!service.held("a"));
@@ -1610,6 +1656,22 @@ mod tests {
         assert!(granted_to(" me@gmail.com", "me@gmail.com").is_ok());
         let other = granted_to("me@gmail.com", "someone@gmail.com").err().map(|e| e.kind);
         assert_eq!(other, Some(ErrorKind::BadRequest));
+    }
+
+    #[test]
+    fn a_grant_is_kept_only_while_its_mailbox_is_on_google_at_the_same_address() {
+        let google = signed_in(account("imap.gmail.com", false), OAuthProvider::Google);
+        let kept = still_google(Ok(google.clone()), " Me@X.test").map(|a| a.id);
+        assert_eq!(kept.ok().as_deref(), Some("a"));
+        let mut moved = google;
+        moved.email = "you@x.test".into();
+        for (now, kind) in [
+            (Err(CmdError::new(ErrorKind::NotFound, "removed")), ErrorKind::NotFound),
+            (Ok(account("imap.gmail.com", false)), ErrorKind::BadRequest),
+            (Ok(moved), ErrorKind::BadRequest),
+        ] {
+            assert_eq!(still_google(now, "me@x.test").err().map(|e| e.kind), Some(kind));
+        }
     }
 
     fn settings(own: Value) -> Settings {
