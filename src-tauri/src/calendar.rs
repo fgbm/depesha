@@ -1189,9 +1189,10 @@ async fn ask_all<M: Mailbox>(
 // not, when the new session would log in the same way: each look at the grid would cost two
 // refusals. Such a session is dropped all the same, so the next ask logs in with the password
 // kept by then. A removal whose write the server may have made (`CalendarUnconfirmed`) is not run
-// again either: a CalDAV object would meet its own change, and Exchange may have moved the
-// meeting into Deleted Items, out of the calendars. A removal that failed otherwise runs again
-// from its read. A session opened for this call is not retried.
+// again either: its read could meet what that write did (a CalDAV object put at a new version, an
+// Exchange meeting moved into Deleted Items, out of the calendars) and fail a removal that may be
+// done. A removal that failed otherwise runs again from its read. A session opened for this call
+// is not retried.
 async fn ask<M: Mailbox>(slot: &Slot<M::Session>, mailbox: &M, what: Ask<'_>) -> depesha_core::Result<Answer> {
     let mut slot = slot.lock().await;
     // Out of the slot while in use: a call dropped halfway leaves behind no session with a

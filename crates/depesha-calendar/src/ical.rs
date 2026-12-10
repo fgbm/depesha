@@ -10,7 +10,7 @@ use depesha_core::calendar::{Entry, Meeting, Participation, Wall, entries};
 use depesha_core::mailbox_tag;
 
 use crate::rule::{self, End, Until};
-use crate::{Event, Mine};
+use crate::{Event, Mine, cancelled_by};
 
 // A wall clock of an unknown offset may be anywhere from UTC-12 to UTC+14: seconds west and east.
 const WEST: i64 = 12 * 3600;
@@ -209,11 +209,8 @@ impl Object<'_> {
         let (Some((_, original)), Some(start)) = (original(id, master), naive(&one.meeting.start)) else {
             return;
         };
-        // Google numbers a moved occurrence on its own, but a letter about the repeat carries the
-        // repeat's version.
-        let sequence = master.map_or(one.sequence, |master| master.sequence);
         let id = format!("{}#{original}", self.href);
-        self.push(one, id, start, length(one), sequence, events);
+        self.push(one, id, start, length(one), version(one, master), events);
     }
 
     fn push(
@@ -229,11 +226,14 @@ impl Object<'_> {
             return;
         };
         let (start, end) = (wall_at(entry, at), wall_at(entry, end));
-        if !self.overlaps(&start, &end) {
-            return;
+        if self.overlaps(&start, &end) {
+            events.push(self.event(entry, id, start, end, sequence));
         }
+    }
+
+    fn event(&self, entry: &Entry, id: String, start: Wall, end: Wall, sequence: Option<u32>) -> Event {
         let m = &entry.meeting;
-        events.push(Event {
+        Event {
             account_id: self.account_id.to_owned(),
             id,
             change_key: None,
@@ -250,7 +250,7 @@ impl Object<'_> {
             cancelled: m.cancelled,
             calendar: None,
             sequence,
-        });
+        }
     }
 
     // A meeting of no length shows when it starts in the window.
@@ -407,6 +407,12 @@ fn key(at: NaiveDateTime, base: &Wall) -> String {
     at.format(form).to_string()
 }
 
+// The version of the override `one` of the series `master`: Google numbers a moved occurrence on
+// its own, but a letter about the repeat carries the repeat's version.
+fn version(one: &Entry, master: Option<&Entry>) -> Option<u32> {
+    master.map_or(one.sequence, |master| master.sequence)
+}
+
 // The occurrence an override replaces (its `RECURRENCE-ID` is `id`), in the wall clock of its
 // repeat, and its name there, so that the occurrence keeps its name when it moves.
 fn original(id: &Wall, master: Option<&Entry>) -> Option<(NaiveDateTime, String)> {
@@ -416,21 +422,25 @@ fn original(id: &Wall, master: Option<&Entry>) -> Option<(NaiveDateTime, String)
     }
 }
 
-// What the removal of a meeting its server cancelled does to its calendar object.
+// What the removal of a cancelled meeting does to its calendar object.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Cut {
-    // The object less the meeting, every other byte as it was.
+    // The object less what the removal takes, with the `EXDATE` it needs; every other byte as it
+    // was.
     Edit(Vec<u8>),
     Whole,
-    // The object does not say the meeting is cancelled, or cannot be edited safely.
+    // The meeting is live there, or the object cannot be edited safely.
     Refuse,
 }
 
 // Taking the meeting `key` (the part of an `Event::id` after `#`; none for the object's one
-// meeting) off the calendar object `ics`, by the `STATUS:CANCELLED` of its `VEVENT`s. An
-// occurrence cancelled alone (its override is cancelled, its series is not) leaves the object by
-// an `EXDATE`; a cancelled series, or an object all of whose meetings are cancelled, goes whole.
-pub(crate) fn cut(ics: &[u8], key: Option<&str>) -> Cut {
+// meeting) off the calendar object `ics` of the mailbox of `me`. Each `VEVENT` is held cancelled
+// or live by `cancelled_by` as the listing holds it, `letter` as there, and an occurrence without
+// an override of its own goes as its series. The object keeps every `VEVENT` held live. An
+// occurrence cancelled alone leaves by an `EXDATE`; a cancelled series leaves with its cancelled
+// overrides, and its live ones stay as they are (an object of overrides alone is valid, RFC 4791
+// §4.1). An object with nothing live left goes whole.
+pub(crate) fn cut(ics: &[u8], key: Option<&str>, me: &[String], letter: Option<u32>) -> Cut {
     let lines: Vec<&[u8]> = ics.split_inclusive(|&b| b == b'\n').collect();
     let props = unfolded(&lines);
     let blocks = meetings(&props);
@@ -439,54 +449,84 @@ pub(crate) fn cut(ics: &[u8], key: Option<&str>) -> Cut {
         .iter()
         .map(|block| Some((block, alone(&lines, &blocks, block)?)))
         .collect();
-    let Some(read) = read.filter(|read| !read.is_empty()) else {
+    let Some(read) = read else {
         return Cut::Refuse;
     };
-    if read.iter().all(|(_, e)| e.meeting.cancelled) {
-        return Cut::Whole;
+    let Some((_, first)) = read.first() else {
+        return Cut::Refuse;
+    };
+    // RFC 4791 §4.1: an object holds one meeting, and the letter is about its UID alone.
+    if read.iter().any(|(_, e)| e.meeting.uid != first.meeting.uid) {
+        return Cut::Refuse;
     }
-    let Some(key) = key else {
-        return Cut::Refuse;
+    let (masters, overrides): (Vec<_>, Vec<_>) = read.iter().partition(|(_, e)| e.recurrence_id.is_none());
+    let master = match masters.as_slice() {
+        [] => None,
+        [master] => Some(*master),
+        _ => return Cut::Refuse,
     };
-    let master_of = |one: &Entry| {
-        read.iter()
-            .find(|(_, m)| m.recurrence_id.is_none() && m.meeting.uid == one.meeting.uid)
+    let series = master.map(|(_, m)| m);
+    // Only what `cancelled_by` reads of the events counts here.
+    let listing = Object {
+        account_id: "",
+        href: "",
+        me,
+        from: i64::MIN,
+        to: i64::MAX,
     };
-    let found = read.iter().find_map(|(block, one)| {
-        let master = master_of(one);
-        let (_, name) = original(one.recurrence_id.as_ref()?, master.map(|(_, m)| m))?;
-        (name == key).then_some((*block, one, master))
+    let off = |entry: &Entry, sequence: Option<u32>| {
+        let at = entry.meeting.start.clone();
+        cancelled_by(&listing.event(entry, String::new(), at.clone(), at, sequence), letter).is_some()
+    };
+    let series_off = series.map(|m| off(m, m.sequence));
+    let overrides: Vec<(&Block, &Entry, bool)> = overrides
+        .iter()
+        .map(|(block, one)| (*block, one, off(one, version(one, series))))
+        .collect();
+    let named = key.and_then(|key| {
+        overrides.iter().find(|(_, one, _)| {
+            let name = one.recurrence_id.as_ref().and_then(|id| original(id, series));
+            name.is_some_and(|(_, name)| name == key)
+        })
     });
-    let Some((gone, one, master)) = found else {
-        // An occurrence without an override of its own is cancelled with its series.
-        let masters: Vec<&Entry> = read
-            .iter()
-            .filter(|(_, m)| m.recurrence_id.is_none())
-            .map(|(_, m)| m)
-            .collect();
-        return match masters.as_slice() {
-            [master] if master.meeting.cancelled => Cut::Whole,
-            _ => Cut::Refuse,
-        };
-    };
-    if master.is_some_and(|(_, m)| m.meeting.cancelled) {
-        return Cut::Whole;
-    }
-    if !one.meeting.cancelled {
+    let own_off = named.map_or(series_off, |(_, _, off)| Some(*off));
+    if own_off != Some(true) {
         return Cut::Refuse;
     }
-    // An override without its series leaves without an `EXDATE`: the object keeps its other
-    // meetings, which are not all cancelled.
-    let exdate = match master {
-        Some((master, _)) => match exdate(&lines, &props, master, gone) {
-            Some(exdate) => Some(exdate),
-            None => return Cut::Refuse,
-        },
-        None => None,
+    if series_off.unwrap_or(true) && overrides.iter().all(|(_, _, off)| *off) {
+        return Cut::Whole;
+    }
+    let (gone, exdate) = match (master, series_off) {
+        (Some((block, _)), Some(true)) => {
+            // A range would refer to a series that is no longer there.
+            if overrides.iter().any(|(b, _, off)| !off && ranged(&props, b)) {
+                return Cut::Refuse;
+            }
+            let cancelled = overrides.iter().filter(|(_, _, off)| *off).map(|(b, _, _)| *b);
+            (std::iter::once(*block).chain(cancelled).collect(), None)
+        }
+        _ => {
+            let Some((gone, _, _)) = named else {
+                return Cut::Refuse;
+            };
+            let exdate = match master {
+                Some((master, _)) => match exdate(&lines, &props, master, gone) {
+                    Some(exdate) => Some(exdate),
+                    None => return Cut::Refuse,
+                },
+                None => None,
+            };
+            (vec![*gone], exdate)
+        }
     };
-    let mut out = Vec::with_capacity(ics.len() + 80);
+    Cut::Edit(rewritten(&lines, &gone, exdate))
+}
+
+// The object without the physical lines of `gone`, with `exdate` after its line.
+fn rewritten(lines: &[&[u8]], gone: &[&Block], exdate: Option<(usize, String)>) -> Vec<u8> {
+    let mut out = Vec::with_capacity(lines.iter().map(|line| line.len()).sum::<usize>() + 80);
     for (n, line) in lines.iter().enumerate() {
-        if !(gone.first..=gone.last).contains(&n) {
+        if !gone.iter().any(|b| (b.first..=b.last).contains(&n)) {
             out.extend_from_slice(line);
         }
         if let Some((after, text)) = &exdate
@@ -495,7 +535,7 @@ pub(crate) fn cut(ics: &[u8], key: Option<&str>) -> Cut {
             out.extend_from_slice(text.as_bytes());
         }
     }
-    Cut::Edit(out)
+    out
 }
 
 // A line as RFC 5545 means it: the physical lines it spans, and its text with the folds undone.
@@ -585,27 +625,21 @@ fn alone(lines: &[&[u8]], blocks: &[Block], block: &Block) -> Option<Entry> {
 // `master`, and the physical line it goes after: the last of the series' `DTSTART`. It copies the
 // parameters and the value of the override's `RECURRENCE-ID`: a value rebuilt from the wall
 // clock would lose its seconds, and its zone where the file has no `VTIMEZONE` for it. None for
-// an override of this occurrence and those after it (`RANGE=THISANDFUTURE`).
+// an override of a range of occurrences (`RANGE`), and for a `RECURRENCE-ID` of another value
+// type than the series' `DTSTART`, a date against a time: RFC 5545 §3.8.4.4 forbids it, and an
+// `EXDATE` of its value would leave out no occurrence.
 fn exdate(lines: &[&[u8]], props: &[Prop], master: &Block, gone: &Block) -> Option<(usize, String)> {
-    let own = |block: &Block, wanted: &str| {
-        block
-            .props
-            .iter()
-            .filter_map(|&n| props.get(n))
-            .find(|p| name(&p.text).eq_ignore_ascii_case(wanted))
-    };
-    let start = own(master, "DTSTART")?;
-    let (head, value) = head_and_value(&own(gone, "RECURRENCE-ID")?.text)?;
-    let mut params = String::new();
-    for param in params_of(head).into_iter().filter(|p| !p.trim().is_empty()) {
-        let (key, given) = param.split_once('=').unwrap_or((param, ""));
-        if !key.trim().eq_ignore_ascii_case("RANGE") {
-            params.push(';');
-            params.push_str(param);
-        } else if given.trim().eq_ignore_ascii_case("THISANDFUTURE") {
-            return None;
-        }
+    let start = own(props, master, "DTSTART")?;
+    let (head, value) = head_and_value(&own(props, gone, "RECURRENCE-ID")?.text)?;
+    let (_, from) = head_and_value(&start.text)?;
+    if has_range(head) || is_date(from) != is_date(value) {
+        return None;
     }
+    let params: String = params_of(head)
+        .into_iter()
+        .filter(|p| !p.trim().is_empty())
+        .map(|p| format!(";{p}"))
+        .collect();
     let ending = if lines.get(start.last)?.ends_with(b"\r\n") {
         "\r\n"
     } else {
@@ -613,6 +647,37 @@ fn exdate(lines: &[&[u8]], props: &[Prop], master: &Block, gone: &Block) -> Opti
     };
     let line = format!("EXDATE{params}:{}", value.trim());
     Some((start.last, folded(&line, ending)))
+}
+
+// The property `wanted` of the `VEVENT` `block` itself.
+fn own<'p>(props: &'p [Prop], block: &Block, wanted: &str) -> Option<&'p Prop> {
+    block
+        .props
+        .iter()
+        .filter_map(|&n| props.get(n))
+        .find(|p| name(&p.text).eq_ignore_ascii_case(wanted))
+}
+
+// Whether the override `block` replaces a range of occurrences.
+fn ranged(props: &[Prop], block: &Block) -> bool {
+    own(props, block, "RECURRENCE-ID")
+        .and_then(|p| head_and_value(&p.text))
+        .is_some_and(|(head, _)| has_range(head))
+}
+
+fn has_range(head: &str) -> bool {
+    params_of(head).into_iter().any(|p| {
+        p.split('=')
+            .next()
+            .unwrap_or_default()
+            .trim()
+            .eq_ignore_ascii_case("RANGE")
+    })
+}
+
+// RFC 5545 §3.3.4 and §3.3.5: only a date-time holds a time, after a `T`.
+fn is_date(value: &str) -> bool {
+    !value.trim().contains(['T', 't'])
 }
 
 // The parameters of a property's head, split at each `;` outside a quoted value.
@@ -691,4 +756,112 @@ fn bounds(wall: &Wall) -> Option<(i64, i64)> {
         Some(offset) => (at - i64::from(offset), at - i64::from(offset)),
         None => (at - EAST, at + WEST),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const OFF: &str = "STATUS:CANCELLED\r\n";
+
+    fn vevent(props: &str) -> String {
+        format!("BEGIN:VEVENT\r\nUID:u@example.org\r\nORGANIZER:mailto:boss@example.org\r\n{props}END:VEVENT\r\n")
+    }
+
+    fn object(parts: &[&str]) -> String {
+        format!("BEGIN:VCALENDAR\r\nVERSION:2.0\r\n{}END:VCALENDAR\r\n", parts.concat())
+    }
+
+    /// Mondays at 07:00 UTC from December 7.
+    fn series(more: &str) -> String {
+        vevent(&format!(
+            "DTSTART:20261207T070000Z\r\nDTEND:20261207T080000Z\r\nRRULE:FREQ=WEEKLY\r\n{more}"
+        ))
+    }
+
+    /// The occurrence of December `day` of `series`, moved two hours on.
+    fn replaced(day: u32, more: &str) -> String {
+        vevent(&format!(
+            "RECURRENCE-ID:202612{day:02}T070000Z\r\nDTSTART:202612{day:02}T090000Z\r\nDTEND:202612{day:02}T100000Z\r\n{more}"
+        ))
+    }
+
+    fn cut_of(ics: &str, key: &str, letter: Option<u32>) -> Cut {
+        cut(ics.as_bytes(), Some(key), &["me@example.org".to_owned()], letter)
+    }
+
+    fn edit(parts: &[&str]) -> Cut {
+        Cut::Edit(object(parts).into_bytes())
+    }
+
+    #[test]
+    fn a_cancelled_series_goes_with_its_cancelled_overrides_and_leaves_its_live_ones() {
+        let (gone, live) = (replaced(14, OFF), replaced(21, ""));
+        let ics = object(&[&series(OFF), &gone, &live]);
+        for key in ["20261214T070000Z", "20261207T070000Z"] {
+            assert_eq!(cut_of(&ics, key, None), edit(&[&live]), "{key}");
+        }
+        let all = object(&[&series(OFF), &gone, &replaced(21, OFF)]);
+        assert_eq!(cut_of(&all, "20261221T070000Z", None), Cut::Whole);
+    }
+
+    #[test]
+    fn an_occurrence_cancelled_alone_takes_its_override_alone() {
+        let (moved, other) = (replaced(21, ""), replaced(28, OFF));
+        let ics = object(&[&series(""), &replaced(14, OFF), &moved, &other]);
+        let left = series("").replacen("DTEND", "EXDATE:20261214T070000Z\r\nDTEND", 1);
+        assert_eq!(cut_of(&ics, "20261214T070000Z", None), edit(&[&left, &moved, &other]));
+        let alone = object(&[&replaced(14, OFF), &moved]);
+        assert_eq!(cut_of(&alone, "20261214T070000Z", None), edit(&[&moved]));
+    }
+
+    #[test]
+    fn a_live_meeting_is_refused() {
+        let ics = object(&[&series(""), &replaced(14, OFF)]);
+        assert_eq!(cut_of(&ics, "20261221T070000Z", None), Cut::Refuse);
+        let ics = object(&[&series(OFF), &replaced(14, "")]);
+        assert_eq!(cut_of(&ics, "20261214T070000Z", None), Cut::Refuse);
+    }
+
+    #[test]
+    fn an_object_of_two_uids_or_two_series_is_refused() {
+        let other = series(OFF).replace("UID:u@", "UID:v@");
+        let key = "20261214T070000Z";
+        assert_eq!(cut_of(&object(&[&series(OFF), &other]), key, None), Cut::Refuse);
+        assert_eq!(cut_of(&object(&[&series(OFF), &series(OFF)]), key, None), Cut::Refuse);
+    }
+
+    /// With its series in the object an override is held at the series' version, as the listing
+    /// holds it; alone, at its own.
+    #[test]
+    fn a_letter_cancels_the_versions_it_covers_as_the_listing_holds_them() {
+        let ics = object(&[&series("SEQUENCE:1\r\n"), &replaced(21, "SEQUENCE:3\r\n")]);
+        assert_eq!(cut_of(&ics, "20261214T070000Z", Some(2)), Cut::Whole);
+        assert_eq!(cut_of(&ics, "20261214T070000Z", Some(0)), Cut::Refuse);
+        let (older, newer) = (replaced(14, "SEQUENCE:1\r\n"), replaced(21, "SEQUENCE:3\r\n"));
+        let ics = object(&[&older, &newer]);
+        assert_eq!(cut_of(&ics, "20261214T070000Z", Some(2)), edit(&[&newer]));
+        assert_eq!(cut_of(&ics, "20261221T070000Z", Some(2)), Cut::Refuse);
+    }
+
+    #[test]
+    fn an_override_of_a_range_is_refused() {
+        for range in ["THISANDFUTURE", "THISANDPRIOR"] {
+            let ranged =
+                |day, more| replaced(day, more).replace("RECURRENCE-ID:", &format!("RECURRENCE-ID;RANGE={range}:"));
+            let gone = object(&[&series(""), &ranged(14, OFF)]);
+            assert_eq!(cut_of(&gone, "20261214T070000Z", None), Cut::Refuse, "{range}");
+            let kept = object(&[&series(OFF), &ranged(21, "")]);
+            assert_eq!(cut_of(&kept, "20261214T070000Z", None), Cut::Refuse, "{range}");
+        }
+    }
+
+    #[test]
+    fn an_override_named_by_another_value_type_than_its_series_is_refused() {
+        let gone = replaced(14, OFF).replace("RECURRENCE-ID:20261214T070000Z", "RECURRENCE-ID;VALUE=DATE:20261214");
+        assert_eq!(
+            cut_of(&object(&[&series(""), &gone]), "20261214T070000Z", None),
+            Cut::Refuse
+        );
+    }
 }

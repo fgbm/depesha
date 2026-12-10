@@ -8,7 +8,7 @@ use roxmltree::{Document, Node};
 use serde::Serialize;
 
 use crate::ical::{Cut, cut, event_of};
-use crate::{CancelledBy, Event, cancelled_by, events_in};
+use crate::{Event, cancelled_by, events_in};
 
 /// Yandex Calendar: the user is the full address, the password an app password of the «Calendar» kind.
 pub const YANDEX: &str = "https://caldav.yandex.ru/";
@@ -68,6 +68,7 @@ pub struct Found {
     key: Option<String>,
     etag: Option<String>,
     ics: Vec<u8>,
+    me: Vec<String>,
 }
 
 /// A session with the server under one base URL, over one connection that is opened again once it breaks.
@@ -258,6 +259,9 @@ impl CalDav {
         {
             return Err(Error::Said(Say::CalendarChanged));
         }
+        // A server may answer a GET without an ETag: the write then holds to the version the
+        // plugin saw.
+        let etag = etag.or_else(|| version.map(str::to_owned));
         let ics = resp.body.to_vec();
         let event = event_of(&String::from_utf8_lossy(&ics), account_id, href, me, key)
             .ok_or(Error::Said(Say::CalendarChanged))?;
@@ -271,22 +275,23 @@ impl CalDav {
             key: key.map(str::to_owned),
             etag,
             ics,
+            me: me.to_vec(),
         }))
     }
 
     /// Takes the meeting `found` off the server when [`cancelled_by`] holds it cancelled, at the
-    /// version it was read at; `letter` is as there. An occurrence its server cancelled alone (its
-    /// overriding `VEVENT` is `STATUS:CANCELLED`, its series is not) leaves its series by an
-    /// `EXDATE`; a meeting or series cancelled whole takes its object with it. A meeting held live
-    /// is [`Say::CalendarChanged`]. An object gone already is no error.
+    /// version it was read at; `letter` is as there. A meeting held live is
+    /// [`Say::CalendarChanged`]. The object keeps every `VEVENT` the listing holds live: an
+    /// occurrence cancelled alone (its overriding `VEVENT` is, its series is not) leaves its series
+    /// by an `EXDATE`; a cancelled series leaves with its cancelled overrides, and its live ones
+    /// stay as they are; an object with nothing live left is deleted. `VEVENT`s of more than one
+    /// UID in one object are refused, and an object gone already is no error.
     pub async fn remove(&mut self, found: Found, letter: Option<u32>) -> Result<()> {
-        let cut = match cancelled_by(&found.event, letter) {
-            None => return Err(Error::Said(Say::CalendarChanged)),
-            Some(CancelledBy::Letter) => Cut::Whole,
-            Some(CancelledBy::Server) => cut(&found.ics, found.key.as_deref()),
-        };
+        if cancelled_by(&found.event, letter).is_none() {
+            return Err(Error::Said(Say::CalendarChanged));
+        }
         let version = found.etag.as_deref();
-        match cut {
+        match cut(&found.ics, found.key.as_deref(), &found.me, letter) {
             Cut::Edit(ics) => self.put(&found.path, version, ics).await,
             Cut::Whole => self.delete(&found.path, version).await,
             Cut::Refuse => Err(Error::Protocol(
@@ -503,8 +508,13 @@ impl CalDav {
 
 // Directly inside the collection `calendar`, as a calendar object is. Compared decoded: a server
 // may write `@` in one href and `%40` in another. Dots that `resolve` left encoded would name the
-// collection or its parent once the server decodes them, and a server may read `\` as `/`.
+// collection or its parent once the server decodes them, and a server may read `\` as `/`. A raw
+// `?` starts a query and a raw `;` parameters a server may cut off the path: either could make
+// the request reach the collection.
 fn holds(calendar: &str, path: &str) -> bool {
+    if path.contains(['?', ';']) {
+        return false;
+    }
     let path = decoded(path);
     !path.contains('\\')
         && path

@@ -135,7 +135,7 @@ function getItem(body, folders) {
       if (!found) return err("GetItem", "ErrorItemNotFound");
       const { m, folder } = found;
       const item = removal
-        ? calendarItem(m, `<t:ParentFolderId Id="${folder.id}" ChangeKey="AQ"/><t:CalendarItemType>${m.type ?? "Single"}</t:CalendarItemType>`)
+        ? calendarItem(m, `<t:ParentFolderId Id="${esc(folder.id)}" ChangeKey="AQ"/><t:CalendarItemType>${m.type ?? "Single"}</t:CalendarItemType>`)
         : `<t:CalendarItem><t:ItemId Id="${esc(m.id)}" ChangeKey="DwAAAB"/><t:Body BodyType="Text">${esc(m.body ?? BODIES[m.location] ?? "")}</t:Body></t:CalendarItem>`;
       return ok("GetItem", `<m:Items>${item}</m:Items>`);
     })
