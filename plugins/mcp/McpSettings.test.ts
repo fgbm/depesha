@@ -331,7 +331,7 @@ describe("the right to the mailboxes", () => {
     const group = document.querySelector<HTMLElement>('[role="group"][aria-labelledby="mcp-danger"]')!;
     expect([...group.querySelectorAll('[role="switch"]')].at(-1)).toBe(right("mailboxes"));
     expect([right("mailboxes").getAttribute("aria-label"), right("mailboxes").getAttribute("aria-checked")]).toEqual(["Ящики", "false"]);
-    expect(document.getElementById("mcp-right-mailboxes")?.textContent).toBe("Добавлять, править и удалять ящики. Удаление — с вопросом.");
+    expect(document.getElementById("mcp-right-mailboxes")?.textContent).toBe("Добавлять, править и удалять ящики. Удаление и смена сервера — с вопросом.");
   });
 
   it("needs no other group, and is in the warning colour in the summary", async () => {

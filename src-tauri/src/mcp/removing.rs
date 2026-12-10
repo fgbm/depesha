@@ -39,8 +39,8 @@ trait Desk: Sync {
     fn tell(&self, set: Value);
     // `mcp-unmade` to the main window: the person's yes came to nothing.
     fn unmade(&self, client: &Grant, email: &str);
-    // The window's error toast: the mailbox is out of Depesha, but its password stayed in the keyring.
-    fn password_left(&self, email: &str);
+    // `app-error`: the windows' error toast.
+    fn error(&self, message: String);
 }
 
 struct Live(Arc<AppState>);
@@ -101,11 +101,7 @@ impl Desk for Live {
         self.0.emit_main("mcp-unmade", word);
     }
 
-    fn password_left(&self, email: &str) {
-        let message = tr!(
-            "{email} was removed, but its sign-in stayed in the keyring",
-            "Ящик {email} удалён, но данные входа остались в связке ключей"
-        );
+    fn error(&self, message: String) {
         self.0.emit("app-error", json!({ "message": message }));
     }
 }
@@ -169,11 +165,15 @@ async fn remove(
     }
     // A removal that fails after the mailbox left the config has removed it all the same.
     if desk.email(account_id).is_some() {
+        desk.error(tr!("Could not remove {email}", "Не удалось удалить ящик {email}"));
         return Err(refused(NOT_REMOVED));
     }
     // The keyring is the removal's last step, so a failure after the config left the password there.
     if failed.is_some() {
-        desk.password_left(&email);
+        desk.error(tr!(
+            "{email} was removed, but its sign-in stayed in the keyring",
+            "Ящик {email} удалён, но данные входа остались в связке ключей"
+        ));
     }
     let note = SetNote::MailboxRemoved { mailbox: email.clone() };
     desk.tell(event(&note, &client.client_name, None));
@@ -206,6 +206,7 @@ mod tests {
     use super::*;
     use crate::config::Config;
     use crate::error::CmdError;
+    use crate::lang::{self, Lang};
 
     type Meanwhile = Box<dyn Fn(&mut Config) + Send + Sync>;
 
@@ -223,7 +224,7 @@ mod tests {
         removed: Mutex<Vec<String>>,
         told: Mutex<Vec<Value>>,
         unmade: Mutex<Vec<String>>,
-        left: Mutex<Vec<String>>,
+        errors: Mutex<Vec<String>>,
     }
 
     impl Desk for Fake {
@@ -273,8 +274,8 @@ mod tests {
             self.unmade.lock().unwrap().push(email.to_owned());
         }
 
-        fn password_left(&self, email: &str) {
-            self.left.lock().unwrap().push(email.to_owned());
+        fn error(&self, message: String) {
+            self.errors.lock().unwrap().push(message);
         }
     }
 
@@ -326,7 +327,7 @@ mod tests {
             removed: Mutex::new(Vec::new()),
             told: Mutex::new(Vec::new()),
             unmade: Mutex::new(Vec::new()),
-            left: Mutex::new(Vec::new()),
+            errors: Mutex::new(Vec::new()),
         }
     }
 
@@ -337,7 +338,7 @@ mod tests {
     fn nothing_removed(fake: &Fake) {
         assert!(fake.removed.lock().unwrap().is_empty());
         assert!(fake.told.lock().unwrap().is_empty());
-        assert!(fake.left.lock().unwrap().is_empty());
+        assert!(fake.errors.lock().unwrap().is_empty());
         assert!(fake.email("a").is_some());
     }
 
@@ -367,7 +368,7 @@ mod tests {
             *fake.told.lock().unwrap(),
             [json!({ "what": "mailbox_removed", "mailbox": "a@x.test", "action": null, "client": "Agent" })]
         );
-        assert!(fake.left.lock().unwrap().is_empty() && fake.unmade.lock().unwrap().is_empty());
+        assert!(fake.errors.lock().unwrap().is_empty() && fake.unmade.lock().unwrap().is_empty());
     }
 
     #[tokio::test]
@@ -429,20 +430,32 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_removal_that_fails_before_the_config_tells_nothing() {
-        let mut fake = fake(Answer::Allowed);
-        fake.fails = true;
-        assert_eq!(removing(&fake, &agent()).await, Err(refused(NOT_REMOVED)));
-        nothing_removed(&fake);
+    async fn a_removal_that_fails_before_the_config_is_shown_to_the_user_too() {
+        for (language, shown) in [
+            (Lang::Ru, "Не удалось удалить ящик a@x.test"),
+            (Lang::En, "Could not remove a@x.test"),
+        ] {
+            lang::pin(language);
+            let mut fake = fake(Answer::Allowed);
+            fake.fails = true;
+            assert_eq!(removing(&fake, &agent()).await, Err(refused(NOT_REMOVED)));
+            assert!(fake.removed.lock().unwrap().is_empty() && fake.told.lock().unwrap().is_empty());
+            assert!(fake.email("a").is_some());
+            assert_eq!(*fake.errors.lock().unwrap(), [shown]);
+        }
     }
 
     #[tokio::test]
     async fn a_removal_that_fails_after_the_config_is_done_and_tells_the_user_of_the_password_left() {
+        lang::pin(Lang::En);
         let mut fake = fake(Answer::Allowed);
         fake.fails_after = true;
         assert_eq!(removing(&fake, &agent()).await, Ok("a@x.test".to_owned()));
         assert_eq!(fake.email("a"), None);
         assert_eq!(fake.told.lock().unwrap().len(), 1);
-        assert_eq!(*fake.left.lock().unwrap(), ["a@x.test"]);
+        assert_eq!(
+            *fake.errors.lock().unwrap(),
+            ["a@x.test was removed, but its sign-in stayed in the keyring"]
+        );
     }
 }

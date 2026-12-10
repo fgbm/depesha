@@ -243,8 +243,8 @@ export const S = {
   },
   rightMailboxes: { en: "Mailboxes", ru: "Ящики" },
   rightMailboxesNote: {
-    en: "Add, edit and remove mailboxes. Removal asks you first.",
-    ru: "Добавлять, править и удалять ящики. Удаление — с вопросом.",
+    en: "Add, edit and remove mailboxes. Removal and a server change ask you first.",
+    ru: "Добавлять, править и удалять ящики. Удаление и смена сервера — с вопросом.",
   },
   closed: {
     en: "Always closed: the agent does not see “Spam” and “Trash”, does not read saved passwords and tokens, and does not change the rights of agents.",

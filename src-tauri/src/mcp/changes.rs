@@ -57,11 +57,12 @@ pub(super) enum Undoable {
         before: Rule,
         after: Rule,
     },
-    // The command's entry of `keybindings.custom`; `None` is no entry.
+    // The command's entry of `keybindings.custom` before the change, `None` for no entry, and all of
+    // `keybindings.custom` right after it.
     Keys {
         command: String,
         before: Option<Vec<String>>,
-        after: Option<Vec<String>>,
+        after: BTreeMap<String, Vec<String>>,
     },
     // Only the own fields the agent changed.
     Mailbox {

@@ -116,6 +116,15 @@ fn refusal(why: KeysNotDone, command: &str, title: &str) -> String {
     format!("{why} {NOTHING_CHANGED}")
 }
 
+// A refusal of the list read on the way to a change; the host's refusal of the right already says nothing changed.
+fn unchanged(why: String) -> String {
+    if why.ends_with(NOTHING_CHANGED) {
+        why
+    } else {
+        format!("{why} {NOTHING_CHANGED}")
+    }
+}
+
 fn limited(args: &ChangeKeysArgs) -> Result<(), String> {
     let count = args.command.chars().count();
     if count == 0 || count > COMMAND_MOST {
@@ -142,7 +151,7 @@ impl Env {
 
     pub async fn change_keys(&self, args: ChangeKeysArgs) -> Out {
         limited(&args)?;
-        let commands = self.host.keys(&self.grant).await?;
+        let commands = self.host.keys(&self.grant).await.map_err(unchanged)?;
         let Some(found) = commands.iter().find(|c| c.id == args.command) else {
             return Err(refusal(KeysNotDone::Unknown, &args.command, ""));
         };

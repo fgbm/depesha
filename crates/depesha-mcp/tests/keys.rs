@@ -80,7 +80,30 @@ async fn the_limits_are_refused_without_asking_the_host() {
     }
     assert!(fake.key_changes.lock().unwrap().is_empty());
     let longest = json!({ "command": "x".repeat(100), "keys": ["a", "b", "c", "x".repeat(40)] });
-    assert_eq!(change(&server, &longest).await.text, SILENT);
+    assert_eq!(
+        change(&server, &longest).await.text,
+        format!("{SILENT} Nothing was changed.")
+    );
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn a_change_the_window_does_not_list_for_says_nothing_was_changed() {
+    let fake = Fake::settings(&["a"]);
+    let server = start(&fake).await;
+    let unreadable = "The answer of Depesha's main window could not be read.";
+    let no_right = "The settings need their own right. Nothing was changed.";
+    for (listed, refusal) in [
+        (SILENT.to_owned(), format!("{SILENT} Nothing was changed.")),
+        (unreadable.to_owned(), format!("{unreadable} Nothing was changed.")),
+        (no_right.to_owned(), no_right.to_owned()),
+    ] {
+        *fake.key_list.lock().unwrap() = Err(listed);
+        let said = change(&server, &json!({ "command": "core.reply", "keys": ["q"] })).await;
+        assert!(said.error, "{refusal}");
+        assert_eq!(said.text, refusal);
+    }
+    assert!(fake.key_changes.lock().unwrap().is_empty());
     server.stop().await;
 }
 
@@ -252,8 +275,10 @@ async fn each_refusal_of_the_window_is_worded_for_the_agent() {
         ),
         (
             "core.reply",
-            KeysNotDone::Refused("The keys changed meanwhile. Call read_keys and try again.".into()),
-            "The keys changed meanwhile. Call read_keys and try again.",
+            KeysNotDone::Refused(
+                "The keys changed meanwhile. Call read_keys and try again. Nothing was changed.".into(),
+            ),
+            "The keys changed meanwhile. Call read_keys and try again. Nothing was changed.",
         ),
     ] {
         *fake.keys_done.lock().unwrap() = Some(Err(why));

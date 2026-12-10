@@ -27,11 +27,15 @@ const ASKS_MAX: usize = 100;
 const SILENT: &str =
     "Depesha's main window did not answer. Keys can be read and changed while Depesha runs with its window.";
 const UNREADABLE: &str = "The answer of Depesha's main window could not be read.";
-const CHANGED_MEANWHILE: &str = "The keys changed meanwhile. Call read_keys and try again.";
+const CHANGED_MEANWHILE: &str = "The keys changed meanwhile. Call read_keys and try again. Nothing was changed.";
 const NOT_SAVED: &str = "The keys could not be saved. Nothing was changed.";
+const NOTHING_CHANGED: &str = "Nothing was changed.";
 
 // A command's entry of `keybindings.custom`; `None` is no entry, which gives it its default keys.
 type Entry = Option<Vec<String>>;
+
+// `keybindings.custom`: the user's keys by command.
+type Custom = BTreeMap<String, Vec<String>>;
 
 // The calls waiting for the window, by the number of their question; a late answer finds no one.
 pub type Asks = Mutex<BTreeMap<u64, oneshot::Sender<Value>>>;
@@ -71,7 +75,7 @@ struct Fit {
     #[serde(deserialize_with = "Option::deserialize")]
     entry: Entry,
     // The user's keys the window checked against.
-    base: BTreeMap<String, Vec<String>>,
+    base: Custom,
 }
 
 fn window_ask(ask: u64, op: &Op<'_>) -> Value {
@@ -142,8 +146,14 @@ fn verdict(check: Check) -> Result<Fit, KeysNotDone> {
             other,
             other_title,
         },
-        Check::Unknown(false) | Check::Locked(false) => KeysNotDone::Refused(UNREADABLE.to_owned()),
+        Check::Unknown(false) | Check::Locked(false) => KeysNotDone::Refused(format!("{UNREADABLE} {NOTHING_CHANGED}")),
     })
+}
+
+// A change refused says nothing was changed; `read_keys` gives the same reasons without it.
+fn checked(answer: Option<Value>) -> Result<Fit, KeysNotDone> {
+    let check = read(answer).map_err(|why| format!("{why} {NOTHING_CHANGED}"))?;
+    verdict(check)
 }
 
 pub(super) async fn list(app: AppHandle, client: Grant) -> Result<Vec<KeyInfo>, String> {
@@ -171,7 +181,7 @@ async fn change_now(app: AppHandle, client: Grant, change: KeysChange) -> Result
         command: &change.command,
         keys: &change.keys,
     };
-    let fit = verdict(read(ask(&state, &op).await)?)?;
+    let fit = checked(ask(&state, &op).await)?;
     // The config is written off the async threads.
     tauri::async_runtime::spawn_blocking(move || save(&state, &client, &change, fit))
         .await
@@ -182,18 +192,18 @@ fn save(state: &AppState, client: &Grant, change: &KeysChange, fit: Fit) -> Resu
     if !still_member(state, client) {
         return Err(REVOKED.to_owned().into());
     }
-    let Some(before) = put_in(&state.config, &state.config_path, &change.command, &fit)? else {
+    let Some((before, after)) = put_in(&state.config, &state.config_path, &change.command, &fit)? else {
         return Ok(KeysDone {
             action: None,
             keys: fit.keys,
         });
     };
-    let (done, told) = settle(&mut lock(&state.mcp.undos), client, change, before, fit);
+    let (done, told) = settle(&mut lock(&state.mcp.undos), client, change, (before, after), fit);
     told.tell(state);
     Ok(done)
 }
 
-fn set_entry(custom: &mut BTreeMap<String, Vec<String>>, command: &str, entry: Entry) {
+fn set_entry(custom: &mut Custom, command: &str, entry: Entry) {
     match entry {
         Some(keys) => {
             custom.insert(command.to_owned(), keys);
@@ -205,8 +215,8 @@ fn set_entry(custom: &mut BTreeMap<String, Vec<String>>, command: &str, entry: E
 }
 
 // The window found the keys free among the user's keys `fit.base`: they stay free only while those are the same.
-// Answers the entry before, or `None` when the command already has `fit.entry`.
-fn put(settings: &mut Settings, command: &str, fit: &Fit) -> Result<Option<Entry>, &'static str> {
+// Answers the entry before and the user's keys after, or `None` when the command already has `fit.entry`.
+fn put(settings: &mut Settings, command: &str, fit: &Fit) -> Result<Option<(Entry, Custom)>, &'static str> {
     let custom = &mut settings.keybindings.custom;
     if *custom != fit.base {
         return Err(CHANGED_MEANWHILE);
@@ -216,11 +226,11 @@ fn put(settings: &mut Settings, command: &str, fit: &Fit) -> Result<Option<Entry
         return Ok(None);
     }
     set_entry(custom, command, fit.entry.clone());
-    Ok(Some(before))
+    Ok(Some((before, custom.clone())))
 }
 
 // Under the lock of the config, which is written only when the entry changes.
-fn put_in(config: &Mutex<Config>, path: &Path, command: &str, fit: &Fit) -> Result<Option<Entry>, String> {
+fn put_in(config: &Mutex<Config>, path: &Path, command: &str, fit: &Fit) -> Result<Option<(Entry, Custom)>, String> {
     let mut outcome = Ok(None);
     let saved = update_locked(config, path, |settings| {
         outcome = put(settings, command, fit);
@@ -229,24 +239,30 @@ fn put_in(config: &Mutex<Config>, path: &Path, command: &str, fit: &Fit) -> Resu
             _ => Err(CmdError::new(ErrorKind::Other, "nothing to write")),
         }
     });
-    let before = outcome.map_err(str::to_owned)?;
-    if before.is_some()
+    let done = outcome.map_err(str::to_owned)?;
+    if done.is_some()
         && let Err(e) = saved
     {
         tracing::debug!(error = %e, "mcp: the keys were not saved");
         return Err(NOT_SAVED.to_owned());
     }
-    Ok(before)
+    Ok(done)
 }
 
 // Keeps the undo of a change and words what the windows are told.
-fn settle(undos: &mut Undos, client: &Grant, change: &KeysChange, before: Entry, fit: Fit) -> (KeysDone, Told) {
+fn settle(
+    undos: &mut Undos,
+    client: &Grant,
+    change: &KeysChange,
+    (before, after): (Entry, Custom),
+    fit: Fit,
+) -> (KeysDone, Told) {
     let action = undos.push(
         &client.client_id,
         Undoable::Keys {
             command: change.command.clone(),
             before,
-            after: fit.entry,
+            after,
         },
     );
     let note = SetNote::Keys {
@@ -265,8 +281,9 @@ fn settle(undos: &mut Undos, client: &Grant, change: &KeysChange, before: Entry,
     (done, told)
 }
 
-// The entry goes back only while it is still as the agent set it.
-pub(super) fn restore(state: &AppState, command: &str, before: &Entry, after: &Entry) -> Result<(), NotUndone> {
+// The entry goes back only while all the user's keys are as the agent left them: a change since may have given the
+// entry's old keys to another command.
+pub(super) fn restore(state: &AppState, command: &str, before: &Entry, after: &Custom) -> Result<(), NotUndone> {
     restore_in(&state.config, &state.config_path, command, before, after)?;
     state.emit("settings-changed", json!({}));
     Ok(())
@@ -277,12 +294,12 @@ fn restore_in(
     path: &Path,
     command: &str,
     before: &Entry,
-    after: &Entry,
+    after: &Custom,
 ) -> Result<(), NotUndone> {
     let mut still = false;
     let saved = update_locked(config, path, |settings| {
         let custom = &mut settings.keybindings.custom;
-        still = custom.get(command) == after.as_ref();
+        still = *custom == *after;
         if !still {
             return Err(CmdError::new(ErrorKind::Other, "nothing was put back"));
         }
@@ -316,7 +333,7 @@ mod tests {
         list.iter().map(|k| (*k).to_owned()).collect()
     }
 
-    fn custom(entries: &[(&str, &[&str])]) -> BTreeMap<String, Vec<String>> {
+    fn custom(entries: &[(&str, &[&str])]) -> Custom {
         entries
             .iter()
             .map(|(id, list)| ((*id).to_owned(), keys(list)))
@@ -455,10 +472,38 @@ mod tests {
                 "{answer}"
             );
         }
-        let unread = |answer| verdict(read::<Check>(Some(answer)).unwrap()).err();
+    }
+
+    #[test]
+    fn each_refusal_of_a_change_says_nothing_was_changed() {
+        let refused = |why: &str| Err(KeysNotDone::Refused(why.to_owned()));
         assert_eq!(
-            unread(json!({ "unknown": false })),
-            Some(KeysNotDone::Refused(UNREADABLE.to_owned()))
+            checked(None),
+            refused(
+                "Depesha's main window did not answer. Keys can be read and changed while Depesha runs with its \
+                 window. Nothing was changed."
+            )
+        );
+        for answer in [json!("ok"), json!({ "unknown": false }), json!({ "locked": false })] {
+            assert_eq!(
+                checked(Some(answer.clone())),
+                refused("The answer of Depesha's main window could not be read. Nothing was changed."),
+                "{answer}"
+            );
+        }
+        let mut settings = settings_with(&[("core.reply", &["q"])]);
+        assert_eq!(
+            put(&mut settings, "core.archive", &fit(&["g"], Some(&["g"]), &[])),
+            Err("The keys changed meanwhile. Call read_keys and try again. Nothing was changed.")
+        );
+        assert_eq!(
+            read::<Vec<KeyInfo>>(None),
+            Err("Depesha's main window did not answer. Keys can be read and changed while Depesha runs with its window."
+                .to_owned())
+        );
+        assert_eq!(
+            read::<Vec<KeyInfo>>(Some(json!("ok"))),
+            Err("The answer of Depesha's main window could not be read.".to_owned())
         );
     }
 
@@ -514,13 +559,11 @@ mod tests {
         let dir = Dir::new("written");
         let config = config_with(&[("core.reply", &["q"])]);
         let wanted = fit(&["g"], Some(&["g"]), &[("core.reply", &["q"])]);
-        let before = put_in(&config, &dir.path(), "core.archive", &wanted).unwrap();
-        assert_eq!(before, Some(None));
+        let after = custom(&[("core.reply", &["q"]), ("core.archive", &["g"])]);
+        let done = put_in(&config, &dir.path(), "core.archive", &wanted).unwrap();
+        assert_eq!(done, Some((None, after.clone())));
         let written = config::load(&dir.path());
-        assert_eq!(
-            written.settings.keybindings.custom,
-            custom(&[("core.reply", &["q"]), ("core.archive", &["g"])])
-        );
+        assert_eq!(written.settings.keybindings.custom, after);
         assert_eq!(lock(&config).settings, written.settings);
 
         let mut undos = Undos::default();
@@ -528,7 +571,7 @@ mod tests {
             &mut undos,
             &agent(),
             &change("core.archive", "Archive", &["G"]),
-            None,
+            (None, after),
             wanted,
         );
         assert_eq!(
@@ -564,21 +607,42 @@ mod tests {
     fn a_null_entry_gives_the_command_its_defaults_again() {
         let mut settings = settings_with(&[("core.reply", &["q"]), ("core.archive", &[])]);
         let back = fit(&["r"], None, &[("core.reply", &["q"]), ("core.archive", &[])]);
-        assert_eq!(put(&mut settings, "core.reply", &back), Ok(Some(Some(keys(&["q"])))));
-        assert_eq!(settings.keybindings.custom, custom(&[("core.archive", &[])]));
-        let none = fit(&[], Some(&[]), &[("core.archive", &[])]);
-        assert_eq!(put(&mut settings, "core.reply", &none), Ok(Some(None)));
+        let defaults = custom(&[("core.archive", &[])]);
         assert_eq!(
-            settings.keybindings.custom,
-            custom(&[("core.archive", &[]), ("core.reply", &[])])
+            put(&mut settings, "core.reply", &back),
+            Ok(Some((Some(keys(&["q"])), defaults.clone())))
         );
+        assert_eq!(settings.keybindings.custom, defaults);
+        let none = fit(&[], Some(&[]), &[("core.archive", &[])]);
+        let no_keys = custom(&[("core.archive", &[]), ("core.reply", &[])]);
+        assert_eq!(
+            put(&mut settings, "core.reply", &none),
+            Ok(Some((None, no_keys.clone())))
+        );
+        assert_eq!(settings.keybindings.custom, no_keys);
     }
 
     #[test]
-    fn undo_puts_the_entry_back_only_while_it_is_as_the_agent_set_it() {
+    fn undo_is_refused_once_a_freed_key_went_to_another_command() {
+        let dir = Dir::new("freed");
+        let config = config_with(&[("core.reply", &["q"])]);
+        let to_g = fit(&["g"], Some(&["g"]), &[("core.reply", &["q"])]);
+        let (before, after) = put_in(&config, &dir.path(), "core.reply", &to_g).unwrap().unwrap();
+        let taken = custom(&[("core.reply", &["g"]), ("core.archive", &["q"])]);
+        lock(&config).settings.keybindings.custom = taken.clone();
+        assert!(matches!(
+            restore_in(&config, &dir.path(), "core.reply", &before, &after),
+            Err(NotUndone::Changed)
+        ));
+        assert_eq!(lock(&config).settings.keybindings.custom, taken);
+    }
+
+    #[test]
+    fn undo_right_after_the_change_puts_the_entry_back_once() {
         let dir = Dir::new("undo");
-        let config = config_with(&[("core.reply", &["g"])]);
-        let (before, after) = (Some(keys(&["q"])), Some(keys(&["g"])));
+        let config = config_with(&[("core.reply", &["q"])]);
+        let to_g = fit(&["g"], Some(&["g"]), &[("core.reply", &["q"])]);
+        let (before, after) = put_in(&config, &dir.path(), "core.reply", &to_g).unwrap().unwrap();
         restore_in(&config, &dir.path(), "core.reply", &before, &after).unwrap_or_else(|_| panic!("not put back"));
         assert_eq!(
             lock(&config).settings.keybindings.custom,
@@ -593,18 +657,10 @@ mod tests {
             Err(NotUndone::Changed)
         ));
 
-        let config = config_with(&[("core.archive", &["x"])]);
-        restore_in(&config, &dir.path(), "core.archive", &None, &Some(keys(&["x"])))
-            .unwrap_or_else(|_| panic!("not put back"));
+        let config = config_with(&[]);
+        let to_x = fit(&["x"], Some(&["x"]), &[]);
+        let (before, after) = put_in(&config, &dir.path(), "core.archive", &to_x).unwrap().unwrap();
+        restore_in(&config, &dir.path(), "core.archive", &before, &after).unwrap_or_else(|_| panic!("not put back"));
         assert!(lock(&config).settings.keybindings.custom.is_empty());
-        let config = config_with(&[("core.archive", &["y"])]);
-        assert!(matches!(
-            restore_in(&config, &dir.path(), "core.archive", &Some(keys(&["x"])), &None),
-            Err(NotUndone::Changed)
-        ));
-        assert_eq!(
-            lock(&config).settings.keybindings.custom,
-            custom(&[("core.archive", &["y"])])
-        );
     }
 }

@@ -18,7 +18,7 @@ use depesha_mcp::{
 };
 use ring::digest;
 use ring::rand::{SecureRandom, SystemRandom};
-use serde_json::Value;
+use serde_json::{Value, json};
 use tauri::AppHandle;
 
 use super::changes::{INTERRUPTED, REVOKED, Told, app_state};
@@ -28,6 +28,7 @@ use super::settings::event;
 use crate::config::Config;
 use crate::error::{CmdError, CmdResult};
 use crate::state::{AppState, lock};
+use crate::tr;
 
 const TRIES_AN_HOUR: usize = 3;
 // Refused logins on one host, whatever the login.
@@ -37,10 +38,12 @@ const HOUR: i64 = 3600;
 // A server's words can run long; the agent gets their start.
 const SAID_MOST: usize = 300;
 
-// SHA-256 of the run's salt, the server, the login and the password.
+// SHA-256 of the run's salt, the server, the whole login and the password: `john@company.com` and `john@gmail.com`
+// on one server are two accounts, each with its own password.
 type Digest = [u8; 32];
 
-// A server's host and a login on it as `door` writes them: a server locks a login, whatever mailbox carries it.
+// A server's host and a login on it as `door` writes them, for the counts: a server locks a login, whatever mailbox
+// carries it.
 type Door = (String, String);
 
 #[derive(Clone, Copy)]
@@ -106,6 +109,8 @@ pub(super) trait Desk: Sync {
     fn tell(&self, set: Value);
     // `mcp-unmade` to the main window: the person's yes came to nothing.
     fn unmade(&self, client: &Grant, email: &str);
+    // `app-error`: the windows' error toast.
+    fn error(&self, message: String);
 }
 
 struct Live(Arc<AppState>);
@@ -185,6 +190,10 @@ impl Desk for Live {
     fn unmade(&self, client: &Grant, email: &str) {
         let word = questions::unmade_mailbox(client, "change_sign_in", email);
         self.0.emit_main("mcp-unmade", word);
+    }
+
+    fn error(&self, message: String) {
+        self.0.emit("app-error", json!({ "message": message }));
     }
 }
 
@@ -293,7 +302,7 @@ struct Knock {
 }
 
 impl Tries {
-    fn digest(&self, (host, login): &Door, password: &str) -> Digest {
+    fn digest(&self, host: &str, login: &str, password: &str) -> Digest {
         let mut context = digest::Context::new(&digest::SHA256);
         context.update(&self.salt);
         for part in [host, login] {
@@ -306,7 +315,7 @@ impl Tries {
         out
     }
 
-    // Every door is checked before any is taken. `login` as the agent reads it; `adding` in lowercase.
+    // Every door is checked before any is taken. `login` whole and as the agent reads it; `adding` in lowercase.
     fn begin(
         &mut self,
         doors: Vec<(&'static str, Door)>,
@@ -322,7 +331,7 @@ impl Tries {
         }
         let mut knocks = Vec::with_capacity(doors.len());
         for (proto, door) in doors {
-            let digest = self.digest(&door, password);
+            let digest = self.digest(&door.0, login, password);
             let tried = self.by_door.entry(door.clone()).or_default();
             tried.times.retain(|at| now - at < HOUR);
             let whom = format!("{} on {}", visible::line(login), visible::line(&door.0));
@@ -911,6 +920,12 @@ pub(super) async fn sign_in(
         // A yes that came to nothing is shown, as for letters; a revoke is the person's own doing.
         if asks && fits(desk, &stored, &address).is_err() {
             desk.unmade(client, &address);
+        } else if asks && held(desk, client, &stored.id).is_ok() {
+            // The mailbox and the grant are as the person left them: Depesha failed at what they allowed.
+            desk.error(tr!(
+                "Could not change how {address} signs in",
+                "Не удалось изменить вход в ящик {address}"
+            ));
         }
         return Err(why.into());
     }
@@ -956,10 +971,10 @@ mod tests {
 
     use depesha_core::tls::CertProblem;
     use depesha_mcp::Password;
-    use serde_json::json;
     use tokio::sync::Notify;
 
     use super::*;
+    use crate::lang::{self, Lang};
 
     const NOW: i64 = 1_797_066_000;
     const SECRET: &str = "Tr0ub4dor-&3-sample";
@@ -1005,6 +1020,7 @@ mod tests {
         joins: Mutex<Vec<(String, String)>>,
         told: Mutex<Vec<Value>>,
         unmade: Mutex<Vec<String>>,
+        errors: Mutex<Vec<String>>,
     }
 
     impl Desk for Fake {
@@ -1117,6 +1133,10 @@ mod tests {
 
         fn unmade(&self, _: &Grant, email: &str) {
             self.unmade.lock().unwrap().push(email.to_owned());
+        }
+
+        fn error(&self, message: String) {
+            self.errors.lock().unwrap().push(message);
         }
     }
 
@@ -1468,6 +1488,40 @@ mod tests {
         let other = logging_in("one@x.test", "b", SECRET, "imap.x.test", "smtp.x.test");
         assert!(add(&fake, &tries, &agent(), other, NOW).await.is_ok());
         assert_eq!(fake.checked(), 2);
+    }
+
+    #[tokio::test]
+    async fn a_password_refused_for_one_domain_is_still_tried_for_another_but_counted_for_one_account() {
+        let fake = Fake::default();
+        let tries = Mutex::new(Tries::default());
+        let new =
+            |login: &str, password: &str| logging_in("one@x.test", login, password, "imap.host.test", "smtp.host.test");
+        fake.refuse(Error::Auth("535 no".into()));
+        assert_eq!(
+            add(&fake, &tries, &agent(), new("john@company.com", SECRET), NOW).await,
+            Err(WRONG_LOGIN.to_owned())
+        );
+        assert_eq!(
+            add(&fake, &tries, &agent(), new(" John@Company.COM", SECRET), NOW).await,
+            Err("This password was already refused for john@company.com on imap.host.test. Ask the person.".to_owned())
+        );
+        for login in ["john@gmail.com", "HOST\\john"] {
+            fake.refuse(Error::Auth("535 no".into()));
+            assert_eq!(
+                add(&fake, &tries, &agent(), new(login, SECRET), NOW + 60).await,
+                Err(WRONG_LOGIN.to_owned()),
+                "{login}"
+            );
+        }
+        assert_eq!(fake.checked(), 3);
+        assert_eq!(
+            add(&fake, &tries, &agent(), new("john", "other"), NOW + 120).await,
+            Err(format!(
+                "Too many refused logins for john on imap.host.test. Try again after {} or ask the person.",
+                clock(NOW + HOUR)
+            ))
+        );
+        assert_eq!(fake.checked(), 3);
     }
 
     #[tokio::test]
@@ -2010,6 +2064,47 @@ mod tests {
         assert_eq!(account.label, "Work");
         assert_eq!(account.smtp, ServerConfig::new("smtp.x.test", 587, Security::StartTls));
         assert_eq!(fake.restarts.lock().unwrap()[0].label, "Work");
+    }
+
+    #[tokio::test]
+    async fn a_yes_the_keyring_or_the_config_does_not_take_is_shown_to_the_person() {
+        let tries = Mutex::new(Tries::default());
+        let mut change = signing(Some(SECRET));
+        change.smtp = Some(ServerConfig::new("smtp.y.test", 465, Security::Tls));
+        for (language, shown) in [
+            (Lang::Ru, "Не удалось изменить вход в ящик a@x.test"),
+            (Lang::En, "Could not change how a@x.test signs in"),
+        ] {
+            lang::pin(language);
+            let keyring = Fake {
+                keyring_fails: true,
+                ..Fake::with(mailbox("a", "a@x\u{202E}.test"))
+            };
+            let config = Fake {
+                patch_fails: true,
+                ..Fake::with(mailbox("a", "a@x.test"))
+            };
+            for (fake, why) in [
+                (keyring, "The password could not be saved. Nothing was changed."),
+                (config, "The mailbox could not be saved. Nothing was changed."),
+            ] {
+                assert_eq!(signed(&fake, &tries, change.clone(), NOW).await, refused(why));
+                assert_eq!(fake.asked.lock().unwrap().len(), 1, "{why}");
+                assert_eq!(*fake.errors.lock().unwrap(), [shown], "{why}");
+                assert!(fake.unmade.lock().unwrap().is_empty(), "{why}");
+            }
+        }
+
+        // Without a question the person allowed nothing: the agent alone hears of it.
+        let fake = Fake {
+            keyring_fails: true,
+            ..Fake::with(mailbox("a", "a@x.test"))
+        };
+        assert_eq!(
+            signed(&fake, &tries, signing(Some(SECRET)), NOW).await,
+            refused("The password could not be saved. Nothing was changed.")
+        );
+        assert!(fake.asked.lock().unwrap().is_empty() && fake.errors.lock().unwrap().is_empty());
     }
 
     #[tokio::test]
