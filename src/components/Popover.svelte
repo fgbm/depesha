@@ -71,12 +71,18 @@
     void at;
     before = document.activeElement as HTMLElement | null;
     place();
-    // The first item that is current (a select's value, the ticked one of a radio list), or the first one: arrows go on from there.
-    const first = box.querySelector<HTMLElement>("[aria-selected='true'], button.mi[aria-checked='true']") ?? items()[0];
-    if (first) {
+    const menu = box;
+    // The menu is shown once placed, and a hidden item takes no focus. A menu that has put the
+    // focus into itself by then keeps it.
+    const frame = requestAnimationFrame(() => {
+      if (menu.contains(document.activeElement)) return;
+      // The first item that is current (a select's value, the ticked one of a radio list), or the first one: arrows go on from there.
+      const first = menu.querySelector<HTMLElement>("[aria-selected='true'], button.mi[aria-checked='true']") ?? items()[0];
+      if (!first) return;
       first.focus({ preventScroll: true });
-      box.scrollTop = Math.max(0, first.offsetTop - box.clientHeight / 2);
-    }
+      menu.scrollTop = Math.max(0, first.offsetTop - menu.clientHeight / 2);
+    });
+    return () => cancelAnimationFrame(frame);
   });
 
   // A flyout grows in place (the folder tree under «All folders»): it is placed again to stay in the window.

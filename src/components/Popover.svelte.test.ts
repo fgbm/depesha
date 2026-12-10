@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 // jsdom draws nothing, and its :focus-visible is any focus: the cursor of a menu is asked of the
 // rule that the window's last input turns on, whether the focused item matches it.
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createRawSnippet, flushSync, mount, unmount } from "svelte";
 import Popover from "./Popover.svelte";
 import { rulesFor, useStyles } from "../lib/cssTesting";
@@ -70,5 +70,41 @@ describe("the cursor of a menu", () => {
     expect(rule.style.getPropertyValue("outline")).toBe("none");
     expect(rule.style.getPropertyValue("box-shadow")).toBe("");
     expect(rule.style.getPropertyValue("border")).toBe("");
+  });
+});
+
+describe("the focus of a menu that opens", () => {
+  it("goes to the first item in the frame after it opens, once the menu is shown", async () => {
+    draw();
+    expect(document.activeElement).toBe(document.body);
+    await frame();
+    expect(document.querySelector<HTMLElement>(".pop")!.style.visibility).toBe("visible");
+    expect(document.activeElement).toBe(items()[0]);
+  });
+
+  it("goes nowhere when the menu closes or goes before that frame", async () => {
+    const focused = vi.fn();
+    document.addEventListener("focus", focused, true);
+    const props = $state({ open: true, children });
+    view = mount(Popover, { target: document.body, props });
+    flushSync();
+    props.open = false;
+    flushSync();
+    await frame();
+    props.open = true;
+    flushSync();
+    unmount(view);
+    view = null;
+    await frame();
+    document.removeEventListener("focus", focused, true);
+    expect(focused).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(document.body);
+  });
+
+  it("stays on the item a menu put it on itself before that frame", async () => {
+    draw();
+    items()[2].focus();
+    await frame();
+    expect(document.activeElement).toBe(items()[2]);
   });
 });

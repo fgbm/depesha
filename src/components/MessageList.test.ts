@@ -987,6 +987,39 @@ describe("the menu of a row from the keyboard (#126)", () => {
   });
 });
 
+describe("the menu of a row from the keyboard: its focus (#126)", () => {
+  // The engine gives no focus to an element under `visibility: hidden`, as a menu not yet placed is; jsdom does.
+  beforeEach(() => {
+    const focus = HTMLElement.prototype.focus;
+    vi.spyOn(HTMLElement.prototype, "focus").mockImplementation(function (this: HTMLElement, options?: FocusOptions) {
+      if (!this.closest("[style*='visibility: hidden']")) focus.call(this, options);
+    });
+  });
+  afterEach(() => vi.restoreAllMocks());
+
+  it("takes the focus once shown: ↓ goes down the menu, and the list keeps its letter", async () => {
+    const t = draw([row(1, "ann@x.example"), row(2, "bob@x.example"), row(3, "eve@x.example")]);
+    await tick();
+    app.selection.selected = new Set([2]);
+    flushSync();
+    const rowEl = t.querySelectorAll<HTMLElement>(".row")[1];
+    rowEl.focus();
+    // The app's keys hear ↓ on the window and move the list's letter (App.svelte).
+    const listKey = vi.fn();
+    window.addEventListener("keydown", listKey);
+    bus.emit("list.row-menu");
+    await tick();
+    flushSync();
+    await new Promise((r) => requestAnimationFrame(() => r(null)));
+    document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true }));
+    window.removeEventListener("keydown", listKey);
+    const items = [...document.querySelectorAll<HTMLElement>(".pop button.mi")];
+    expect(document.activeElement).toBe(items[1]);
+    expect(listKey).not.toHaveBeenCalled();
+    expect([...app.selection.selected]).toEqual([2]);
+  });
+});
+
 describe("the operators under «nothing found» (А10)", () => {
   it("are the Russian ones of the search box, with the folder sample of its suggestions", () => {
     app.list.view = { kind: "search", text: "ничего" };
