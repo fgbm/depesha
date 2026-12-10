@@ -3,7 +3,7 @@
 
 use chrono::{DateTime, Utc};
 use depesha_core::http::{self, Connection, Response, Url};
-use depesha_core::{Error, Result, mailbox_tag};
+use depesha_core::{Error, Result, Say, mailbox_tag};
 use roxmltree::{Document, Node};
 use serde::Serialize;
 
@@ -34,9 +34,8 @@ pub enum Auth {
 
 /// A collection of the mailbox that may hold meetings (`VEVENT`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
 pub struct Calendar {
-    /// The path on the session's server, percent-encoded as the server wrote it.
+    /// The path on the session's server, percent-encoded.
     pub href: String,
     pub name: String,
     /// As the server wrote it, e.g. `#0071BBFF`.
@@ -58,6 +57,14 @@ struct Reply {
     path: String,
     status: u16,
     body: String,
+}
+
+// What a 403 refuses. Finding the calendars needs the login itself; a single calendar may be
+// closed to the user while the rest of the mailbox stays open.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Forbidden {
+    Login,
+    Calendar,
 }
 
 impl CalDav {
@@ -83,26 +90,44 @@ impl CalDav {
     /// Every collection of the mailbox that may hold meetings; those of tasks alone are left out.
     pub async fn calendars(&mut self) -> Result<Vec<Calendar>> {
         let principal = self.principal().await?;
-        let reply = checked(self.call("PROPFIND", &principal, "0", HOME_SET).await?)?;
+        let reply = checked(
+            self.call("PROPFIND", &principal, "0", HOME_SET).await?,
+            Forbidden::Login,
+        )?;
         let doc = multistatus(&reply.body)?;
-        let home = responses(&doc)
-            .find_map(|r| prop(r, CALDAV, "calendar-home-set"))
-            .and_then(|set| child(set, DAV, "href"))
-            .map(text);
-        let home = self.here(&reply.path, &home.ok_or_else(|| missing("calendar-home-set"))?)?;
-        let reply = checked(self.call("PROPFIND", &home, "1", LIST).await?)?;
-        let doc = multistatus(&reply.body)?;
+        let hrefs: Vec<String> = responses(&doc)
+            .filter_map(|r| prop(r, CALDAV, "calendar-home-set"))
+            .flat_map(|set| children(set, DAV, "href"))
+            .map(text)
+            .collect();
+        if hrefs.is_empty() {
+            return Err(missing("calendar-home-set"));
+        }
+        let mut homes: Vec<String> = Vec::new();
+        for home in hrefs.iter().filter_map(|h| resolve(&self.base, &reply.path, h)) {
+            if !homes.contains(&home) {
+                homes.push(home);
+            }
+        }
+        if homes.is_empty() {
+            return Err(elsewhere());
+        }
         let mut calendars = Vec::new();
         let mut left_out = 0_usize;
-        for r in responses(&doc) {
-            match self.calendar(r, &reply.path) {
-                Some(c) => calendars.push(c),
-                None => left_out += 1,
+        for home in &homes {
+            let reply = checked(self.call("PROPFIND", home, "1", LIST).await?, Forbidden::Login)?;
+            let doc = multistatus(&reply.body)?;
+            for r in responses(&doc) {
+                match self.calendar(r, &reply.path) {
+                    Some(c) => calendars.push(c),
+                    None => left_out += 1,
+                }
             }
         }
         tracing::debug!(
-            "CalDAV: {} calendars of meetings, {left_out} other collections left out",
-            calendars.len()
+            "CalDAV: {} calendars of meetings in {} homes, {left_out} other collections left out",
+            calendars.len(),
+            homes.len()
         );
         Ok(calendars)
     }
@@ -118,7 +143,10 @@ impl CalDav {
         me: &[String],
     ) -> Result<Vec<Event>> {
         let path = self.here(&self.base.path, calendar)?;
-        let reply = checked(self.call("REPORT", &path, "1", &query(from, to)).await?)?;
+        let reply = checked(
+            self.call("REPORT", &path, "1", &query(from, to)).await?,
+            Forbidden::Calendar,
+        )?;
         let doc = multistatus(&reply.body)?;
         let mut events = Vec::new();
         for r in responses(&doc) {
@@ -144,7 +172,7 @@ impl CalDav {
         if matches!(reply.status, 404 | 405) {
             reply = self.call("PROPFIND", "/.well-known/caldav", "0", PRINCIPAL).await?;
         }
-        let reply = checked(reply)?;
+        let reply = checked(reply, Forbidden::Login)?;
         let doc = multistatus(&reply.body)?;
         let principal = responses(&doc)
             .find_map(|r| prop(r, DAV, "current-user-principal"))
@@ -165,15 +193,19 @@ impl CalDav {
         {
             return None;
         }
-        let href = resolve(&self.base, path, &text(child(r, DAV, "href")?))?;
+        let written = text(child(r, DAV, "href")?);
+        let href = resolve(&self.base, path, &written)?;
         let filled = |ns, name| {
             prop(r, ns, name)
                 .map(text)
                 .map(|t| t.trim().to_owned())
                 .filter(|t| !t.is_empty())
         };
+        // From the href as written: the resolved one has its non-ASCII letters percent-encoded.
         let name = filled(DAV, "displayname").unwrap_or_else(|| {
-            href.trim_end_matches('/')
+            written
+                .trim()
+                .trim_end_matches('/')
                 .rsplit('/')
                 .next()
                 .unwrap_or_default()
@@ -189,7 +221,7 @@ impl CalDav {
 
     // An href the server gave, as a path on this server.
     fn here(&self, path: &str, href: &str) -> Result<String> {
-        resolve(&self.base, path, href).ok_or_else(|| Error::Protocol("CalDAV: an href on another server".into()))
+        resolve(&self.base, path, href).ok_or_else(elsewhere)
     }
 
     // Follows redirects within the server only: the login must not go elsewhere.
@@ -221,14 +253,21 @@ impl CalDav {
             ("Content-Type", "application/xml; charset=utf-8".to_owned()),
             ("Depth", depth.to_owned()),
         ];
-        let conn = match self.conn.take() {
-            Some(c) if !c.is_closed() => c,
-            _ => Connection::open(&self.base, self.pinned.as_deref()).await?,
+        let kept = self.conn.take().filter(|c| !c.is_closed());
+        let reused = kept.is_some();
+        let mut conn = match kept {
+            Some(c) => c,
+            None => Connection::open(&self.base, self.pinned.as_deref()).await?,
         };
-        let conn = self.conn.insert(conn);
-        let resp = conn.send(method, path, &headers, body.as_bytes().to_vec()).await;
-        if resp.is_err() {
-            self.conn = None;
+        let mut resp = conn.send(method, path, &headers, body.as_bytes().to_vec()).await;
+        // A server may close a kept-alive connection just as the request goes out. PROPFIND and
+        // REPORT change nothing, so one more try on a new connection is safe.
+        if reused && resp.as_ref().is_err_and(Error::link_lost) {
+            conn = Connection::open(&self.base, self.pinned.as_deref()).await?;
+            resp = conn.send(method, path, &headers, body.as_bytes().to_vec()).await;
+        }
+        if resp.is_ok() {
+            self.conn = Some(conn);
         }
         resp
     }
@@ -247,17 +286,23 @@ fn query(from: DateTime<Utc>, to: DateTime<Utc>) -> String {
     )
 }
 
-fn checked(reply: Reply) -> Result<Reply> {
+fn checked(reply: Reply, forbidden: Forbidden) -> Result<Reply> {
     match reply.status {
-        200 | 207 => Ok(reply),
-        s @ (401 | 403) => Err(Error::Auth(format!("CalDAV: HTTP {s}"))),
-        404 => Err(Error::NotFound),
-        s => Err(Error::Protocol(format!("CalDAV: HTTP {s}"))),
+        200..=299 => Ok(reply),
+        401 => Err(Error::Auth("CalDAV: HTTP 401".into())),
+        403 if forbidden == Forbidden::Login => Err(Error::Auth("CalDAV: HTTP 403".into())),
+        // 500 is the server's own fault and may well repeat, as on EWS.
+        status @ (429 | 502..=504) => Err(Error::Said(Say::CalendarUnavailable { status })),
+        status => Err(Error::Said(Say::CalendarHttp { status })),
     }
 }
 
 fn missing(prop: &str) -> Error {
     Error::Protocol(format!("CalDAV: the answer has no {prop}"))
+}
+
+fn elsewhere() -> Error {
+    Error::Protocol("CalDAV: an href on another server".into())
 }
 
 fn multistatus(body: &str) -> Result<Document<'_>> {
@@ -325,27 +370,54 @@ fn failure(response: Node<'_, '_>) -> u16 {
 }
 
 // RFC 3986 §5.2 for the forms servers write: a URL, an absolute path or a relative one, against
-// the path of the request. None for another scheme, host or port. Percent-encoding stays as it was.
+// the path of the request. None for another scheme, host or port. The result is a request path.
 fn resolve(base: &Url, path: &str, href: &str) -> Option<String> {
     let href = href.trim();
-    let scheme = if base.https { "https:" } else { "http:" };
     let full = if href.starts_with("//") {
-        Some(format!("{scheme}{href}"))
-    } else if href.starts_with("http://") || href.starts_with("https://") {
-        Some(href.to_owned())
+        Some(format!("{}:{href}", if base.https { "https" } else { "http" }))
     } else {
-        None
+        // RFC 3986 §3.1: the scheme is case-insensitive.
+        ["http://", "https://"].into_iter().find_map(|scheme| {
+            let rest = href.get(scheme.len()..)?;
+            href.get(..scheme.len())?
+                .eq_ignore_ascii_case(scheme)
+                .then(|| format!("{scheme}{rest}"))
+        })
     };
-    if let Some(full) = full {
+    let resolved = if let Some(full) = full {
         let url = Url::parse(&full).ok()?;
-        let same = url.https == base.https && url.host == base.host && url.port == base.port;
-        return same.then(|| without_dots(&url.path));
+        if url.https != base.https || url.host != base.host || url.port != base.port {
+            return None;
+        }
+        url.path
+    } else if href.starts_with('/') {
+        href.to_owned()
+    } else {
+        format!("{}{href}", &path[..=path.rfind('/')?])
+    };
+    Some(encoded(&without_dots(&resolved)))
+}
+
+// RFC 3986 §3.3 and §3.4: every byte a path or a query may not hold as it is becomes `%XX`. An
+// `%XX` already there stays, so a path is never encoded twice.
+fn encoded(path: &str) -> String {
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
+    let bytes = path.as_bytes();
+    let mut out = String::with_capacity(path.len());
+    for (i, &b) in bytes.iter().enumerate() {
+        let escape = b == b'%'
+            && bytes
+                .get(i + 1..i + 3)
+                .is_some_and(|h| h.iter().all(u8::is_ascii_hexdigit));
+        if escape || b.is_ascii_alphanumeric() || b"-._~!$&'()*+,;=:@/?".contains(&b) {
+            out.push(char::from(b));
+        } else {
+            out.push('%');
+            out.push(char::from(HEX[usize::from(b >> 4)]));
+            out.push(char::from(HEX[usize::from(b & 0xF)]));
+        }
     }
-    if href.starts_with('/') {
-        return Some(without_dots(href));
-    }
-    let dir = &path[..=path.rfind('/')?];
-    Some(without_dots(&format!("{dir}{href}")))
+    out
 }
 
 // RFC 3986 §5.2.4 on a path that starts with `/`.
@@ -367,4 +439,18 @@ fn without_dots(path: &str) -> String {
         }
     }
     out.join("/")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // The fake server of `tests/caldav.rs` speaks plain HTTP, so `HTTPS://` is checked here.
+    #[test]
+    fn takes_a_url_whose_scheme_is_in_capitals() {
+        let base = Url::parse(YANDEX).unwrap();
+        let href = "HTTPS://CalDAV.Yandex.ru/calendars/me%40yandex.ru/";
+        assert_eq!(resolve(&base, "/", href).as_deref(), Some("/calendars/me%40yandex.ru/"));
+        assert_eq!(resolve(&base, "/", "HTTP://caldav.yandex.ru/calendars/"), None);
+    }
 }

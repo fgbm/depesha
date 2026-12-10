@@ -32,6 +32,10 @@ pub enum Xoauth2Detail {
 pub enum Say {
     #[error("the Exchange server is temporarily unavailable (HTTP {status})")]
     EwsUnavailable { status: u16 },
+    #[error("the calendar server is temporarily unavailable (HTTP {status})")]
+    CalendarUnavailable { status: u16 },
+    #[error("the calendar server answered HTTP {status}")]
+    CalendarHttp { status: u16 },
     #[error("EWS answered HTTP {status}; check the server address")]
     EwsHttp { status: u16 },
     #[error("wrong user name or password, or the server takes Kerberos only (the login is often DOMAIN\\user)")]
@@ -109,6 +113,8 @@ impl Say {
             EwsWrongLogin => "say/ews-wrong-login",
             EwsEmptyAnswer => "say/ews-empty-answer",
             EwsNoFolderRoot => "say/ews-no-folder-root",
+            CalendarUnavailable { .. } => "say/calendar-unavailable",
+            CalendarHttp { .. } => "say/calendar-http",
             SearchCharset { .. } => "say/search-charset",
             UnsubscribeNoSafeWay => "say/unsubscribe-no-safe-way",
             UnsubscribeHttpsOnly => "say/unsubscribe-https-only",
@@ -141,7 +147,7 @@ impl Say {
     pub fn class(&self) -> Class {
         use Say::*;
         match self {
-            EwsUnavailable { .. } | AccountNotRunning => Class::Transient,
+            EwsUnavailable { .. } | CalendarUnavailable { .. } | AccountNotRunning => Class::Transient,
             EwsKerberos
             | EwsWrongLogin
             | SignInTimeout
@@ -160,6 +166,7 @@ impl Say {
             | NoSender
             | NoRecipients => Class::Compose,
             EwsHttp { .. }
+            | CalendarHttp { .. }
             | EwsEmptyAnswer
             | EwsNoFolderRoot
             | SearchCharset { .. }

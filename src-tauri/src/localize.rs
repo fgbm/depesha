@@ -218,6 +218,8 @@ fn say_ru(say: &Say) -> String {
         Say::EwsWrongLogin => "неверный логин или пароль (на Exchange логин часто ДОМЕН\\пользователь)".into(),
         Say::EwsEmptyAnswer => "пустой ответ EWS".into(),
         Say::EwsNoFolderRoot => "у ящика нет корня папок".into(),
+        Say::CalendarUnavailable { status } => format!("сервер календаря временно недоступен (HTTP {status})"),
+        Say::CalendarHttp { status } => format!("сервер календаря ответил HTTP {status}"),
         Say::SearchCharset { info } => {
             format!("сервер не выполнил поиск по-русски (нет поддержки CHARSET UTF-8): {info}")
         }
@@ -451,6 +453,16 @@ mod tests {
                 Say::EwsNoFolderRoot,
                 "unexpected answer from the server: the mailbox has no folder root",
                 "сервер ответил непонятно: у ящика нет корня папок",
+            ),
+            (
+                Say::CalendarUnavailable { status: 429 },
+                "network: the calendar server is temporarily unavailable (HTTP 429)",
+                "сеть: сервер календаря временно недоступен (HTTP 429)",
+            ),
+            (
+                Say::CalendarHttp { status: 404 },
+                "unexpected answer from the server: the calendar server answered HTTP 404",
+                "сервер ответил непонятно: сервер календаря ответил HTTP 404",
             ),
             (
                 Say::SearchCharset { info: s("x") },

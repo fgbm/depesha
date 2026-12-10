@@ -6,9 +6,9 @@
 use std::sync::{Arc, Mutex};
 
 use chrono::{DateTime, TimeZone, Utc};
-use depesha_calendar::Mine;
 use depesha_calendar::caldav::{Auth, CalDav, Calendar};
-use depesha_core::{Error, ErrorKind};
+use depesha_calendar::{Event, Mine};
+use depesha_core::{Error, ErrorKind, Say};
 use roxmltree::Document;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
@@ -18,6 +18,9 @@ const HOME: &str = "/calendars/me%40yandex.ru/";
 const EVENTS: &str = "/calendars/me%40yandex.ru/events-1/";
 const WORK: &str = "/calendars/me%40yandex.ru/events-2/";
 const TODOS: &str = "/calendars/me%40yandex.ru/todos-3/";
+const SHARED: &str = "/calendars/shared/";
+const TEAM: &str = "/calendars/shared/team/";
+const ELSEWHERE: &str = "http://elsewhere.example/calendars/me/";
 
 /// `Aladdin:open sesame`, the example of RFC 7617.
 const BASIC: &str = "Basic QWxhZGRpbjpvcGVuIHNlc2FtZQ==";
@@ -37,10 +40,18 @@ struct Fake {
     origin: String,
     /// What `/` answers with instead: a status and a `Location`, none when empty.
     root: Option<(u16, String)>,
-    /// Every request is answered with this status.
-    refuse: Option<u16>,
-    home_gone: bool,
-    /// The first answer is cut off in the middle of its XML.
+    /// Requests to this path, or every request when none, are answered with this status.
+    refuse: Option<(u16, Option<&'static str>)>,
+    /// How many requests a connection answers; it drops the next one unanswered, as a server
+    /// whose keep-alive ran out just as the request came. No limit when none.
+    answers: Option<usize>,
+    /// The href of `current-user-principal`, written as it is, instead of the fake's own.
+    principal: Option<String>,
+    /// The hrefs of `calendar-home-set`, written as they are, instead of the fake's own.
+    homes: Option<Vec<String>>,
+    /// More collections the fake lists: the request path and the multistatus.
+    more: Vec<(&'static str, String)>,
+    /// The first answer is broken XML: an unknown entity, then the end cut off.
     garbled: bool,
     /// The first answer is a multistatus without `current-user-principal`.
     silent: bool,
@@ -132,9 +143,23 @@ fn listing(fake: &Fake) -> String {
     ])
 }
 
+fn calendar_at(href: &str, name: Option<&str>) -> String {
+    let name = name
+        .map(|n| format!("<D:displayname>{n}</D:displayname>"))
+        .unwrap_or_default();
+    response(
+        href,
+        &found(&format!(
+            "<D:resourcetype><D:collection/><C:calendar/></D:resourcetype>{name}"
+        )),
+    )
+}
+
 fn answer(fake: &Fake, req: &Request) -> (u16, String, String) {
     let none = String::new;
-    if let Some(status) = fake.refuse {
+    if let Some((status, at)) = fake.refuse
+        && at.is_none_or(|at| at == req.path)
+    {
         return (status, none(), none());
     }
     let first = fake.requests.is_empty();
@@ -142,7 +167,7 @@ fn answer(fake: &Fake, req: &Request) -> (u16, String, String) {
         return (
             207,
             none(),
-            r#"<D:multistatus xmlns:D="DAV:"><D:response><D:href>/</D:href>"#.to_owned(),
+            r#"<D:multistatus xmlns:D="DAV:"><D:response><D:href>/&secret;</D:href>"#.to_owned(),
         );
     }
     if fake.silent && first {
@@ -158,12 +183,17 @@ fn answer(fake: &Fake, req: &Request) -> (u16, String, String) {
     {
         return (*status, location.clone(), none());
     }
+    if req.method == "PROPFIND"
+        && let Some((_, list)) = fake.more.iter().find(|(at, _)| *at == path)
+    {
+        return (207, none(), list.clone());
+    }
     match (req.method.as_str(), path) {
         ("PROPFIND", "/.well-known/caldav") => (301, PRINCIPAL.to_owned(), none()),
         ("PROPFIND", "/" | PRINCIPAL) if req.body.contains("current-user-principal") => {
             let principal = format!(
                 "<D:current-user-principal><D:href>{}</D:href></D:current-user-principal>",
-                fake.href(path, PRINCIPAL)
+                fake.principal.clone().unwrap_or_else(|| fake.href(path, PRINCIPAL))
             );
             (
                 207,
@@ -172,17 +202,15 @@ fn answer(fake: &Fake, req: &Request) -> (u16, String, String) {
             )
         }
         ("PROPFIND", PRINCIPAL) => {
-            let home = format!(
-                "<C:calendar-home-set><D:href>{}</D:href></C:calendar-home-set>",
-                fake.href(PRINCIPAL, HOME)
-            );
+            let homes = fake.homes.clone().unwrap_or_else(|| vec![fake.href(PRINCIPAL, HOME)]);
+            let hrefs: String = homes.iter().map(|h| format!("<D:href>{h}</D:href>")).collect();
+            let home = format!("<C:calendar-home-set>{hrefs}</C:calendar-home-set>");
             (
                 207,
                 none(),
                 multistatus(&[response(&fake.href(PRINCIPAL, PRINCIPAL), &found(&home))]),
             )
         }
-        ("PROPFIND", HOME) if fake.home_gone => (404, none(), none()),
         ("PROPFIND", HOME) => (207, none(), listing(fake)),
         ("REPORT", EVENTS) => (207, none(), fake.report.clone()),
         _ => (404, none(), none()),
@@ -192,9 +220,12 @@ fn answer(fake: &Fake, req: &Request) -> (u16, String, String) {
 async fn connection(stream: TcpStream, fake: Shared) {
     let (r, mut w) = stream.into_split();
     let mut r = BufReader::new(r);
-    loop {
+    for answered in 0.. {
         let mut start = String::new();
         if r.read_line(&mut start).await.unwrap_or(0) == 0 {
+            return;
+        }
+        if fake.lock().unwrap().answers.is_some_and(|n| answered >= n) {
             return;
         }
         let mut words = start.split_whitespace();
@@ -258,7 +289,10 @@ async fn server(setup: impl FnOnce(&mut Fake)) -> (Shared, String) {
         origin: origin.clone(),
         root: None,
         refuse: None,
-        home_gone: false,
+        answers: None,
+        principal: None,
+        homes: None,
+        more: Vec::new(),
         garbled: false,
         silent: false,
         report: String::new(),
@@ -288,6 +322,15 @@ async fn calendars_of(setup: impl FnOnce(&mut Fake)) -> (Shared, depesha_core::R
     let (fake, base) = server(setup).await;
     let mut dav = CalDav::new(&base, &aladdin(), None).unwrap();
     let found = dav.calendars().await;
+    (fake, found)
+}
+
+/// What a fake set up by `setup` gives for the calendar `EVENTS` over `fortnight`.
+async fn events_of(setup: impl FnOnce(&mut Fake)) -> (Shared, depesha_core::Result<Vec<Event>>) {
+    let (fake, base) = server(setup).await;
+    let mut dav = CalDav::new(&base, &aladdin(), None).unwrap();
+    let (from, to) = fortnight();
+    let found = dav.events(EVENTS, from, to, "acc", &["me@yandex.ru".to_owned()]).await;
     (fake, found)
 }
 
@@ -396,27 +439,191 @@ async fn looks_at_the_well_known_address_when_the_base_has_no_dav() {
 #[tokio::test]
 async fn a_refused_login_is_an_auth_error() {
     for status in [401, 403] {
-        let (_, found) = calendars_of(|f| f.refuse = Some(status)).await;
-        assert_eq!(found.unwrap_err().kind(), ErrorKind::Auth, "{status}");
+        let (_, got) = calendars_of(|f| f.refuse = Some((status, None))).await;
+        assert_eq!(got.unwrap_err().kind(), ErrorKind::Auth, "{status}");
+        for at in ["/", PRINCIPAL, HOME] {
+            let (_, got) = calendars_of(|f| f.refuse = Some((status, Some(at)))).await;
+            assert_eq!(got.unwrap_err().kind(), ErrorKind::Auth, "{status} at {at}");
+        }
+    }
+    let (_, got) = events_of(|f| f.refuse = Some((401, Some(EVENTS)))).await;
+    assert_eq!(got.unwrap_err().kind(), ErrorKind::Auth);
+}
+
+/// One calendar the user lost access to must not hold the whole mailbox as a wrong password.
+#[tokio::test]
+async fn a_refused_calendar_is_not_a_refused_login() {
+    let (_, got) = events_of(|f| f.refuse = Some((403, Some(EVENTS)))).await;
+    let e = got.unwrap_err();
+    assert_eq!(e.kind(), ErrorKind::Other, "{e}");
+    assert!(matches!(e, Error::Said(Say::CalendarHttp { status: 403 })), "{e}");
+}
+
+#[tokio::test]
+async fn a_passing_outage_is_a_network_error() {
+    for status in [429, 502, 503, 504] {
+        let (_, got) = events_of(|f| f.refuse = Some((status, Some(EVENTS)))).await;
+        let e = got.unwrap_err();
+        assert_eq!(e.kind(), ErrorKind::Network, "{status}: {e}");
+        assert!(
+            matches!(e, Error::Said(Say::CalendarUnavailable { status: s }) if s == status),
+            "{status}: {e}"
+        );
     }
 }
 
 #[tokio::test]
-async fn a_missing_home_is_not_found() {
-    let (_, found) = calendars_of(|f| f.home_gone = true).await;
-    assert!(matches!(found.unwrap_err(), Error::NotFound));
+async fn a_failure_of_the_server_is_not_a_passing_one() {
+    let (_, got) = events_of(|f| f.refuse = Some((500, Some(EVENTS)))).await;
+    assert_eq!(got.unwrap_err().kind(), ErrorKind::Other);
+}
+
+/// `NotFound` reads «письмо не найдено».
+#[tokio::test]
+async fn a_missing_home_is_not_a_missing_letter() {
+    let (_, got) = calendars_of(|f| f.refuse = Some((404, Some(HOME)))).await;
+    let e = got.unwrap_err();
+    assert!(matches!(e, Error::Said(Say::CalendarHttp { status: 404 })), "{e}");
 }
 
 #[tokio::test]
 async fn a_bad_answer_is_a_protocol_error() {
-    let (_, found) = calendars_of(|f| f.garbled = true).await;
-    assert_eq!(found.unwrap_err().tag(), "protocol");
-    let (_, found) = calendars_of(|f| f.silent = true).await;
-    assert_eq!(found.unwrap_err().tag(), "protocol");
+    let (_, got) = calendars_of(|f| f.garbled = true).await;
+    let e = got.unwrap_err();
+    assert_eq!(e.tag(), "protocol");
+    assert!(!e.to_string().contains("secret"), "the text quotes the answer: {e}");
+    let (_, got) = calendars_of(|f| f.silent = true).await;
+    assert_eq!(got.unwrap_err().tag(), "protocol");
 }
 
 #[tokio::test]
-async fn never_sends_a_login_over_plain_http_to_another_machine() {
+async fn sends_again_when_the_server_drops_a_kept_connection() {
+    let (fake, got) = calendars_of(|f| f.answers = Some(1)).await;
+    assert_eq!(got.unwrap(), yandex_calendars());
+    assert_eq!(paths(&fake), ["/", PRINCIPAL, HOME]);
+    assert_eq!(fake.lock().unwrap().connections, 3, "one connection per request");
+}
+
+#[tokio::test]
+async fn does_not_send_again_on_a_fresh_connection() {
+    let (fake, got) = calendars_of(|f| f.answers = Some(0)).await;
+    let e = got.unwrap_err();
+    assert!(e.link_lost(), "{e}");
+    assert_eq!(fake.lock().unwrap().connections, 1);
+}
+
+#[tokio::test]
+async fn lists_every_home_of_the_mailbox() {
+    let (fake, got) = calendars_of(|f| {
+        f.homes = Some(vec![HOME.into(), SHARED.into()]);
+        f.more
+            .push((SHARED, multistatus(&[calendar_at(TEAM, Some("Команда"))])));
+    })
+    .await;
+    let mut want = yandex_calendars();
+    want.push(Calendar {
+        href: TEAM.into(),
+        name: "Команда".into(),
+        color: None,
+        ctag: None,
+    });
+    assert_eq!(got.unwrap(), want);
+    assert_eq!(paths(&fake), ["/", PRINCIPAL, HOME, SHARED]);
+}
+
+#[tokio::test]
+async fn goes_to_no_other_server_for_the_principal_or_a_home() {
+    let (fake, got) = calendars_of(|f| f.principal = Some("http://elsewhere.example/principals/me/".into())).await;
+    assert!(matches!(got.unwrap_err(), Error::Protocol(_)));
+    assert_eq!(paths(&fake), ["/"]);
+
+    let (fake, got) = calendars_of(|f| f.homes = Some(vec![ELSEWHERE.into()])).await;
+    assert!(matches!(got.unwrap_err(), Error::Protocol(_)));
+    assert_eq!(paths(&fake), ["/", PRINCIPAL]);
+
+    let (fake, got) = calendars_of(|f| f.homes = Some(vec![ELSEWHERE.into(), HOME.into()])).await;
+    assert_eq!(got.unwrap(), yandex_calendars());
+    assert_eq!(paths(&fake), ["/", PRINCIPAL, HOME]);
+}
+
+#[tokio::test]
+async fn skips_a_calendar_or_a_meeting_on_another_server() {
+    let (_, got) = calendars_of(|f| {
+        f.homes = Some(vec![SHARED.into()]);
+        f.more.push((
+            SHARED,
+            multistatus(&[
+                calendar_at("http://elsewhere.example/calendars/shared/x/", Some("Чужой")),
+                calendar_at(TEAM, Some("Команда")),
+            ]),
+        ));
+    })
+    .await;
+    let names: Vec<String> = got.unwrap().into_iter().map(|c| c.name).collect();
+    assert_eq!(names, ["Команда"]);
+
+    let elsewhere = response(
+        "http://elsewhere.example/calendars/me/single.ics",
+        &found(&format!("<C:calendar-data>{}</C:calendar-data>", escape(SINGLE))),
+    );
+    let (_, got) = events_of(|f| f.report = multistatus(&[elsewhere])).await;
+    assert!(got.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn an_empty_calendar_has_no_meetings() {
+    let (_, got) = events_of(|f| f.report = multistatus(&[])).await;
+    assert!(got.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_calendar_without_a_name_is_named_by_its_href() {
+    let (_, got) = calendars_of(|f| {
+        f.homes = Some(vec![SHARED.into()]);
+        f.more.push((SHARED, multistatus(&[calendar_at(TEAM, None)])));
+    })
+    .await;
+    let names: Vec<String> = got.unwrap().into_iter().map(|c| c.name).collect();
+    assert_eq!(names, ["team"]);
+}
+
+#[tokio::test]
+async fn percent_encodes_an_href_once() {
+    const HOUSE: &str = "/calendars/%D0%9C%D0%BE%D0%B9%20%D0%B4%D0%BE%D0%BC/";
+    const BENCH: &str = "/calendars/work%20bench/";
+    let (fake, got) = calendars_of(|f| {
+        f.homes = Some(vec!["/calendars/Мой дом/".into(), BENCH.into()]);
+        f.more
+            .push((HOUSE, multistatus(&[calendar_at("/calendars/Мой дом/Встречи/", None)])));
+        f.more.push((BENCH, multistatus(&[])));
+    })
+    .await;
+    let calendars = got.unwrap();
+    assert_eq!(paths(&fake), ["/", PRINCIPAL, HOUSE, BENCH]);
+    assert_eq!(
+        calendars,
+        [Calendar {
+            href: format!("{HOUSE}%D0%92%D1%81%D1%82%D1%80%D0%B5%D1%87%D0%B8/"),
+            name: "Встречи".into(),
+            color: None,
+            ctag: None,
+        }]
+    );
+}
+
+#[tokio::test]
+async fn takes_a_scheme_written_in_capitals() {
+    let (fake, base) = server(|_| {}).await;
+    let origin = fake.lock().unwrap().origin.replacen("http://", "HTTP://", 1);
+    fake.lock().unwrap().root = Some((301, format!("{origin}{PRINCIPAL}")));
+    fake.lock().unwrap().principal = Some(format!("{origin}{PRINCIPAL}"));
+    let mut dav = CalDav::new(&base, &aladdin(), None).unwrap();
+    assert_eq!(dav.calendars().await.unwrap(), yandex_calendars());
+    assert_eq!(paths(&fake), ["/", PRINCIPAL, PRINCIPAL, HOME]);
+}
+
+#[test]
+fn never_sends_a_login_over_plain_http_to_another_machine() {
     for base in ["http://caldav.example.org/", "http://192.168.1.10:8080/dav/"] {
         let e = CalDav::new(base, &aladdin(), None).err().unwrap();
         assert!(matches!(e, Error::NoTls), "{base}: {e}");
@@ -465,6 +672,14 @@ fn escape(s: &str) -> String {
     s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
 }
 
+/// A meeting of the window the server refused to give.
+fn withheld(uid: &str) -> String {
+    let ics = SINGLE
+        .replace("single@", &format!("{uid}@"))
+        .replace("Обед & кофе <у окна>", "Не показывать");
+    format!("<C:calendar-data>{}</C:calendar-data>", escape(&ics))
+}
+
 fn report() -> String {
     multistatus(&[
         response(
@@ -485,11 +700,12 @@ fn report() -> String {
             &format!(
                 "{}{}",
                 found(r#"<D:getetag>"3"</D:getetag>"#),
-                propstat("404 Not Found", "<C:calendar-data/>")
+                propstat("404 Not Found", &withheld("gone"))
             ),
         ),
         format!(
-            "<D:response><D:href>{EVENTS}hidden.ics</D:href><D:status>HTTP/1.1 403 Forbidden</D:status></D:response>"
+            "<D:response><D:href>{EVENTS}hidden.ics</D:href>{}<D:status>HTTP/1.1 403 Forbidden</D:status></D:response>",
+            found(&withheld("hidden"))
         ),
     ])
 }
@@ -521,6 +737,7 @@ async fn reads_the_meetings_of_a_window() {
     let single = format!("{EVENTS}single.ics");
     let weekly = format!("{EVENTS}weekly.ics");
     assert_eq!(got.len(), 3, "{got:?}");
+    assert!(events.iter().all(|e| e.title != "Не показывать"));
     assert_eq!(
         (got[0].0.as_str(), got[0].1, got[0].2),
         ("20261208 09:00", "Обед & кофе <у окна>", single.as_str())
