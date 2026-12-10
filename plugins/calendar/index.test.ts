@@ -5,6 +5,7 @@ import { flushSync } from "svelte";
 import type { Meeting, MeetingAt, Page, PluginContext, PluginManifest, Rendered } from "@depesha/plugin-api";
 import plugin from "./index";
 import CalendarPage from "./CalendarPage.svelte";
+import CalendarsShell from "./CalendarsShell.svelte";
 import OverlapShell from "./OverlapShell.svelte";
 import RemindShell from "./RemindShell.svelte";
 import type { Status } from "./events";
@@ -95,13 +96,15 @@ describe("the calendar plugin", () => {
     expect(notes[0](at({}, now - 3600, now + 60))).not.toBeNull();
   });
 
-  it("adds a group of the meeting reminders to the settings and shows the reminders the backend sends", async () => {
+  it("adds the mailbox calendars first, for openSettings() lights the first group, then the meeting reminders, and shows the reminders the backend sends", async () => {
     const sections: Section[] = [];
     const { ctx, heard } = fakeContext({ settingsSection: (s: Section) => sections.push(s) });
     await activate(ctx);
-    expect(sections).toHaveLength(1);
-    expect(sections[0]).toMatchObject({ component: RemindShell, props: { ctx } });
-    expect(sections[0].title()).toBe("Напоминания о встречах");
+    expect(sections).toHaveLength(2);
+    expect(sections[0]).toMatchObject({ component: CalendarsShell, props: { ctx } });
+    expect(sections[0].title()).toBe("Календари ящиков");
+    expect(sections[1]).toMatchObject({ component: RemindShell, props: { ctx } });
+    expect(sections[1].title()).toBe("Напоминания о встречах");
     expect([...heard.keys()]).toContain("calendar-reminder");
   });
 });

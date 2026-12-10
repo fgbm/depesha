@@ -37,3 +37,20 @@ export const REMIND = {
     ru: { one: "{n} минута", few: "{n} минуты", many: "{n} минут", other: "{n} минуты" },
   },
 };
+
+// Settings → Plugins → Calendar → «Mailbox calendars» (03-connect.html, 1.1 А, 2.1 А, 4.1 А).
+export const BOXES = {
+  ready: { en: "Connected", ru: "Подключён" },
+  needsPassword: { en: "App password needed", ru: "Нужен пароль приложения" },
+  password: { en: "App password", ru: "Пароль приложения" },
+  check: { en: "Check", ru: "Проверить" },
+  checking: { en: "Checking…", ru: "Проверяю…" },
+  how: { en: "How to get the password", ru: "Как получить пароль" },
+  refused: { en: "Yandex no longer accepts the saved password.", ru: "Яндекс больше не принимает сохранённый пароль." },
+  wrong: {
+    en: "Yandex did not accept the password. It needs an app password of the type “Calendar”: the mail password does not fit here.",
+    ru: "Яндекс не принял пароль. Нужен пароль приложения с типом «Календарь»: пароль для почты сюда не подходит.",
+  },
+  failed: { en: "Could not check: {message}", ru: "Не удалось проверить: {message}" },
+  listFailed: { en: "Could not get the list of calendars: {message}", ru: "Не удалось получить список календарей: {message}" },
+};
