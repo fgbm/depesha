@@ -132,6 +132,7 @@ export async function run() {
     await d.click(await d.find(`${page} button[role='switch'][value='others_drafts']`));
     await d.click(await d.find(`${page} button[role='switch'][value='send']`));
     await d.click(await d.find(`${page} button[role='switch'][value='delete_forever']`));
+    await d.click(await d.find(`${page} button[role='switch'][value='settings']`));
     await d.click(await d.find(`${page} input[name='mcp-box']`));
     await screenshot("mcp-connect");
     await d.click(await d.find(`${page} button[type=submit]`));
@@ -466,6 +467,65 @@ export async function run() {
       };
       await d.until("letter gone from the cache", left, 30000, 1000);
     }
+  });
+
+  await step("10.10.5.6", "агент меняет настройки, подпись и правило контакта; всё отменяется", async () => {
+    const [box] = JSON.parse(await tool(token, "list_mailboxes"));
+    const before = await invoke("settings_get");
+    // The step turns «Типографика» the other way round and back, whatever an earlier section left.
+    const typography = (s) => (s.enabled_plugins ?? []).includes("typography");
+    const wasOn = typography(before);
+    const read = await tool(token, "read_settings");
+    if (!/^notify: /m.test(read) || !new RegExp(`^typography: ${wasOn ? "on" : "off"}$`, "m").test(read)) throw new Error(`настройки для агента: ${read}`);
+    if (!read.slice(read.indexOf("Signatures")).includes(`\n${box.email}:\n`)) throw new Error(`в подписях нет ящика ${box.email}: ${read}`);
+    if (read.includes("updates:") || read.includes("oauth")) throw new Error(`агент видит закрытые настройки: ${read}`);
+
+    const closed = (s) => JSON.stringify([s.updates, s.enabled_plugins ?? []]);
+    for (const [args, why] of [
+      [{ settings: { updates: "off" } }, "updates is closed to agents."],
+      [{ plugins: { mcp: false } }, "The plugin of agents is closed to agents."],
+    ]) {
+      const answer = await call(token, "change_settings", args);
+      if (!answer.refused || !answer.text.includes(why) || !answer.text.endsWith(" Nothing was changed.")) throw new Error(`ответ на ${JSON.stringify(args)}: ${JSON.stringify(answer)}`);
+    }
+    if (closed(await invoke("settings_get")) !== closed(before)) throw new Error("отказ агенту изменил настройки");
+
+    const changed = await tool(token, "change_settings", { settings: { notify: "none" }, plugins: { typography: !wasOn } });
+    if (!/To take it back, call undo with action \d+\.$/.test(changed)) throw new Error(`ответ агенту: ${changed}`);
+    const undoSet = await toastButton(`Claude Code изменил настройки: «Уведомления», плагин «Типографика» ${wasOn ? "выключен" : "включён"}`);
+    const after = await invoke("settings_get");
+    if (after.notify !== "none" || typography(after) === wasOn) throw new Error(`настройки после агента: notify ${after.notify}, плагины ${JSON.stringify(after.enabled_plugins)}`);
+    await screenshot("mcp-settings", { toasts: true });
+    await d.click(undoSet);
+    await d.until("settings taken back", async () => {
+      const s = await invoke("settings_get");
+      return s.notify === before.notify && typography(s) === wasOn;
+    }, 30000);
+
+    const name = `Агент ${stamp.replaceAll(":", "")}`;
+    const signed = async () => (await invoke("accounts")).find((a) => a.id === box.id)?.signatures?.some((s) => s.name === name) ?? false;
+    const added = await tool(token, "write_signature", { name, text: "С уважением,\nагент" });
+    const action = /To take it back, call undo with action (\d+)\.$/.exec(added)?.[1];
+    if (!action || !added.startsWith(`Added the signature "${name}" to ${box.email}.`)) throw new Error(`ответ агенту: ${added}`);
+    await toastButton(`Claude Code добавил подпись «${name}»`);
+    if (!(await signed())) throw new Error(`у ящика нет подписи «${name}»`);
+    await tool(token, "undo", { action: Number(action) });
+    await d.until("signature taken back", async () => !(await signed()), 30000);
+
+    const alice = "alice@local.test";
+    const line = `изменил правило контакта ${alice}`;
+    const format = async () => (await invoke("people", { query: alice })).find((p) => p.email === alice || p.emails?.some((e) => e.email === alice))?.send_format ?? "";
+    const set = await tool(token, "set_contact_rule", { email: alice, format: "plain" });
+    if (!set.startsWith(`Set the rule of ${alice}: format plain;`)) throw new Error(`ответ агенту: ${set}`);
+    await toastButton(`Claude Code ${line}`);
+    if ((await format()) !== "plain") throw new Error(`правило контакта: «${await format()}»`);
+    await openPage();
+    await d.click(await d.find(`${page} summary`));
+    await d.until("the rule in the journal", async () => (await textOf(`${page} table`)).includes(line));
+    await d.click(await d.until("«Отменить» of the rule", () => d.xpath(`//section[@data-plugin='mcp']//tr[contains(., ${JSON.stringify(line)})]//button[@data-undo]`)));
+    const row = () => d.exec("return [...document.querySelectorAll(arguments[0])].find((r) => r.innerText.includes(arguments[1]))?.innerText ?? ''", `${page} table tr`, line);
+    await d.until("rule taken back", async () => (await format()) === "" && (await row()).includes("отменено"), 30000);
+    await closeSettings();
   });
 
   await step("10.10.6", "отозванный агент получает отказ, выключенный плагин закрывает порт", async () => {
