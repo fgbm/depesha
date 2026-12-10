@@ -16,6 +16,7 @@ import { layout } from "../lib/layout.svelte";
 import { i18n } from "../lib/i18n.svelte";
 import { api, deferred, settings } from "../lib/testing";
 import { registry } from "../plugin-host/registry.svelte";
+import { trackInput } from "../lib/inputMode";
 import { letterDrag } from "../lib/letterDrag.svelte";
 import { pseudoSelectors, rulesFor, useStyles } from "../lib/cssTesting";
 import type { AccountView, MessageRow } from "../lib/types";
@@ -958,26 +959,6 @@ describe("letters dragged out of the list (letterDrag.svelte.ts)", () => {
 });
 
 describe("the menu of a row from the keyboard (#126)", () => {
-  it("opens for the row with the cursor on the command, and gives the focus back on Escape", async () => {
-    const t = draw([row(1, "ann@x.example"), row(2, "bob@x.example")]);
-    await tick();
-    app.selection.selected = new Set([2]);
-    flushSync();
-    const rowEl = t.querySelector<HTMLElement>(".row")!;
-    rowEl.focus();
-    expect(document.querySelector("button.mi")).toBeNull();
-    bus.emit("list.row-menu");
-    await tick();
-    flushSync();
-    expect(document.querySelector("button.mi")).not.toBeNull();
-    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
-    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
-    await tick();
-    flushSync();
-    expect(document.querySelector("button.mi")).toBeNull();
-    expect(document.activeElement).toBe(rowEl);
-  });
-
   it("does nothing when no row is chosen", async () => {
     draw([row(1, "ann@x.example")]);
     await tick();
@@ -987,36 +968,94 @@ describe("the menu of a row from the keyboard (#126)", () => {
   });
 });
 
-describe("the menu of a row from the keyboard: its focus (#126)", () => {
-  // The engine gives no focus to an element under `visibility: hidden`, as a menu not yet placed is; jsdom does.
+// The engine gives no focus to an element under `visibility: hidden`, as a menu not yet placed is;
+// jsdom does. The window's last input is marked, as main.ts does.
+function withKeys() {
+  let stopTracking = () => {};
   beforeEach(() => {
     const focus = HTMLElement.prototype.focus;
     vi.spyOn(HTMLElement.prototype, "focus").mockImplementation(function (this: HTMLElement, options?: FocusOptions) {
       if (!this.closest("[style*='visibility: hidden']")) focus.call(this, options);
     });
+    stopTracking = trackInput();
   });
-  afterEach(() => vi.restoreAllMocks());
+  afterEach(() => {
+    vi.restoreAllMocks();
+    stopTracking();
+    delete document.documentElement.dataset.input;
+    app.mailboxes.folders = [];
+  });
+}
+
+const frame = () => new Promise((r) => requestAnimationFrame(() => r(null)));
+const key = (key: string, over: KeyboardEventInit = {}) =>
+  document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...over }));
+const menuItems = () => [...document.querySelectorAll<HTMLElement>(".pop button.mi")];
+
+/** Shift+F10 on the second of three rows: the row and its menu, shown, with the focus in it. */
+async function rowMenu() {
+  const t = draw([row(1, "ann@x.example"), row(2, "bob@x.example"), row(3, "eve@x.example")]);
+  await tick();
+  app.selection.selected = new Set([2]);
+  flushSync();
+  const rowEl = t.querySelectorAll<HTMLElement>(".row")[1];
+  rowEl.focus();
+  // The app's keys run the command of Shift+F10 (App.svelte).
+  key("F10", { shiftKey: true });
+  bus.emit("list.row-menu");
+  await tick();
+  flushSync();
+  await frame();
+  return rowEl;
+}
+
+describe("the menu of a row from the keyboard: its focus (#126)", () => {
+  withKeys();
+
+  it("opens for the row with the cursor on the command, and gives the focus back on Escape", async () => {
+    const rowEl = await rowMenu();
+    expect(document.activeElement).toBe(menuItems()[0]);
+    key("Escape");
+    await tick();
+    flushSync();
+    expect(document.querySelector("button.mi")).toBeNull();
+    expect(document.activeElement).toBe(rowEl);
+  });
 
   it("takes the focus once shown: ↓ goes down the menu, and the list keeps its letter", async () => {
-    const t = draw([row(1, "ann@x.example"), row(2, "bob@x.example"), row(3, "eve@x.example")]);
-    await tick();
-    app.selection.selected = new Set([2]);
-    flushSync();
-    const rowEl = t.querySelectorAll<HTMLElement>(".row")[1];
-    rowEl.focus();
+    await rowMenu();
     // The app's keys hear ↓ on the window and move the list's letter (App.svelte).
     const listKey = vi.fn();
     window.addEventListener("keydown", listKey);
-    bus.emit("list.row-menu");
-    await tick();
-    flushSync();
-    await new Promise((r) => requestAnimationFrame(() => r(null)));
-    document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true }));
+    key("ArrowDown");
     window.removeEventListener("keydown", listKey);
-    const items = [...document.querySelectorAll<HTMLElement>(".pop button.mi")];
-    expect(document.activeElement).toBe(items[1]);
+    expect(document.activeElement).toBe(menuItems()[1]);
     expect(listKey).not.toHaveBeenCalled();
     expect([...app.selection.selected]).toEqual([2]);
+  });
+});
+
+describe("the menu of a row from the keyboard: its next step (#126)", () => {
+  withKeys();
+
+  it("gives the focus back to the row from the folders' step: Enter on «Переместить», then Esc", async () => {
+    const folder = (name: string) => ({ account_id: "a", name, display_name: name, delimiter: "/", role: null, selectable: true, hidden: false, total: 0, unread: 0 });
+    app.mailboxes.folders = [folder("INBOX"), folder("Архив")] as never;
+    const rowEl = await rowMenu();
+    const move = menuItems().find((b) => b.textContent?.includes("Переместить в папку"))!;
+    move.focus();
+    key("Enter");
+    move.click();
+    await tick();
+    flushSync();
+    await frame();
+    expect(document.querySelector(".pop .mt")?.textContent).toBe("Переместить в папку");
+    expect(document.activeElement?.textContent?.trim()).toBe("Архив");
+    key("Escape");
+    await tick();
+    flushSync();
+    expect(document.querySelector(".pop")).toBeNull();
+    expect(document.activeElement).toBe(rowEl);
   });
 });
 

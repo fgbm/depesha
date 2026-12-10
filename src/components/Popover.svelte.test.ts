@@ -13,13 +13,37 @@ const children = createRawSnippet(() => ({
 
 const items = () => [...document.querySelectorAll<HTMLButtonElement>(".pop button.mi")];
 const frame = () => new Promise((r) => requestAnimationFrame(() => r(null)));
-const key = (key: string) => (document.activeElement ?? document.body).dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
-const press = () => document.body.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true }));
+const key = (key: string) => {
+  const e = new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true });
+  (document.activeElement ?? document.body).dispatchEvent(e);
+  return e;
+};
+const press = (on: Element = document.body) => on.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true }));
 
 let view: ReturnType<typeof mount> | null = null;
 function draw() {
   view = mount(Popover, { target: document.body, props: { open: true, children } });
   flushSync();
+}
+
+/** The control the menu opens from, holding the focus; `open` of the returned props closes the menu. */
+function drawFrom(): { trigger: HTMLButtonElement; props: { open: boolean; children: typeof children } } {
+  const trigger = document.createElement("button");
+  document.body.append(trigger);
+  trigger.focus();
+  const props = $state({ open: true, children });
+  view = mount(Popover, { target: document.body, props });
+  flushSync();
+  return { trigger, props };
+}
+
+/** A menu a key opened, with the focus on its first item. */
+async function byKey() {
+  key("F10");
+  const drawn = drawFrom();
+  await frame();
+  expect(document.activeElement).toBe(items()[0]);
+  return drawn;
 }
 
 let unstyle = () => {};
@@ -44,12 +68,12 @@ describe("the cursor of a menu", () => {
     return !!rule && rule.style.getPropertyValue("background") === "var(--hover)" && el.matches(rule.selectorText);
   };
 
-  it("is not on the item a click's menu focuses, and is on the item a key moves to", async () => {
+  it("is not on the item a click's menu focuses itself, and is on the item a key moves to", async () => {
     press();
     draw();
     await frame();
     const [first, second] = items();
-    expect(document.activeElement).toBe(first);
+    first.focus();
     expect(cursorOn(first)).toBe(false);
     key("ArrowDown");
     expect(document.activeElement).toBe(second);
@@ -74,7 +98,21 @@ describe("the cursor of a menu", () => {
 });
 
 describe("the focus of a menu that opens", () => {
-  it("goes to the first item in the frame after it opens, once the menu is shown", async () => {
+  it("stays where it was when the pointer opens the menu, and a key does not move it into the menu", async () => {
+    const trigger = document.createElement("button");
+    document.body.append(trigger);
+    trigger.focus();
+    press(trigger);
+    draw();
+    await frame();
+    expect(document.activeElement).toBe(trigger);
+    const down = key("ArrowDown");
+    expect(document.activeElement).toBe(trigger);
+    expect(down.defaultPrevented).toBe(false);
+  });
+
+  it("goes to the first item in the frame after a key opens the menu, once the menu is shown", async () => {
+    key("y");
     draw();
     expect(document.activeElement).toBe(document.body);
     await frame();
@@ -83,6 +121,7 @@ describe("the focus of a menu that opens", () => {
   });
 
   it("goes nowhere when the menu closes or goes before that frame", async () => {
+    key("y");
     const focused = vi.fn();
     document.addEventListener("focus", focused, true);
     const props = $state({ open: true, children });
@@ -102,9 +141,137 @@ describe("the focus of a menu that opens", () => {
   });
 
   it("stays on the item a menu put it on itself before that frame", async () => {
+    key("y");
     draw();
     items()[2].focus();
     await frame();
     expect(document.activeElement).toBe(items()[2]);
+  });
+});
+
+describe("the focus of a menu that closes", () => {
+  it("goes back where it was when Esc closes the menu", async () => {
+    const { trigger, props } = await byKey();
+    key("Escape");
+    flushSync();
+    expect(props.open).toBe(false);
+    expect(document.activeElement).toBe(trigger);
+  });
+
+  it("goes back where it was when a pick takes the menu away", async () => {
+    const { trigger, props } = await byKey();
+    props.open = false;
+    flushSync();
+    expect(document.activeElement).toBe(trigger);
+  });
+
+  it("goes back where it was when the picked item went first and dropped it to the body", async () => {
+    const { trigger, props } = await byKey();
+    items()[0].remove();
+    expect(document.activeElement).toBe(document.body);
+    props.open = false;
+    flushSync();
+    expect(document.activeElement).toBe(trigger);
+  });
+
+  it("stays on another control the focus was put on", async () => {
+    const { props } = await byKey();
+    const other = document.createElement("input");
+    document.body.append(other);
+    other.focus();
+    props.open = false;
+    flushSync();
+    expect(document.activeElement).toBe(other);
+  });
+
+  it("is given to nothing when the place it came from is gone", async () => {
+    const { trigger, props } = await byKey();
+    trigger.remove();
+    const focused = vi.fn();
+    document.addEventListener("focus", focused, true);
+    props.open = false;
+    flushSync();
+    document.removeEventListener("focus", focused, true);
+    expect(focused).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(document.body);
+  });
+
+  it("is left alone by a menu the pointer opened", async () => {
+    const trigger = document.createElement("button");
+    document.body.append(trigger);
+    trigger.focus();
+    press(trigger);
+    const props = $state({ open: true, children });
+    view = mount(Popover, { target: document.body, props });
+    flushSync();
+    await frame();
+    props.open = false;
+    flushSync();
+    expect(document.activeElement).toBe(trigger);
+  });
+});
+
+describe("a menu inside another one", () => {
+  const inner = createRawSnippet(() => ({
+    render: () => `<div><button class="mi">Переименовать</button><button class="mi">Цвет</button><button class="mi">Удалить</button></div>`,
+  }));
+
+  /** The menu of a label opened by a key over the labels' list, as LabelMenu over LabelPicker. */
+  async function nest() {
+    const { props: outer } = await byKey();
+    const [, second] = items();
+    second.focus();
+    const host = document.querySelector<HTMLElement>(".pop")!;
+    const props = $state({ open: true, at: { x: 40, y: 40 }, children: inner });
+    const nested = mount(Popover, { target: host, props });
+    flushSync();
+    await frame();
+    const own = [...host.querySelectorAll<HTMLElement>(".pop .pop button.mi")];
+    expect(document.activeElement).toBe(own[0]);
+    return { outer, props, nested, own, second };
+  }
+
+  it("moves one step for each arrow", async () => {
+    const { nested, own } = await nest();
+    key("ArrowDown");
+    expect(document.activeElement).toBe(own[1]);
+    key("ArrowUp");
+    expect(document.activeElement).toBe(own[0]);
+    unmount(nested);
+  });
+
+  it("is the only one Esc closes, and the focus goes back to the item it opened from", async () => {
+    const { outer, props, nested, second } = await nest();
+    key("Escape");
+    flushSync();
+    expect(props.open).toBe(false);
+    expect(outer.open).toBe(true);
+    expect(document.activeElement).toBe(second);
+    unmount(nested);
+  });
+
+  it("leaves the focus alone when the item it opened from went and the outer menu stays", async () => {
+    const { props, nested, second } = await nest();
+    second.remove();
+    key("Escape");
+    flushSync();
+    expect(props.open).toBe(false);
+    expect(document.activeElement).toBe(document.body);
+    unmount(nested);
+  });
+
+  it("of a next step gives the focus back where the first menu came from when both go", async () => {
+    // FolderMenu: the new folder's name opens beside the menu, from its item, and both go at once.
+    const { trigger } = await byKey();
+    const first = view!;
+    items()[1].focus();
+    const next = mount(Popover, { target: document.body, props: { open: true, at: { x: 40, y: 40 }, children: inner } });
+    flushSync();
+    await frame();
+    expect(document.activeElement?.textContent).toBe("Переименовать");
+    unmount(first);
+    view = null;
+    unmount(next);
+    expect(document.activeElement).toBe(trigger);
   });
 });

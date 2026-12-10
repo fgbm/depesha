@@ -58,17 +58,22 @@ export async function answered(p: { account_id: string; message_id: string; answ
 }
 
 // The core's menu of answers, drawn as the main window draws it, for a plugin's test that opens it
-// with `openAnswerMenu`. The way to take it away closes the menu too.
+// with `openAnswerMenu`. The window's last input is marked too, as main.ts does: the Popover gives
+// the focus to a key's menu only. The way to take it away closes the menu too.
 export async function answerMenu(target: HTMLElement): Promise<() => void> {
-  const [{ mount, unmount }, { default: MeetingMenu }, { meetingAnswers }] = await Promise.all([
+  const [{ mount, unmount }, { default: MeetingMenu }, { meetingAnswers }, { trackInput }] = await Promise.all([
     import("svelte"),
     import("../components/MeetingMenu.svelte"),
     import("./meetingAnswers.svelte"),
+    import("./inputMode"),
   ]);
+  const stopTracking = trackInput();
   const shown = mount(MeetingMenu, { target });
   return () => {
     meetingAnswers.close();
     void unmount(shown);
+    stopTracking();
+    delete document.documentElement.dataset.input;
   };
 }
 

@@ -51,8 +51,8 @@
     footer?: Snippet;
   } = $props();
 
-  // The list takes no focus while it is not yet shown (the Popover's own try comes a frame too early):
-  // the file shown now, or the `start` one, gets it a frame later, and ↑↓ go on from there.
+  // The Popover gives only a key's menu the focus, on its first item. The list puts it on the file
+  // shown now, or the `start` one, however it opened: a frame later, once it is shown. ↑↓ go on from there.
   let box = $state<HTMLElement | null>(null);
   $effect(() => {
     if (!open || !box) return;

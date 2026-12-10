@@ -1,3 +1,17 @@
+<script module lang="ts">
+  // Where each menu took the focus from, and the menu that held it then: a menu opened from an
+  // item of another one gives it back where that one came from, once both have gone.
+  const origins = new WeakMap<Element, { before: HTMLElement | null; from: Element | null }>();
+
+  function originOf(menu: Element, seen = new Set<Element>()): HTMLElement | null {
+    const o = origins.get(menu);
+    if (!o || seen.has(menu)) return null;
+    seen.add(menu);
+    if (o.before?.isConnected) return o.before;
+    return o.from && !o.from.isConnected ? originOf(o.from, seen) : null;
+  }
+</script>
+
 <script lang="ts">
   import type { Snippet } from "svelte";
   import { GAP, MARGIN, placeMenu, type Anchor } from "../lib/anchor";
@@ -59,8 +73,8 @@
     pos = { left, top, maxHeight, minWidth: matchWidth ? r.width : 0 };
   }
 
-  /** Where the focus was before the menu took it; Escape gives it back. */
-  let before: HTMLElement | null = null;
+  // The last focus went into the menu: one that drops to the body as an item goes is still the menu's.
+  let inMenu = false;
 
   $effect(() => {
     if (!open || !box) {
@@ -69,21 +83,38 @@
     }
     // A context menu moves with every right click.
     void at;
-    before = document.activeElement as HTMLElement | null;
-    place();
     const menu = box;
-    // The menu is shown once placed, and a hidden item takes no focus. A menu that has put the
-    // focus into itself by then keeps it.
+    const before = document.activeElement as HTMLElement | null;
+    const from = before?.closest(".pop");
+    origins.set(menu, { before, from: from && from !== menu ? from : null });
+    inMenu = menu.contains(before);
+    place();
+    // Only a key's menu takes the focus: a click's leaves it where it was, so an editor keeps
+    // its caret and selection (inputMode.ts). The menu is shown once placed, and a hidden item
+    // takes no focus. A menu that has put the focus into itself by then keeps it.
+    const byKey = document.documentElement.dataset.input === "keyboard";
     const frame = requestAnimationFrame(() => {
-      if (menu.contains(document.activeElement)) return;
+      if (!byKey || menu.contains(document.activeElement)) return;
       // The first item that is current (a select's value, the ticked one of a radio list), or the first one: arrows go on from there.
-      const first = menu.querySelector<HTMLElement>("[aria-selected='true'], button.mi[aria-checked='true']") ?? items()[0];
+      const first = menu.querySelector<HTMLElement>("[aria-selected='true'], button.mi[aria-checked='true']") ?? items(menu)[0];
       if (!first) return;
       first.focus({ preventScroll: true });
       menu.scrollTop = Math.max(0, first.offsetTop - menu.clientHeight / 2);
     });
-    return () => cancelAnimationFrame(frame);
+    return () => {
+      cancelAnimationFrame(frame);
+      giveBack(menu);
+    };
   });
+
+  // A menu that closes holding the focus gives it back, as its items go with it. A focus put on
+  // another control stays there.
+  function giveBack(menu: HTMLElement) {
+    const now = document.activeElement;
+    const held = menu.contains(now) || ((!now || now === document.body) && inMenu);
+    inMenu = false;
+    if (held) originOf(menu)?.focus({ preventScroll: true });
+  }
 
   // A flyout grows in place (the folder tree under «All folders»): it is placed again to stay in the window.
   $effect(() => {
@@ -99,25 +130,29 @@
     if (open && box && !inside?.contains(e.target as Node)) open = false;
   }
 
-  function items(): HTMLElement[] {
-    return box ? [...box.querySelectorAll<HTMLElement>("button.mi:not(:disabled), button[role='menuitem']:not(:disabled), button[role='menuitemcheckbox']:not(:disabled)")] : [];
+  function items(menu: HTMLElement): HTMLElement[] {
+    return [...menu.querySelectorAll<HTMLElement>("button.mi:not(:disabled), button[role='menuitem']:not(:disabled), button[role='menuitemcheckbox']:not(:disabled)")];
   }
 
   // Capture: the menu gets Escape before the dialog it sits in would close.
   function onKey(e: KeyboardEvent) {
-    if (!open) return;
+    if (!open || !box) return;
+    const focused = document.activeElement as HTMLElement | null;
     // A field marked `data-own` keeps its keys: the card's name being written takes Esc and the arrows itself.
-    if ((document.activeElement as HTMLElement | null)?.dataset?.own !== undefined) return;
+    if (focused?.dataset?.own !== undefined) return;
+    // The menu the focus is in takes the keys, so a menu inside another one does not get each
+    // of them twice. A click's menu has no focus in it and still closes by Esc.
+    const owner = focused?.closest(".pop") ?? null;
     if (e.key === "Escape") {
+      if (owner && owner !== box) return;
       e.stopPropagation();
       e.preventDefault();
       open = false;
-      before?.focus();
       return;
     }
-    if (!box?.contains(document.activeElement)) return;
+    if (owner !== box) return;
     if (e.key === "ArrowDown" || e.key === "ArrowUp" || e.key === "Home" || e.key === "End") {
-      const list = items();
+      const list = items(box);
       if (!list.length) return;
       e.preventDefault();
       e.stopPropagation();
@@ -137,6 +172,9 @@
 <svelte:window
   onpointerdown={outside}
   onkeydowncapture={onKey}
+  onfocusincapture={(e) => {
+    if (open && box) inMenu = box.contains(e.target as Node);
+  }}
   onresize={() => open && place()}
   onscrollcapture={(e) => {
     // A scrolled list would leave the menu hanging away from its button. A context
