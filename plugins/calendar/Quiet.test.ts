@@ -84,8 +84,8 @@ describe("the quiet line of the mailboxes not connected (decision 1.1 А)", () =
     expect(hidden.mock.invocationCallOrder[0]).toBeLessThan(openSettings.mock.invocationCallOrder[0]);
   });
 
-  it("goes for good on ×, and hands the focus on", async () => {
-    const { ctx, hidden } = await draw([status("y", "needs_password")]);
+  it("goes for good on × once a mailbox's calendar is connected, and hands the focus on", async () => {
+    const { ctx, hidden } = await draw([status("w", "ready", "exchange"), status("y", "needs_password")]);
     const hide = button("Скрыть");
     hide.focus();
     hide.click();
@@ -102,7 +102,24 @@ describe("the quiet line of the mailboxes not connected (decision 1.1 А)", () =
     shown = undefined;
     stop?.();
     target.remove();
-    await draw([status("y", "needs_password")], { quietOff: true });
+    await draw([status("w", "ready", "exchange"), status("y", "needs_password")], { quietOff: true });
     expect(target.querySelector(".quiet")).toBeNull();
+  });
+});
+
+// With no calendar connected the line is the only word why the week is empty.
+describe("the quiet line while no mailbox's calendar is connected", () => {
+  const buttons = () => [...target.querySelectorAll(".quiet button")].map((b) => b.getAttribute("aria-label") ?? b.textContent);
+
+  it("has no ×", async () => {
+    await draw([status("y", "needs_password"), status("g", "needs_access", "google")]);
+    expect(text()).toBe("Не подключены календари ящиков Яндекс и Gmail.");
+    expect(buttons()).toEqual(["Подключить"]);
+  });
+
+  it("shows even once it was hidden", async () => {
+    await draw([status("y", "needs_password")], { quietOff: true });
+    expect(text()).toBe("Не подключён календарь ящика Яндекс.");
+    expect(buttons()).toEqual(["Подключить"]);
   });
 });

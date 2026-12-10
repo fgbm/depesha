@@ -1,7 +1,7 @@
 <script lang="ts">
   import X from "@lucide/svelte/icons/x";
   import type { PluginContext } from "@depesha/plugin-api";
-  import { waiting } from "./status.svelte";
+  import { connected, waiting } from "./status.svelte";
   import { QUIET } from "./strings";
 
   // `onhide` takes the focus the line holds before it goes.
@@ -13,7 +13,9 @@
       return { name: a?.label?.trim() || a?.email || s.account_id, color: ctx.mail.accountColor(s.account_id) };
     }),
   );
-  const off = $derived(ctx.settings.get("quietOff", false));
+  // With no calendar connected the line is the only word why the week is empty, so it cannot go.
+  const hideable = $derived(connected());
+  const off = $derived(hideable && ctx.settings.get("quietOff", false));
   const said = $derived(ctx.t(boxes.length === 1 ? QUIET.one : QUIET.several).split("{names}"));
   // The list as the language joins it; the n-th name is the n-th mailbox, drawn with its dot.
   const names = $derived.by(() => {
@@ -38,7 +40,9 @@
   <p class="quiet">
     <span class="what">{said[0]}{#each names as part, i (i)}{#if part.color === null}{part.text}{:else}<span class="box"><span class="dot" style:--c={part.color}></span>{part.text}</span>{/if}{/each}{said[1] ?? ""}</span>
     <button class="connect" type="button" onclick={connect}>{ctx.t(QUIET.connect)}</button>
-    <button class="btn ghost hide" type="button" aria-label={ctx.t(QUIET.hide)} title={ctx.t(QUIET.hide)} onclick={hide}><X size={14} /></button>
+    {#if hideable}
+      <button class="btn ghost hide" type="button" aria-label={ctx.t(QUIET.hide)} title={ctx.t(QUIET.hide)} onclick={hide}><X size={14} /></button>
+    {/if}
   </p>
 {/if}
 
