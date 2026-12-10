@@ -18,6 +18,8 @@
 
 Берём и дописываем своё. Проверено на локальном Radicale; Google и Яндекс вживую не проверены.
 
+2026-12-10 решение изменено: libdav не берём, клиент свой на HTTP-клиенте ядра и `roxmltree`. Причины: libdav всё равно требует свою обёртку над HTTP ядра (TLS ядра закрыт внутри крейта), разбора iCalendar, повторов и пачек в ней нет, а адреса Яндекса и Google известны и поиск сервера через DNS SRV не нужен; три новых крейта не окупаются.
+
 - Транспорт: подходит любой `tower_service::Service<http::Request<String>>`, наш hyper 1 с tokio-rustls встаёт как коннектор `hyper_util` без hyper-rustls.
 - Авторизация: своя обёртка над `Service` ставит заголовок `Authorization` в каждый запрос; обновление токена OAuth — наше.
 - Есть: поиск principal и calendar-home-set, список календарей, создание календаря, PUT с ETag, `calendar-query` с `time-range` (отдаёт только href и ETag), `calendar-multiget`, `sync-collection` (RFC 6578).
