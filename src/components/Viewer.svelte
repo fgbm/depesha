@@ -80,13 +80,16 @@
   // Capture on the window takes only the viewer's own keys; the app's shortcuts
   // (j/k, e, r…) keep working on the letter. Esc closes the top layer only:
   // a dialog or a menu goes first, the viewer next, the letter's window last.
+  // A layer whose window listener runs before this one marks Esc handled. Its DOM may be gone
+  // by then: a real key runs the microtasks between listeners. A layer heard later is still drawn.
+  // eslint-disable-next-line complexity -- one table of the viewer's keys; Esc checks both orders of the listeners.
   function onKey(e: KeyboardEvent) {
     if (app.ui.confirmation) return;
     const target = e.target as HTMLElement | null;
     const typing = target?.closest?.("input, textarea, select, [contenteditable]");
     if (target?.closest?.(".compose")) return;
     if (e.key === "Escape") {
-      if (document.querySelector(".pop, .modal, .palette")) return;
+      if (e.defaultPrevented || document.querySelector(".pop, .modal, .palette")) return;
       onClose();
     } else if (!typing && !e.ctrlKey && !e.metaKey && !e.altKey && (e.key === "ArrowLeft" || e.key === "ArrowRight")) {
       // A menu open over the viewer (the list of the letter's files) keeps its arrows: → goes to a row's «Save».

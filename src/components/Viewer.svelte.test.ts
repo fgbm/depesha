@@ -7,7 +7,8 @@ vi.mock("@tauri-apps/api/window", () => import("../lib/testing").then((m) => m.w
 vi.mock("@tauri-apps/api/app", () => import("../lib/testing").then((m) => m.appModule));
 vi.mock("../lib/api", async (orig) => ({ ...(await orig<object>()), api: (await import("../lib/testing")).api }));
 
-import { flushSync, mount, tick, unmount } from "svelte";
+import { createRawSnippet, flushSync, mount, tick, unmount } from "svelte";
+import Popover from "./Popover.svelte";
 import Viewer from "./Viewer.svelte";
 import { i18n } from "../lib/i18n.svelte";
 import { registry } from "../plugin-host/registry.svelte";
@@ -43,5 +44,42 @@ describe("the fallback of the viewer", () => {
     props.at = 1;
     flushSync();
     expect(document.querySelector(".fallback")).toBeNull();
+  });
+});
+
+describe("Esc in a menu over the viewer", () => {
+  const children = createRawSnippet(() => ({ render: () => `<div><button class="mi">a.ok</button></div>` }));
+  const escape = () => document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+  const settle = () => flushSync();
+  let menu: ReturnType<typeof mount> | null = null;
+  afterEach(() => {
+    window.removeEventListener("keydown", settle, true);
+    if (menu) unmount(menu);
+    menu = null;
+  });
+
+  it("closes the menu and leaves the viewer open", () => {
+    const trigger = document.createElement("button");
+    document.body.append(trigger);
+    trigger.focus();
+    // Drawn before the viewer, as the letter's list of files is: its window listener hears the key first.
+    menu = mount(Popover, { target: document.body, props: { open: true, children } });
+    flushSync();
+    // A key the user presses runs the microtasks after each listener, so the closed menu leaves the DOM
+    // before the viewer's listener runs. A dispatched key runs none; this listener stands in for that.
+    window.addEventListener("keydown", settle, true);
+    const onClose = vi.fn();
+    view = mount(Viewer, { target: document.body, props: { id: 1, files: [file("a.ok")], at: 0, onClose, onSave() {}, onOpenApp() {} } });
+    flushSync();
+    document.querySelector<HTMLElement>(".pop button.mi")!.focus();
+
+    escape();
+    flushSync();
+    expect(document.querySelector(".pop")).toBeNull();
+    expect(document.activeElement).toBe(trigger);
+    expect(onClose).not.toHaveBeenCalled();
+
+    escape();
+    expect(onClose).toHaveBeenCalledOnce();
   });
 });
