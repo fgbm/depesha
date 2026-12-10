@@ -44,7 +44,7 @@ export interface Event {
   organizer: Party | null;
   mine: Mine;
   cancelled: boolean;
-  /** The href of the CalDAV calendar it comes from; null on Exchange. */
+  /** The calendar it comes from: the CalDAV href, or the EWS folder id on Exchange. */
   calendar: string | null;
 }
 
@@ -66,7 +66,7 @@ export interface Span {
   events: Event[];
   /** Mailboxes and calendars that did not answer; the meetings of the others are in `events`. */
   failed: Failed[];
-  /** Every calendar of the CalDAV mailboxes asked, hidden ones too, in the server's order. */
+  /** Every calendar of the mailboxes asked, hidden ones too, in the server's order. */
   calendars: CalendarOf[];
 }
 
@@ -106,7 +106,7 @@ export function calendarConnect(ctx: PluginContext, accountId: string, password:
   return ctx.backend<CalendarOf[]>("calendar_connect", { accountId, password });
 }
 
-/** None for Exchange; a Yandex mailbox without its password is a `bad-request`. */
+/** Exchange's calendar folders, the default one first, or a CalDAV mailbox's calendars; a Yandex mailbox without its password is a `bad-request`. */
 export function calendarList(ctx: PluginContext, accountId: string): Promise<CalendarOf[]> {
   return ctx.backend<CalendarOf[]>("calendar_list", { accountId });
 }

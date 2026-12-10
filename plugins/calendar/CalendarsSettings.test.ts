@@ -20,6 +20,9 @@ const HOME: CalendarOf = { account_id: "y", href: "/home/", name: "Дом" };
 const WORK: CalendarOf = { account_id: "y", href: "/work/", name: "Работа" };
 const MAIN: CalendarOf = { account_id: "g", href: "/caldav/v2/anna%40gmail.com/events/", name: "Анна" };
 const BIRTHDAYS: CalendarOf = { account_id: "g", href: "/caldav/v2/birthdays/events/", name: "Дни рождения" };
+// Exchange's calendar folders by their EWS folder ids, the default one first.
+const OWN: CalendarOf = { account_id: "w", href: "AAMkADc0=", name: "Календарь" };
+const TEAM: CalendarOf = { account_id: "w", href: "AAMkADt1=", name: "Команда" };
 
 let shown: ReturnType<typeof mount> | undefined;
 let target: HTMLElement;
@@ -42,7 +45,7 @@ const settle = async () => {
 interface Fake {
   statuses: Status[];
   settings?: Record<string, unknown>;
-  list?: () => Promise<CalendarOf[]>;
+  list?: (accountId?: string) => Promise<CalendarOf[]>;
   connect?: () => Promise<CalendarOf[]>;
   /** Google's page in the browser; it fails as the user or Google ends it. */
   consent?: () => Promise<void>;
@@ -73,7 +76,7 @@ async function draw(fake: Fake) {
       await fake.told?.();
       return now;
     }
-    if (command === "calendar_list") return (fake.list ?? (async () => [HOME, WORK]))();
+    if (command === "calendar_list") return (fake.list ?? (async (id) => (id === "w" ? [OWN, TEAM] : [HOME, WORK])))(args?.accountId);
     if (command === "calendar_connect") {
       const calendars = await (fake.connect ?? (async () => [HOME, WORK]))();
       connected(args?.accountId);
@@ -135,7 +138,7 @@ const deferred = <T>() => {
 };
 
 describe("the rows of the mailbox calendars", () => {
-  it("follow the statuses in the order of the mailboxes: Exchange connected as it is, Yandex waiting for its password", async () => {
+  it("follow the statuses in the order of the mailboxes: Exchange connected with its calendars, Yandex waiting for its password", async () => {
     const { backend } = await draw({ statuses: [status("y", "needs_password"), EXCHANGE] });
     expect(rows().map((r) => r.getAttribute("aria-label"))).toEqual(["Работа", "ivan@yandex.ru"]);
     const exchange = row("Работа");
@@ -143,7 +146,7 @@ describe("the rows of the mailbox calendars", () => {
     expect(exchange.querySelector(".h")?.textContent).toBe("me@work.example · Exchange");
     expect(exchange.querySelector(".state")?.textContent?.trim()).toBe("Подключён");
     expect(field(exchange)).toBeNull();
-    expect(ticks(exchange)).toEqual([]);
+    expect(tickNames(exchange)).toEqual(["Календарь", "Команда"]);
     const yandex = row("ivan@yandex.ru");
     expect(yandex.querySelector(".h")?.textContent).toBe("ivan@yandex.ru");
     expect(yandex.querySelector(".state")?.textContent?.trim()).toBe("Нужен пароль приложения");
@@ -152,7 +155,7 @@ describe("the rows of the mailbox calendars", () => {
     expect(button(yandex, "Проверить")).toBeDefined();
     expect(button(yandex, "Как получить пароль")).toBeDefined();
     expect(hint(yandex)).toBeUndefined();
-    expect(backend).not.toHaveBeenCalledWith("calendar_list", expect.anything());
+    expect(backend).not.toHaveBeenCalledWith("calendar_list", { accountId: "y" });
   });
 
   it("say that Yandex no longer takes the saved password, with the same field", async () => {
@@ -205,7 +208,7 @@ describe("the check of a Yandex app password", () => {
     expect(ticks(yandex).every((t) => t.checked)).toBe(true);
     const dots = [...yandex.querySelectorAll<HTMLElement>("label .dot")].map((d) => d.style.getPropertyValue("--c"));
     expect(dots).toEqual([shade(COLORS.y, 0), shade(COLORS.y, 1)]);
-    expect(backend).not.toHaveBeenCalledWith("calendar_list", expect.anything());
+    expect(backend).not.toHaveBeenCalledWith("calendar_list", { accountId: "y" });
   });
 
   it("keep the field and say what Yandex wants when it refuses the password", async () => {
@@ -268,6 +271,22 @@ describe("the ticks of a connected Yandex mailbox (4.1 А)", () => {
     tell([status("y", "refused")]);
     await settle();
     expect(hint(yandex)).toBe("Яндекс больше не принимает сохранённый пароль.");
+  });
+});
+
+describe("the ticks of a connected Exchange mailbox", () => {
+  it("list its calendar folders in the mailbox's shades, and hide an unticked one by its folder id as for Yandex", async () => {
+    const { set, backend } = await draw({ statuses: [EXCHANGE], settings: { hidden: { y: ["/work/"] } } });
+    expect(backend).toHaveBeenCalledWith("calendar_list", { accountId: "w" });
+    const exchange = row("Работа");
+    expect(tickNames(exchange)).toEqual(["Календарь", "Команда"]);
+    expect(ticks(exchange).every((t) => t.checked)).toBe(true);
+    const dots = [...exchange.querySelectorAll<HTMLElement>("label .dot")].map((d) => d.style.getPropertyValue("--c"));
+    expect(dots).toEqual([shade(COLORS.w, 0), shade(COLORS.w, 1)]);
+    ticks(exchange)[1].click();
+    flushSync();
+    expect(set).toHaveBeenLastCalledWith("hidden", { y: ["/work/"], w: [TEAM.href] });
+    expect(ticks(exchange).map((t) => t.checked)).toEqual([true, false]);
   });
 });
 
@@ -373,7 +392,7 @@ describe("Google's consent from the row (3.1 А)", () => {
     expect(g.querySelector(".state")?.textContent?.trim()).toBe("Подключён");
     expect(tickNames(g)).toEqual(["Анна", "Дни рождения"]);
     expect(ticks(g).every((t) => t.checked)).toBe(true);
-    expect(backend).not.toHaveBeenCalledWith("calendar_list", expect.anything());
+    expect(backend).not.toHaveBeenCalledWith("calendar_list", { accountId: "g" });
     expect(g.getAttribute("aria-busy")).toBeNull();
     expect(document.activeElement).toBe(g);
   });

@@ -53,7 +53,7 @@
   $effect(() => {
     for (const { id, status } of rows) {
       if (status.state === "ready" && faults[id]) faults[id] = null;
-      if (status.kind === "exchange" || status.state !== "ready" || busy[id] || lists[id] || asked.has(id)) continue;
+      if (status.state !== "ready" || busy[id] || lists[id] || asked.has(id)) continue;
       asked.add(id);
       calendarList(ctx, id).then(
         (list) => (lists[id] = list),
