@@ -15,7 +15,7 @@ vi.mock("@tauri-apps/api/core", async (orig) => ({ ...(await orig<object>()), in
 import { readFileSync } from "node:fs";
 import { flushSync, mount, unmount } from "svelte";
 import { SvelteMap, SvelteSet } from "svelte/reactivity";
-import type { FollowupInfo, ListQuery, MessageRow, PluginContext } from "@depesha/plugin-api";
+import type { FollowupInfo, ListQuery, MessageRow, PluginContext, WorkTime } from "@depesha/plugin-api";
 import { i18n } from "../../src/lib/i18n.svelte";
 import { answered, answerMenu, row } from "../../src/lib/testing";
 import { beside } from "./card";
@@ -77,7 +77,7 @@ type LetterOf = (uid: string) => Promise<MeetingLetter | null>;
 
 // The backend answers with the meetings that start in the range asked, as Exchange does, with the
 // letters of a list, with the calendars of the mailboxes and with the invitation letter of a meeting.
-// The colours, the mailboxes, the settings, the language and the plugins switched on change under the
+// The colours, the mailboxes, the settings, the working time, the language and the plugins switched on change under the
 // grid as the core's do. The mailboxes' calendars are told as `first` holds them, else as one Exchange connected.
 function fakeContext(given: Given, rows: MessageRow[] = [], letter: LetterOf = async () => null, first?: Status[]) {
   const span: Span = { calendars: [], ...given };
@@ -93,6 +93,7 @@ function fakeContext(given: Given, rows: MessageRow[] = [], letter: LetterOf = a
     return { ...span, events: span.events.filter((e) => args && inRange(e, args.from, args.to)) };
   });
   const colors = new SvelteMap([["a", "#3f7cc4"]]);
+  const work = new SvelteMap<string, WorkTime>([["now", { day: { h: 9, m: 0 }, evening: { h: 18, m: 0 }, days: [1, 2, 3, 4, 5] }]]);
   const boxes = new SvelteMap<string, Box>([["a", { id: "a", email: "me@example.com", display_name: "", label: "Работа" }]]);
   const plugins = new SvelteSet(["snooze", "followups"]);
   const kept = new SvelteMap<string, unknown>();
@@ -103,7 +104,7 @@ function fakeContext(given: Given, rows: MessageRow[] = [], letter: LetterOf = a
     lang: () => i18n.lang,
     t: (text: { ru: string }, params: Record<string, string> = {}) => text.ru.replace(/\{(\w+)\}/g, (m, k) => params[k] ?? m),
     plural: (n: number, forms: { ru: Record<string, string> }) => (forms.ru[new Intl.PluralRules("ru").select(n)] ?? forms.ru.other).replace("{n}", String(n)),
-    workTime: () => ({ day: { h: 9, m: 0 }, evening: { h: 18, m: 0 }, days: [1, 2, 3, 4, 5] }),
+    workTime: () => work.get("now")!,
     // As the core reads keys: a modifier makes another key.
     isKey: (e: KeyboardEvent, command: string) => command === "core.meeting-answer" && e.key === "y" && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey,
     backend,
@@ -118,7 +119,7 @@ function fakeContext(given: Given, rows: MessageRow[] = [], letter: LetterOf = a
     statuses = next;
     tell("calendar-changed");
   };
-  return { ctx, backend, colors, boxes, plugins, opened, kept, calendars, tell, changed: () => tell("counters-changed") };
+  return { ctx, backend, colors, work, boxes, plugins, opened, kept, calendars, tell, changed: () => tell("counters-changed") };
 }
 
 let target: HTMLElement;
@@ -304,6 +305,37 @@ describe("the grid while it is shown", () => {
     expect(focusedTitle()).toBe("Ретро");
     await settle();
     expect(focusedTitle()).toBe("Ретро");
+  });
+});
+
+// 48 px an hour (map.ts). jsdom keeps the `scrollTop` the library gives, as it draws nothing.
+describe("the working time in the grid", () => {
+  const main = () => target.querySelector<HTMLElement>(".ec-main")!;
+  const workStyle = () => ["--work-from", "--work-to", "--hour"].map((p) => target.querySelector<HTMLElement>(".grid")!.style.getPropertyValue(p));
+  const daysOff = (part: string) => [...target.querySelectorAll(`${part} .ec-day.off`)].map((d) => [...d.classList].find((c) => /^ec-(mon|tue|wed|thu|fri|sat|sun)$/.test(c)));
+
+  it("opens with the hour before the working day at the top, and again on the next week", async () => {
+    await open({ events: [], failed: [] });
+    expect(main().scrollTop).toBe(8 * 48);
+    main().scrollTop = 0;
+    button("Вперёд").click();
+    await settle();
+    expect(main().scrollTop).toBe(8 * 48);
+  });
+
+  it("opens at midnight for a working day that starts in its first hour, and follows a change of the hours", async () => {
+    const { work } = await open({ events: [], failed: [] });
+    work.set("now", { day: { h: 0, m: 30 }, evening: { h: 17, m: 45 }, days: [1, 2, 3, 4, 5] });
+    await settle();
+    expect(main().scrollTop).toBe(0);
+    expect(workStyle()).toEqual(["0.5", "17.75", "48px"]);
+  });
+
+  it("gives its style the working hours and the height of an hour, and marks the days off in the body and the all-day row", async () => {
+    await open({ events: [], failed: [] });
+    expect(workStyle()).toEqual(["9", "18", "48px"]);
+    expect(daysOff(".ec-body")).toEqual(["ec-sat", "ec-sun"]);
+    expect(daysOff(".ec-all-day")).toEqual(["ec-sat", "ec-sun"]);
   });
 });
 

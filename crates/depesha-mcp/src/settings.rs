@@ -179,9 +179,21 @@ const OPEN: &[Open] = &[
         Kind::Flag,
         "the note about the three parts of a Markdown letter in the format menu",
     ),
-    open("day_start", Kind::Clock, "when the day begins for snoozing"),
-    open("evening_start", Kind::Clock, "when the evening begins for snoozing"),
-    open("work_days", Kind::Days, "the working days for snoozing"),
+    open(
+        "day_start",
+        Kind::Clock,
+        "when the day begins for snoozing; the start of the working time in the calendar",
+    ),
+    open(
+        "evening_start",
+        Kind::Clock,
+        "when the evening begins for snoozing; the end of the working time in the calendar",
+    ),
+    open(
+        "work_days",
+        Kind::Days,
+        "the working days for snoozing and in the calendar",
+    ),
 ];
 
 /// Whether an agent with `Right::Settings` may read and change this key of the settings.

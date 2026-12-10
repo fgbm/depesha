@@ -1174,15 +1174,18 @@ hints: boolean,
  */
 markdown_parts_note: boolean, 
 /**
- * When the day begins for «Snooze» (#95), `H:MM`: «Tomorrow» and the working days point here.
+ * When the day begins (#95), `H:MM`: «Tomorrow» and the working days of «Snooze» point here,
+ * and the calendar's working time starts here.
  */
 day_start: string, 
 /**
- * When the evening begins for «Snooze», `H:MM`: «This evening» points here.
+ * When the evening begins, `H:MM`: «This evening» of «Snooze» points here, and the calendar's
+ * working time ends here.
  */
 evening_start: string, 
 /**
- * Working days for «Snooze», ISO: 1 Monday … 7 Sunday. Empty means none.
+ * Working days for «Snooze» and the calendar, ISO: 1 Monday … 7 Sunday. Empty means none.
+ * The calendar shades the other days.
  */
 work_days: Array<number>, };
 

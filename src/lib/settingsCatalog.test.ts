@@ -72,7 +72,7 @@ describe("every setting in its section, as the table of screen 3 has it (0.8.12,
     ["reading", "Письмо", ["letter_view", "layer_view", "meeting_letter", "attachments_dir"]],
     ["writing", "Новые письма", ["compose_format", "layer_format", "default_account", "image_max_px"]],
     ["writing", null, ["undo_send"]],
-    ["later", "Время для отложенных писем", ["day_start", "evening_start", "work_days"]],
+    ["later", "Рабочее время", ["day_start", "evening_start", "work_days"]],
     ["later", null, ["waiting"]],
     ["storage", "Офлайн-доступ", ["offline", "offline_attachments"]],
     ["storage", "Заполнение ящиков", ["quota_warn", "quota_levels", "quota_repeat", "quota_own", "large_mb"]],
@@ -149,6 +149,22 @@ describe("the invitation after the answer", () => {
     expect(row().hint?.({ meeting_letter: "stay" } as Settings, c)).toBeNull();
     expect(row().hint?.({ meeting_letter: "archive" } as Settings, c)).toBe("Письмо уходит из входящих, когда ответ отправлен. В других папках остаётся на месте.");
     expect(row().hint?.({ meeting_letter: "trash" } as Settings, c)).toContain("уходит");
+  });
+});
+
+describe("the working time, which «Snooze» and the calendar share (0.9.1)", () => {
+  const hint = (id: string) => rows().find((r) => r.id === id)!.hint?.({} as Settings, { accounts: [], noTray: false });
+
+  it("names the calendar in the hints of its rows", () => {
+    expect(hint("day_start")).toBe("«Завтра», «Эти выходные», рабочие дни, «Следующая неделя» и «Следующий месяц»; в календаре — начало рабочего времени");
+    expect(hint("evening_start")).toBe("«Вечером» (сегодня); в календаре — конец рабочего времени");
+    expect(hint("work_days")).toBe("В календаре остальные дни затенены");
+  });
+
+  it("is named in English too", () => {
+    i18n.lang = "en";
+    expect(pageSpec("later")?.groups[0].title?.()).toBe("Working time");
+    expect(hint("work_days")).toBe("The calendar shades the other days");
   });
 });
 

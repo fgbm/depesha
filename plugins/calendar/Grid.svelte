@@ -1,6 +1,6 @@
 <script lang="ts">
   import { Calendar, TimeGrid } from "@event-calendar/core";
-  import { anchorOf, MeetingCard, openAnswerMenu, type Lang, type Notice, type PluginContext, type WorkTime } from "@depesha/plugin-api";
+  import { anchorOf, MeetingCard, openAnswerMenu, type Clock, type Lang, type Notice, type PluginContext, type WorkTime } from "@depesha/plugin-api";
   import { onDestroy, tick, untrack } from "svelte";
   import { rangeTitle, showsToday, stepFrom, type GridView, type Range } from "./bar";
   import { beside, noticeOf } from "./card";
@@ -19,6 +19,7 @@
   let range = $state<Range | null>(null);
   const failed = $derived(span?.failed ?? []);
   const byId = $derived(new Map((span?.events ?? []).map((e) => [shownId(e), e])));
+  const work = $derived(ctx.workTime());
 
   let root: HTMLDivElement;
   let heading: HTMLHeadingElement;
@@ -141,7 +142,11 @@
     weekdays: (t.weekdays as string[]).map((cls, i) => (work.days.includes(i || 7) ? cls : `${cls} off`)),
   });
 
-  const scrollTime = (work: WorkTime) => work.day.h * 3600 + work.day.m * 60;
+  const hours = (c: Clock) => c.h + c.m / 60;
+
+  // The hour before the working day stands at the top, but never one before midnight. The library
+  // scrolls to half a slot above `scrollTime`.
+  const scrollTime = (w: WorkTime) => Math.max(0, w.day.h * 3600 + w.day.m * 60 - 3600) + SLOT.seconds / 2;
 
   const name = (id: string) => {
     const a = ctx.mail.accounts().find((x) => x.id === id);
@@ -433,6 +438,7 @@
       },
     })),
   );
+  const hourPx = $derived(((options.slotHeight ?? SLOT.px) * 3600) / SLOT.seconds);
 
   $effect(() => {
     options.view = view;
@@ -443,7 +449,6 @@
     options.dayHeaderFormat = dayHeader(lang);
   });
   $effect(() => {
-    const work = ctx.workTime();
     options.scrollTime = scrollTime(work);
     options.theme = theme(work);
   });
@@ -471,7 +476,15 @@
       </p>
     {/each}
   </div>
-  <div class="grid" bind:this={area} tabindex="-1" onscrollcapture={() => card && closeCard()}>
+  <div
+    class="grid"
+    bind:this={area}
+    tabindex="-1"
+    style:--work-from={hours(work.day)}
+    style:--work-to={hours(work.evening)}
+    style:--hour="{hourPx}px"
+    onscrollcapture={() => card && closeCard()}
+  >
     <Calendar plugins={[TimeGrid]} {options}>
       {#snippet allDayContent()}{ctx.t(S.allDay)}{/snippet}
       {#snippet eventContent({ event }: Calendar.EventContentInfo)}
@@ -678,6 +691,19 @@
   .grid :global(.ec-col-head.off) {
     color: var(--muted);
     font-weight: 400;
+  }
+
+  /* The time outside the working hours is shaded (mockup 04): before and after them on a working
+     day, a day off whole, in the body and in the all-day row. A day cell of the body spans 0:00 to
+     24:00, so a band ends at its hour times the height of an hour. */
+  .grid :global(.ec-body .ec-day:not(.off)) {
+    --from: calc(var(--work-from) * var(--hour));
+    --to: calc(var(--work-to) * var(--hour));
+    background-image: linear-gradient(var(--paper-2) var(--from), transparent var(--from), transparent var(--to), var(--paper-2) var(--to));
+  }
+
+  .grid :global(.ec-day.off) {
+    background: var(--paper-2);
   }
 
   .grid :global(.ec-sidebar) {

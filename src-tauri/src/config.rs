@@ -179,11 +179,14 @@ pub struct Settings {
     /// The note about the three parts of a Markdown letter in the format menu (#103): `false`
     /// once the user closed it; Settings → Look → Hints brings it back.
     pub markdown_parts_note: bool,
-    /// When the day begins for «Snooze» (#95), `H:MM`: «Tomorrow» and the working days point here.
+    /// When the day begins (#95), `H:MM`: «Tomorrow» and the working days of «Snooze» point here,
+    /// and the calendar's working time starts here.
     pub day_start: String,
-    /// When the evening begins for «Snooze», `H:MM`: «This evening» points here.
+    /// When the evening begins, `H:MM`: «This evening» of «Snooze» points here, and the calendar's
+    /// working time ends here.
     pub evening_start: String,
-    /// Working days for «Snooze», ISO: 1 Monday … 7 Sunday. Empty means none.
+    /// Working days for «Snooze» and the calendar, ISO: 1 Monday … 7 Sunday. Empty means none.
+    /// The calendar shades the other days.
     pub work_days: Vec<u8>,
 }
 

@@ -288,6 +288,7 @@ const R = {
     kind: "days",
     key: "work_days",
     label: () => t("settings.workDays"),
+    hint: () => t("settings.workDaysNote"),
     warn: (s) => (s.work_days.length === 0 ? t("settings.noWorkDays") : null),
   },
   waiting: {
@@ -456,7 +457,7 @@ export const PAGES: PageSpec[] = [
     title: () => t("settings.page.later"),
     icon: Clock,
     groups: [
-      group("snooze", () => t("settings.snoozeTimes"), [R.day_start, R.evening_start, R.work_days]),
+      group("snooze", () => t("settings.workTime"), [R.day_start, R.evening_start, R.work_days]),
       group("waiting", null, [R.waiting]),
     ],
   },
