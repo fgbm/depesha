@@ -41,7 +41,7 @@
   import { registry } from "../../plugin-host/registry.svelte";
   import type { Key } from "../../lib/i18n.svelte";
   import type { Answer, AttachmentInfo, MessageRow, Notice } from "../../lib/types";
-  import type { MeetingAt, Rendered } from "../../plugin-api";
+  import type { MeetingAt, MeetingCardAt, Rendered } from "../../plugin-api";
 
   let {
     notice,
@@ -96,6 +96,7 @@
   });
   // An answer to an invitation tells someone's answer, not a time the reader has to keep.
   const notes = $derived(meeting && !cancelled && !reply ? registry.collect<Rendered, MeetingAt>("meetingNotes", { meeting, ...meetingSpan(meeting), account_id: row.account_id }) : []);
+  const actions = $derived(registry.collect<Rendered, MeetingCardAt>("meetingActions", { notice, row: { account_id: row.account_id, message_id: row.message_id ?? "" } }));
   /** The answer of the one who wrote a `REPLY`: the pill of the card. */
   const answer = $derived(answerLabel(meeting?.attendees.find((a) => a.status && a.status !== "needs_action")?.status ?? null));
 
@@ -109,6 +110,8 @@
   let changing = $state<{ letter: string; was: Answer | null } | null>(null);
   const picking = $derived(answerable && (!standing || (changing?.letter === letter && changing.was === standing)));
   const menuItems = $derived(!!attachment || (!!link && !cancelled));
+  // «⋯» goes to the end of the row when something besides the answer buttons stands before it (5.1 Б).
+  const menuEnd = $derived((!picking && answerable) || actions.length > 0);
   let changeButton = $state<HTMLButtonElement | null>(null);
   let acceptButton = $state<HTMLButtonElement | null>(null);
   let answersRow = $state<HTMLDivElement | null>(null);
@@ -234,7 +237,7 @@
     {/if}
 
     {#if compact}
-      {#if answerable || menuItems}
+      {#if answerable || menuItems || actions.length}
         <div class="cal-a" data-meeting-answers bind:this={answersRow}>
           {#if picking}
             <button class="btn primary" bind:this={acceptButton} onclick={() => void give("accepted")}>{t("cal.accept")}</button>
@@ -244,10 +247,11 @@
             <span class="you" class:yes={standing === "accepted"}>{@render mark(standing)}{t(`cal.you.${standing}` as Key)}</span>
             <button class="link" bind:this={changeButton} onclick={() => void change()}>{t("cal.change")}</button>
           {/if}
+          {#each actions as a, i (i)}<a.component {...a.props ?? {}} />{/each}
           {#if menuItems}
-            <span class="anchor" class:end={!picking && answerable}>
+            <span class="anchor" class:end={menuEnd}>
               <button class="btn ghost icon" title={t("act.more")} aria-label={t("act.more")} onclick={() => (menu = !menu)}><Ellipsis size={14} /></button>
-              <Popover bind:open={menu} align={!picking && answerable ? "right" : "left"}>
+              <Popover bind:open={menu} align={menuEnd ? "right" : "left"}>
                 {#if attachment && onAdd && !cancelled && !reply && !notice.problem}
                   <button class="mi" onclick={() => { menu = false; onAdd(attachment); }}>{t("cal.addToCalendar")}</button>
                 {/if}
@@ -265,7 +269,7 @@
           {/if}
         </div>
       {/if}
-    {:else if attachment || (link && !cancelled)}
+    {:else if attachment || (link && !cancelled) || actions.length}
       <div class="cal-a">
         {#if attachment && onAdd && !cancelled && !reply && !notice.problem}
           <button class="btn primary" onclick={() => onAdd(attachment)}><CalendarPlus size={14} /> {t("cal.addToCalendar")}</button>
@@ -287,6 +291,7 @@
             </Popover>
           </span>
         {/if}
+        {#each actions as a, i (i)}<a.component {...a.props ?? {}} />{/each}
       </div>
     {/if}
   </div>

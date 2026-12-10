@@ -430,10 +430,11 @@ export class ActionRunner {
 
   /**
    * Offers to take back something that is not a move of letters (a merge of people, #104): the
-   * toast's button and "z" run `run`, for `ms`, then it is no longer on offer. The returned function
-   * withdraws the offer early.
+   * toast's button and "z" run `run`, for `ms`, then it is no longer on offer. `done` runs when the
+   * time is out with nothing taken back. The returned function withdraws the offer early, and then
+   * `done` does not run.
    */
-  offer(text: string, run: () => Promise<void>, ms = 10_000): () => void {
+  offer(text: string, run: () => Promise<void>, ms = 10_000, done?: () => void): () => void {
     const u: Undoable = { moved: [], text };
     this.breaks++;
     this.lastUndo = u;
@@ -453,7 +454,11 @@ export class ActionRunner {
       if (this.lastUndo === u) this.lastUndo = null;
       this.host.ui.dismiss(toast);
     };
-    setTimeout(withdraw, ms);
+    setTimeout(() => {
+      const kept = !u.expired && !u.undone;
+      withdraw();
+      if (kept) done?.();
+    }, ms);
     return withdraw;
   }
 

@@ -18,7 +18,7 @@ import { listed, shortcuts } from "../lib/shortcuts.svelte";
 import { addressesOf, allMailQuery, blankPerson, matchPerson } from "../lib/people";
 import { peopleBook } from "../lib/peopleBook.svelte";
 import { registry } from "./registry.svelte";
-import { guardCommand, guardKey, guardListFilter, guardPage, guardView } from "./guard";
+import { action, guardCommand, guardKey, guardListFilter, guardPage, guardView } from "./guard";
 
 function fill(s: string, params?: Record<string, string | number>): string {
   return params ? s.replace(/\{(\w+)\}/g, (m, k: string) => (k in params ? String(params[k]) : m)) : s;
@@ -200,7 +200,7 @@ function context(plugin: Plugin, disposers: (() => void)[], live: () => boolean)
       accountColor: (id) => app.mailboxes.accountColor(id),
       folders: () => app.mailboxes.folders,
       perform: (text, ids, run, failText) => app.actions.perform(text, ids, run, failText),
-      offerUndo: (text, run) => app.actions.offer(text, run),
+      offerUndo: (text, run, done) => app.actions.offer(text, run, undefined, done && action(id, "the end of an undo offer", done, fail)),
       reload: () => app.selection.reload(), scheduleReload: () => app.selection.scheduleReload(),
       showView: (view) => app.selection.setView({ kind: "plugin", id: view }),
       showPage: (page) => app.selection.setView({ kind: "page", id: page }),
@@ -246,6 +246,7 @@ function context(plugin: Plugin, disposers: (() => void)[], live: () => boolean)
       banner: (p) => add("banners", id, p),
       rowTag: (p) => add("rowTags", id, p),
       meetingNote: (p) => add("meetingNotes", id, p),
+      meetingAction: (p) => add("meetingActions", id, p),
       view: (v) => add("views", id, guardView(id, v, fail)),
       page: (p) => add("pages", id, guardPage(id, p)),
       listFilter: (f) => add("listFilters", id, guardListFilter(id, f, fail)),

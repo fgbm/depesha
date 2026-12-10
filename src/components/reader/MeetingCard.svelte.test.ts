@@ -25,7 +25,7 @@ import MeetingCard from "./MeetingCard.svelte";
 import { registry } from "../../plugin-host/registry.svelte";
 import calendar from "../../../plugins/calendar";
 import type { Event, Span, Status, Wall as ExchangeWall } from "../../../plugins/calendar/events";
-import type { MeetingAt, PluginContext, PluralForms, Rendered } from "../../plugin-api";
+import type { MeetingAt, MeetingCardAt, PluginContext, PluralForms, Rendered } from "../../plugin-api";
 import { i18n } from "../../lib/i18n.svelte";
 import { settings, resetFakes } from "../../lib/testing";
 import { app } from "../../lib/store.svelte";
@@ -529,6 +529,110 @@ describe("a line a plugin adds to the card", () => {
   it("leaves the card as it was when no plugin adds one", () => {
     const t = draw(notice());
     expect(t.querySelector(".cal-d")!.previousElementSibling!.textContent).toContain("Участники: 3");
+  });
+});
+
+const act: Rendered = { component: Bell, props: { class: "act" } };
+const off = () => notice({ method: "cancel", cancelled: true, events: [meeting({ cancelled: true })] });
+
+/** The children of the card's row by what they are: the plugin's action, «⋯», or a button's label. */
+const actionRow = (t: HTMLElement) =>
+  [...t.querySelector(".cal-a")!.children].map((e) => (e.classList.contains("act") ? "act" : e.classList.contains("anchor") ? "⋯" : (e.getAttribute("aria-label") ?? e.textContent?.trim())));
+
+/** The card as a calendar's grid draws it: the props of the contract, the letter unknown. */
+function drawGridCard(n: Notice): HTMLElement {
+  app.settingsCtl.settings = settings();
+  const target = document.createElement("div");
+  document.body.append(target);
+  view = mount(MeetingCard, { target, props: { notice: n, row: { account_id: "a", message_id: "" } } });
+  flushSync();
+  return target;
+}
+
+function inExchange(run: () => void) {
+  app.mailboxes.accounts = [{ id: "a", ews: {} } as unknown as AccountView];
+  try {
+    run();
+  } finally {
+    app.mailboxes.accounts = [];
+  }
+}
+
+describe("an action a plugin adds to the row of a card in a letter", () => {
+  beforeEach(() => resetAnswers());
+  afterEach(() => registry.removeOwner("test"));
+
+  it("stands at the end of the row of a cancelled meeting, and is told the notice and the letter", () => {
+    const told = vi.fn((_: MeetingCardAt) => act);
+    registry.add("meetingActions", "test", told);
+    const n = off();
+    const t = draw(n);
+    expect(actionRow(t)).toEqual(["Сохранить .ics", "Открыть как текст", "⋯", "act"]);
+    expect(told).toHaveBeenCalledWith({ notice: n, row: { account_id: letter.account_id, message_id: letter.message_id } });
+  });
+
+  it("stands before «⋯» of a meeting called off in Exchange, and «⋯» goes to the end", () => {
+    registry.add("meetingActions", "test", () => act);
+    inExchange(() => {
+      const t = draw(off());
+      expect(actionRow(t)).toEqual(["act", "⋯"]);
+      expect(t.querySelector(".cal-a .anchor")!.classList.contains("end")).toBe(true);
+    });
+  });
+
+  it("stands before «⋯» of an invitation to answer, and at the end of the row of one that is not", () => {
+    registry.add("meetingActions", "test", () => act);
+    expect(actionRow(draw(notice({ answerable: true })))).toEqual(["Принять", "Под вопросом", "Отклонить", "act", "⋯"]);
+    unmount(view!);
+    expect(actionRow(draw(notice()))).toEqual(["Добавить в календарь", "Сохранить .ics", "⋯", "act"]);
+  });
+
+  it("adds nothing when the plugin has nothing to add", () => {
+    registry.add("meetingActions", "test", () => null);
+    expect(actionRow(draw(notice({ answerable: true })))).toEqual(["Принять", "Под вопросом", "Отклонить", "⋯"]);
+  });
+});
+
+describe("an action a plugin adds to a card without its letter, as in a calendar's grid", () => {
+  beforeEach(() => resetAnswers());
+  afterEach(() => registry.removeOwner("test"));
+
+  it("makes the row of a card that has nothing else to offer, and is told an empty Message-ID", () => {
+    const told = vi.fn((_: MeetingCardAt) => act);
+    registry.add("meetingActions", "test", told);
+    const n = off();
+    expect(actionRow(drawGridCard(n))).toEqual(["act"]);
+    expect(told).toHaveBeenCalledWith({ notice: n, row: { account_id: "a", message_id: "" } });
+    unmount(view!);
+    inExchange(() => expect(actionRow(drawGridCard(off()))).toEqual(["act"]));
+  });
+
+  it("draws no empty row when the plugin has nothing to add", () => {
+    registry.add("meetingActions", "test", () => null);
+    expect(drawGridCard(off()).querySelector(".cal-a")).toBeNull();
+  });
+
+  it("is left out when its plugin throws, and the card and the other actions stay", () => {
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    registry.add("meetingActions", "test", () => {
+      throw new Error("boom");
+    });
+    registry.add("meetingActions", "test", () => act);
+    const t = drawGridCard(off());
+    expect(t.querySelector(".cal-t")?.textContent).toBe("Планёрка по выпуску: сроки, заявки");
+    expect(actionRow(t)).toEqual(["act"]);
+    expect(logged).toHaveBeenCalledWith("plugin test:", expect.any(Error));
+    logged.mockRestore();
+  });
+
+  it("follows what its provider reads", () => {
+    const shown = $state({ on: false });
+    registry.add("meetingActions", "test", () => (shown.on ? act : null));
+    const t = drawGridCard(off());
+    expect(t.querySelector(".cal-a")).toBeNull();
+    shown.on = true;
+    flushSync();
+    expect(actionRow(t)).toEqual(["act"]);
   });
 });
 

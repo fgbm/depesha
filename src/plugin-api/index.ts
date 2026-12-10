@@ -19,7 +19,7 @@ export { keyText } from "../lib/keymap";
 export { instant } from "../lib/meeting";
 export type { FileViewer, ViewedFile } from "../lib/viewer";
 import type { FileViewer } from "../lib/viewer";
-import type { Meeting } from "../lib/types";
+import type { Meeting, Notice } from "../lib/types";
 import type { Anchor } from "../lib/anchor";
 import type { WorkTime } from "../lib/workTime";
 import { meetingAnswers } from "../lib/meetingAnswers.svelte";
@@ -205,6 +205,12 @@ export interface MeetingAt {
   account_id: string;
 }
 
+/** The card as `ui.meetingAction` is told it: the props of `MeetingCard`, with an empty `message_id` for a card without its letter. */
+export interface MeetingCardAt {
+  notice: Notice;
+  row: { account_id: string; message_id: string };
+}
+
 /** A list view of its own, e.g. "Snoozed": a sidebar entry and a query. */
 export interface View {
   id: string;
@@ -379,8 +385,11 @@ export interface PluginContext {
     folders(): FolderInfo[];
     /** Takes messages out of the list, runs `run`, offers undo of the moves it returns. */
     perform(text: string | ((moved: Moved[]) => string), ids: number[], run: (ids: number[]) => Promise<Moved[]>, failText: string): Promise<void>;
-    /** Offers to take back something that is not a move: a toast with a button, and "z" does the same. */
-    offerUndo(text: string, run: () => Promise<void>): void;
+    /**
+     * Offers to take back something that is not a move: a toast with a button, and "z" does the same.
+     * `done` runs once the offer runs out with nothing taken back, and not at all when the window closes first.
+     */
+    offerUndo(text: string, run: () => Promise<void>, done?: () => void): void;
     reload(): void;
     /** Like `reload`, but for backend events in bursts: waits out the burst, then reloads once. */
     scheduleReload(): void;
@@ -462,6 +471,8 @@ export interface PluginContext {
     rowTag(provider: (row: MessageRow) => RowTag | null): void;
     /** A line in a meeting card, last of its rows, e.g. what else is on then; none on a cancelled meeting or an answer, and a throw costs only that line. */
     meetingNote(provider: (m: MeetingAt) => Rendered | null): void;
+    /** A control in a meeting card's row of actions, before «⋯», on a cancelled meeting too; a throw costs only that control. */
+    meetingAction(provider: (card: MeetingCardAt) => Rendered | null): void;
     view(v: View): void;
     page(p: Page): void;
     /** Which messages lists show; lists without mail from outside (Sent, Drafts) do not offer it. */

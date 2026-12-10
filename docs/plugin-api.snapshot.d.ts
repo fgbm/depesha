@@ -279,6 +279,14 @@ export interface MeetingAt {
 
 export declare const MeetingCard: Component<MeetingCardProps>;
 
+export interface MeetingCardAt {
+    notice: Notice;
+    row: {
+        account_id: string;
+        message_id: string;
+    };
+}
+
 export interface MeetingCardProps {
     notice: Notice;
     row: {
@@ -446,7 +454,7 @@ export interface PluginContext {
         accountColor(id: string): string;
         folders(): FolderInfo[];
         perform(text: string | ((moved: Moved[]) => string), ids: number[], run: (ids: number[]) => Promise<Moved[]>, failText: string): Promise<void>;
-        offerUndo(text: string, run: () => Promise<void>): void;
+        offerUndo(text: string, run: () => Promise<void>, done?: () => void): void;
         reload(): void;
         scheduleReload(): void;
         showView(id: string): void;
@@ -517,6 +525,7 @@ export interface PluginContext {
         banner(provider: (msg: OpenedMessage) => Banner | null): void;
         rowTag(provider: (row: MessageRow) => RowTag | null): void;
         meetingNote(provider: (m: MeetingAt) => Rendered | null): void;
+        meetingAction(provider: (card: MeetingCardAt) => Rendered | null): void;
         view(v: View): void;
         page(p: Page): void;
         listFilter(f: ListFilter): void;

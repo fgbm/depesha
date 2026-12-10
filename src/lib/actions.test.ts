@@ -505,6 +505,65 @@ describe("an offer to take back something that is not a move (#104)", () => {
   });
 });
 
+// A removal that reaches the server only once nobody took it back: the toast ran out.
+describe("an offer that ends with nothing taken back", () => {
+  beforeEach(() => vi.useFakeTimers());
+  afterEach(() => vi.useRealTimers());
+
+  it("runs `done` once, on its timeout, also after its toast was closed", () => {
+    const s = new AppStore();
+    const done = vi.fn();
+    s.actions.offer("Удалена", async () => {}, 10_000, done);
+    s.ui.dismiss(s.ui.toasts.at(-1)!.id);
+    vi.advanceTimersByTime(9_999);
+    expect(done).not.toHaveBeenCalled();
+    expect(s.actions.lastUndo?.text).toBe("Удалена");
+    vi.advanceTimersByTime(2);
+    expect(done).toHaveBeenCalledTimes(1);
+    vi.advanceTimersByTime(60_000);
+    expect(done).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not run `done` after an undo by the toast's button", async () => {
+    const s = new AppStore();
+    const done = vi.fn();
+    s.actions.offer("Удалена", async () => {}, 10_000, done);
+    s.ui.toasts.at(-1)!.action!.run();
+    await flush();
+    vi.advanceTimersByTime(10_001);
+    expect(done).not.toHaveBeenCalled();
+  });
+
+  it("does not run `done` after an undo by z", async () => {
+    const s = new AppStore();
+    const done = vi.fn();
+    s.actions.offer("Удалена", async () => {}, 10_000, done);
+    await s.actions.undo();
+    vi.advanceTimersByTime(10_001);
+    expect(done).not.toHaveBeenCalled();
+  });
+
+  it("does not run `done` when the caller withdraws the offer early", () => {
+    const s = new AppStore();
+    const done = vi.fn();
+    const withdraw = s.actions.offer("Удалена", async () => {}, 10_000, done);
+    withdraw();
+    expect(s.actions.lastUndo).toBeNull();
+    vi.advanceTimersByTime(10_001);
+    expect(done).not.toHaveBeenCalled();
+  });
+
+  it("is as before without `done`: gone after its time, nothing to z", async () => {
+    const s = new AppStore();
+    const run = vi.fn(async () => {});
+    s.actions.offer("Удалена", run);
+    vi.advanceTimersByTime(10_001);
+    expect(s.actions.lastUndo).toBeNull();
+    await s.actions.undo();
+    expect(run).not.toHaveBeenCalled();
+  });
+});
+
 describe("the toast of an offer takes back its own offer", () => {
   it("also after another action, and leaves that action's undo on offer", async () => {
     const s = await inbox();

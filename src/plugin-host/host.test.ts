@@ -34,6 +34,8 @@ vi.mock("../lib/store.svelte", () => ({
     windowOf: null as number | null,
     // A plugin that goes takes the window home only from a page of its own (page.test.ts).
     list: { view: { kind: "unified", role: "inbox" } },
+    actions: { offer: vi.fn(() => () => {}) },
+    ui: { fail: vi.fn() },
     settingsCtl: {
       settings,
       pending: false,
@@ -364,5 +366,36 @@ describe("the «Keys» page for a plugin", () => {
     app.windowOf = 7;
     expect(ctx.keys.list()).toEqual([]);
     expect(ctx.keys.check("core.reply", ["r"])).toEqual({ unknown: true });
+  });
+});
+
+describe("an action in a meeting card and the end of an undo offer", () => {
+  it("puts the card's action in the registry under the plugin's name", () => {
+    const ctx = ctxOf();
+    const provider = () => null;
+    ctx.ui.meetingAction(provider);
+    expect(registry.add).toHaveBeenCalledWith("meetingActions", "always-on", provider);
+  });
+
+  it("offers the undo as before without `done`", () => {
+    const run = async () => {};
+    ctxOf().mail.offerUndo("Удалена", run);
+    const call = vi.mocked(app.actions.offer).mock.lastCall!;
+    expect(call.slice(0, 2)).toEqual(["Удалена", run]);
+    expect(call[3]).toBeUndefined();
+  });
+
+  it("hands `done` to the offer, and a throw in it is the plugin's failure, logged and shown", () => {
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    const done = vi.fn(() => {
+      throw new Error("boom");
+    });
+    ctxOf().mail.offerUndo("Удалена", async () => {}, done);
+    const ended = vi.mocked(app.actions.offer).mock.lastCall![3]!;
+    expect(() => ended()).not.toThrow();
+    expect(done).toHaveBeenCalledTimes(1);
+    expect(logged).toHaveBeenCalledWith(expect.stringContaining("plugin always-on"), expect.any(Error));
+    expect(app.ui.fail).toHaveBeenCalledWith(expect.any(Error));
+    logged.mockRestore();
   });
 });
