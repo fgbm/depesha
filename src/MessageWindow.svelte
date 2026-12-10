@@ -36,8 +36,11 @@
     // An answer being written is not dropped by closing the window unasked. Quitting
     // from the tray or Ctrl+Q closes this window the same way, so the same question is asked.
     let asking = false;
+    // The Tauri API destroys the window once this handler settles, unless it prevents that. An
+    // undo still on offer goes with the window: what it holds back, as a meeting's removal from
+    // the calendar, is done first. A slow server does not hold the window up.
     const off = win.onCloseRequested(async (e) => {
-      if (!app.compose.unsaved) return;
+      if (!app.compose.unsaved) return app.actions.flush(4000);
       e.preventDefault();
       // A second question would answer the first with a refusal, and the quit would be called off.
       if (asking) return;
@@ -46,7 +49,7 @@
       asking = false;
       if (ok) {
         // The drafts are kept before the window goes; a slow server does not hold it up (#71).
-        await app.compose.saveAll(4000);
+        await Promise.all([app.compose.saveAll(4000), app.actions.flush(4000)]);
         await win.destroy();
       }
       // Kept: a quit waiting for this window stops.

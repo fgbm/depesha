@@ -387,9 +387,9 @@ export interface PluginContext {
     perform(text: string | ((moved: Moved[]) => string), ids: number[], run: (ids: number[]) => Promise<Moved[]>, failText: string): Promise<void>;
     /**
      * Offers to take back something that is not a move: a toast with a button, and "z" does the same.
-     * `done` runs once the offer runs out with nothing taken back, and not at all when the window closes first.
+     * `done` runs once when the offer runs out with nothing taken back, or at once when its window closes, which waits a few seconds for the promise it returns.
      */
-    offerUndo(text: string, run: () => Promise<void>, done?: () => void): void;
+    offerUndo(text: string, run: () => Promise<void>, done?: () => void | Promise<void>): void;
     reload(): void;
     /** Like `reload`, but for backend events in bursts: waits out the burst, then reloads once. */
     scheduleReload(): void;

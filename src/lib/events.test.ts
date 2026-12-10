@@ -13,10 +13,41 @@ import { api, emit, flush, resetFakes, settings } from "./testing";
 import type { AppStore } from "./store.svelte";
 import type { View } from "./list.svelte";
 
+// No offer to undo holds back its end.
+const IDLE = { ending: false, flush: async () => {} };
+
+describe("a quit while an offer to undo holds back its end", () => {
+  const holding = (flushOffers: (ms: number) => Promise<void>) =>
+    ({ compose: { unsaved: false, saveAll: vi.fn(async () => {}) }, ui: {}, settingsCtl: { settings: {} }, mailboxes: { accounts: [] }, actions: { ending: true, flush: vi.fn(flushOffers) } }) as unknown as AppStore;
+
+  it("ends the offers at once and says the window is through only once their ends are done", async () => {
+    let ended = () => {};
+    const app = holding(() => new Promise<void>((r) => (ended = r)));
+    api.composeSaved.mockReset();
+    await listenMain(app);
+    emit("save-drafts");
+    await flush();
+    expect(app.actions.flush).toHaveBeenCalledWith(4000);
+    expect(api.composeSaved).not.toHaveBeenCalled();
+    ended();
+    await flush();
+    expect(api.composeSaved).toHaveBeenCalledTimes(1);
+  });
+
+  it("is reported as holding something, so that a quit asks this window first", async () => {
+    const app = holding(async () => {});
+    api.composeUnsaved.mockReset();
+    await listenMain(app);
+    emit("quit-cancelled");
+    await flush();
+    expect(api.composeUnsaved).toHaveBeenCalledWith(true);
+  });
+});
+
 describe("quit, cancel, quit", () => {
   it("saves the drafts both times and reports them again after the cancel", async () => {
     const saveComposes = vi.fn(async () => {});
-    const app = { compose: { unsaved: true, saveAll: saveComposes }, ui: {}, settingsCtl: { settings: {} }, mailboxes: { accounts: [] } } as unknown as AppStore;
+    const app = { compose: { unsaved: true, saveAll: saveComposes }, ui: {}, settingsCtl: { settings: {} }, mailboxes: { accounts: [] }, actions: IDLE } as unknown as AppStore;
     await listenMain(app);
 
     emit("save-drafts");
@@ -36,7 +67,7 @@ describe("a quit while a text is typed in a mailbox's page (#120, 3)", () => {
     const order: string[] = [];
     const saveComposes = vi.fn(async () => void order.push("drafts"));
     const settingsSettle = vi.fn(async () => void order.push("settings"));
-    const app = { compose: { unsaved: false, saveAll: saveComposes }, ui: { settingsSettle, settingsTyping: true }, settingsCtl: { settings: {} }, mailboxes: { accounts: [] } } as unknown as AppStore;
+    const app = { compose: { unsaved: false, saveAll: saveComposes }, ui: { settingsSettle, settingsTyping: true }, settingsCtl: { settings: {} }, mailboxes: { accounts: [] }, actions: IDLE } as unknown as AppStore;
     api.composeSaved.mockReset();
     api.composeSaved.mockImplementation(async () => void order.push("through"));
     await listenMain(app);
@@ -48,7 +79,7 @@ describe("a quit while a text is typed in a mailbox's page (#120, 3)", () => {
   });
 
   it("is still reported as unsaved after a cancel while the text is not left", async () => {
-    const app = { compose: { unsaved: false, saveAll: vi.fn(async () => {}) }, ui: { settingsTyping: true }, settingsCtl: { settings: {} }, mailboxes: { accounts: [] } } as unknown as AppStore;
+    const app = { compose: { unsaved: false, saveAll: vi.fn(async () => {}) }, ui: { settingsTyping: true }, settingsCtl: { settings: {} }, mailboxes: { accounts: [] }, actions: IDLE } as unknown as AppStore;
     api.composeUnsaved.mockReset();
     await listenMain(app);
     emit("quit-cancelled");
@@ -61,7 +92,7 @@ describe("a quit called off while the drafts are being saved (#91)", () => {
   it("does not report the window as through after the cancel", async () => {
     let finish = () => {};
     const saveComposes = vi.fn(() => new Promise<void>((r) => (finish = r)));
-    const app = { compose: { unsaved: true, saveAll: saveComposes }, ui: {}, settingsCtl: { settings: {} }, mailboxes: { accounts: [] } } as unknown as AppStore;
+    const app = { compose: { unsaved: true, saveAll: saveComposes }, ui: {}, settingsCtl: { settings: {} }, mailboxes: { accounts: [] }, actions: IDLE } as unknown as AppStore;
     api.composeSaved.mockReset();
     api.composeUnsaved.mockReset();
     await listenMain(app);
@@ -235,7 +266,7 @@ describe("snoozed letters that did not all come back (#101)", () => {
 
 describe("a quit while a text is being written (#120, ревью 1 и 2)", () => {
   const typing = (settle: () => Promise<void>) =>
-    ({ compose: { unsaved: false, saveAll: vi.fn(async () => {}) }, ui: { settingsSettle: settle, settingsTyping: true }, settingsCtl: { settings: {} }, mailboxes: { accounts: [] } }) as unknown as AppStore;
+    ({ compose: { unsaved: false, saveAll: vi.fn(async () => {}) }, ui: { settingsSettle: settle, settingsTyping: true }, settingsCtl: { settings: {} }, mailboxes: { accounts: [] }, actions: IDLE }) as unknown as AppStore;
 
   it("does not say the window is free while the write is under way", async () => {
     let done = () => {};

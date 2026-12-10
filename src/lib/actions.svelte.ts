@@ -9,6 +9,7 @@ import type { UiController } from "./ui.svelte";
 import type { SelectionController } from "./selection.svelte";
 import { emitTo } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
+import { SvelteSet } from "svelte/reactivity";
 import { api, asError } from "./api";
 import { t, tn } from "./i18n.svelte";
 import { refusalOf } from "./labels";
@@ -74,6 +75,8 @@ export class ActionRunner {
   private group: Group | null = null;
   /** Counts what ends a run of equal actions: an undo, an offer, a failure, an action that moved nothing. */
   private breaks = 0;
+  /** The ends of the offers given a `done`, from the offer until its `done` settles. */
+  private ends = new SvelteSet<() => Promise<void>>();
 
   constructor(private host: ActionHost) {}
 
@@ -431,10 +434,10 @@ export class ActionRunner {
   /**
    * Offers to take back something that is not a move of letters (a merge of people, #104): the
    * toast's button and "z" run `run`, for `ms`, then it is no longer on offer. `done` runs when the
-   * time is out with nothing taken back. The returned function withdraws the offer early, and then
-   * `done` does not run.
+   * time is out with nothing taken back, or at once when the window closes (`flush`); it must not
+   * reject. The returned function withdraws the offer early, and then `done` does not run.
    */
-  offer(text: string, run: () => Promise<void>, ms = 10_000, done?: () => void): () => void {
+  offer(text: string, run: () => Promise<void>, ms = 10_000, done?: () => void | Promise<void>): () => void {
     const u: Undoable = { moved: [], text };
     this.breaks++;
     this.lastUndo = u;
@@ -445,21 +448,46 @@ export class ActionRunner {
       void this.takeBack(u);
     };
     const toast = this.host.ui.toast(text, false, { label: t("undo"), run: take }, ms);
-    u.run = () => {
-      this.host.ui.dismiss(toast);
-      return run();
-    };
-    const withdraw = () => {
+    const expire = () => {
       u.expired = true;
       if (this.lastUndo === u) this.lastUndo = null;
       this.host.ui.dismiss(toast);
     };
-    setTimeout(() => {
-      const kept = !u.expired && !u.undone;
-      withdraw();
-      if (kept) done?.();
-    }, ms);
-    return withdraw;
+    // Once, from the timeout or from `flush`, whichever comes first; the other gets the same promise.
+    let ended: Promise<void> | undefined;
+    const end = () =>
+      (ended ??= (async () => {
+        const kept = !u.expired && !u.undone;
+        expire();
+        try {
+          if (kept) await done?.();
+        } finally {
+          this.ends.delete(end);
+        }
+      })());
+    u.run = () => {
+      this.host.ui.dismiss(toast);
+      this.ends.delete(end);
+      return run();
+    };
+    if (done) this.ends.add(end);
+    setTimeout(() => void end(), ms);
+    return () => {
+      expire();
+      this.ends.delete(end);
+    };
+  }
+
+  /** An offer still holds back its `done`, or waits for it: a quit must ask this window first. */
+  get ending(): boolean {
+    return this.ends.size > 0;
+  }
+
+  /** Ends the offers at once, as their timeouts would, for a window that closes; waits for their `done` up to `ms`. */
+  async flush(ms: number): Promise<void> {
+    if (!this.ends.size) return;
+    const patience = new Promise<void>((r) => setTimeout(r, ms));
+    await Promise.race([Promise.allSettled([...this.ends].map((end) => end())), patience]);
   }
 
   /**

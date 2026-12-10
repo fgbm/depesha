@@ -399,3 +399,24 @@ describe("an action in a meeting card and the end of an undo offer", () => {
     logged.mockRestore();
   });
 });
+
+describe("the end of an undo offer as a closing window waits for it", () => {
+  it("settles with the plugin's promise, and a refusal in it is the plugin's failure, not a rejection", async () => {
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    let answer = () => {};
+    ctxOf().mail.offerUndo("Удалена", async () => {}, () => new Promise<void>((r) => (answer = r)));
+    let through = false;
+    const waiting = Promise.resolve(vi.mocked(app.actions.offer).mock.lastCall![3]!()).then(() => (through = true));
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(through).toBe(false);
+    answer();
+    await waiting;
+    ctxOf().mail.offerUndo("Удалена", async () => {}, async () => {
+      throw new Error("refused");
+    });
+    await expect(vi.mocked(app.actions.offer).mock.lastCall![3]!()).resolves.toBeUndefined();
+    expect(app.ui.fail).toHaveBeenCalledWith(expect.any(Error));
+    logged.mockRestore();
+  });
+});

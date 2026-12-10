@@ -39,6 +39,18 @@ export function action<A extends unknown[]>(owner: string, what: string, fn: (..
   };
 }
 
+/** As `action`, for a function the core waits for: the promise settles with `fn`'s and never rejects. */
+export function awaited(owner: string, what: string, fn: () => unknown, fail: Fail): () => Promise<void> {
+  return async () => {
+    try {
+      await fn();
+    } catch (e) {
+      logged(owner, what, e);
+      fail(e);
+    }
+  };
+}
+
 export function guardCommand(owner: string, c: Command, fail: Fail): Command {
   return {
     ...c,

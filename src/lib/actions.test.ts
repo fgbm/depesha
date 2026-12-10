@@ -564,6 +564,78 @@ describe("an offer that ends with nothing taken back", () => {
   });
 });
 
+// A window that closes ends its offers at once: the undo goes with the window, the removal it held back does not.
+describe("an offer ended by its window closing", () => {
+  beforeEach(() => vi.useFakeTimers());
+  afterEach(() => vi.useRealTimers());
+
+  it("runs `done` once at the flush, waits for it, and the timeout does not run it again", async () => {
+    const s = new AppStore();
+    const server = deferred<void>();
+    const done = vi.fn(() => server.promise);
+    s.actions.offer("Удалена", async () => {}, 10_000, done);
+    expect(s.actions.ending).toBe(true);
+    let through = false;
+    const flushed = s.actions.flush(4000).then(() => (through = true));
+    expect(done).toHaveBeenCalledTimes(1);
+    expect(s.actions.lastUndo).toBeNull();
+    await flush();
+    expect(through).toBe(false);
+    server.resolve();
+    await flushed;
+    expect(s.actions.ending).toBe(false);
+    vi.advanceTimersByTime(10_001);
+    await s.actions.flush(4000);
+    expect(done).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not run `done` of an offer taken back or withdrawn", async () => {
+    const s = new AppStore();
+    const done = vi.fn();
+    s.actions.offer("Удалена", async () => {}, 10_000, done);
+    await s.actions.undo();
+    s.actions.offer("Удалена", async () => {}, 10_000, done)();
+    expect(s.actions.ending).toBe(false);
+    await s.actions.flush(4000);
+    vi.advanceTimersByTime(10_001);
+    expect(done).not.toHaveBeenCalled();
+  });
+});
+
+describe("an offer ended by its window closing: the wait for `done`", () => {
+  beforeEach(() => vi.useFakeTimers());
+  afterEach(() => vi.useRealTimers());
+
+  it("gives up waiting after its bound when `done` hangs", async () => {
+    const s = new AppStore();
+    s.actions.offer("Удалена", async () => {}, 10_000, () => new Promise<void>(() => {}));
+    let through = false;
+    const flushed = s.actions.flush(4000).then(() => (through = true));
+    await vi.advanceTimersByTimeAsync(3_999);
+    expect(through).toBe(false);
+    await vi.advanceTimersByTimeAsync(2);
+    await flushed;
+    expect(through).toBe(true);
+  });
+
+  it("waits for a `done` its timeout started, as a window closing meanwhile must", async () => {
+    const s = new AppStore();
+    const server = deferred<void>();
+    const done = vi.fn(() => server.promise);
+    s.actions.offer("Удалена", async () => {}, 10_000, done);
+    vi.advanceTimersByTime(10_001);
+    expect(done).toHaveBeenCalledTimes(1);
+    expect(s.actions.ending).toBe(true);
+    let through = false;
+    const flushed = s.actions.flush(4000).then(() => (through = true));
+    await flush();
+    expect(through).toBe(false);
+    server.resolve();
+    await flushed;
+    expect(done).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe("the toast of an offer takes back its own offer", () => {
   it("also after another action, and leaves that action's undo on offer", async () => {
     const s = await inbox();

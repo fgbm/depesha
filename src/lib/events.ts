@@ -167,7 +167,7 @@ export function listenMain(app: AppStore) {
 }
 
 /**
- * A quit waits for the main window: it saves every composition, then says it is through.
+ * A quit waits for the main window: it saves every composition and ends its offers to undo, then says it is through.
  * A cancel makes a save under way stale: "through" after it would take the window off the
  * backend's list again (#91).
  */
@@ -176,11 +176,11 @@ function quitDrafts(app: AppStore) {
   return {
     async save() {
       const mine = ++quit;
-      // The text typed in a mailbox's page is written with the drafts: a quit does not wait for the focus to leave.
+      // The text typed in a mailbox's page is written with the drafts, and the offers to undo end: a quit does not wait for the focus to leave or the toasts to go.
       // Neither a refused write nor a hung one holds the quit: it waits four seconds at most.
       const settle = app.ui.settingsSettle?.();
       const patience = new Promise<void>((r) => setTimeout(r, 4000));
-      await Promise.allSettled([app.compose.saveAll(4000), settle && Promise.race([settle, patience])]);
+      await Promise.allSettled([app.compose.saveAll(4000), settle && Promise.race([settle, patience]), app.actions.flush(4000)]);
       // A lost «saved» leaves this window in the backend's list of unsaved ones: the quit keeps waiting for it and is asked again.
       if (quit === mine) await api.composeSaved().catch(() => {});
     },

@@ -4,7 +4,7 @@ Changes of `@depesha/plugin-api`, the contract plugins live by. The exact surfac
 
 ## 0.9.1
 
-- `ctx.ui.meetingAction` and the type `MeetingCardAt`: a control in the row of actions of a meeting card, a cancelled meeting too, e.g. a button that removes it from the calendar. The provider gets the card's `notice` and `row` and returns a component or `null`, and a provider that throws loses only its controls. `ctx.mail.offerUndo` takes an optional `done`: it runs once when the offer ends with nothing taken back, and not when the window closes first. A plugin that does not use them is unaffected; one that builds a `PluginContext` in a test without a cast must give `ui.meetingAction`.
+- `ctx.ui.meetingAction` and the type `MeetingCardAt`: a control in the row of actions of a meeting card, a cancelled meeting too, e.g. a button that removes it from the calendar. The provider gets the card's `notice` and `row` and returns a component or `null`, and a provider that throws loses only its controls. `ctx.mail.offerUndo` takes an optional `done`: it runs once when the offer ends with nothing taken back, or at once when its window closes, and the window waits up to four seconds for the promise `done` returns. A plugin that does not use them is unaffected; one that builds a `PluginContext` in a test without a cast must give `ui.meetingAction`.
 
 ## 0.9.0
 

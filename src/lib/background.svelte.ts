@@ -4,6 +4,7 @@
 // their time (the toast of 9Б). The window itself only hides: its page keeps the
 // mail rules and plugins running.
 
+import type { ActionRunner } from "./actions.svelte";
 import type { ComposeManager } from "./composes.svelte";
 import type { SettingsController } from "./settings.svelte";
 import type { UiController } from "./ui.svelte";
@@ -53,9 +54,9 @@ export function quitApp() {
 }
 
 /** Tells the backend whether a quit must ask this window first; the next change tells again. */
-export function tellUnsaved(host: { readonly compose: Pick<ComposeManager, "unsaved">; readonly ui: Pick<UiController, "settingsTyping"> }) {
-  // A lost call is mended by the next one.
-  api.composeUnsaved(host.compose.unsaved || host.ui.settingsTyping).catch(() => {});
+export function tellUnsaved(host: { readonly compose: Pick<ComposeManager, "unsaved">; readonly ui: Pick<UiController, "settingsTyping">; readonly actions: Pick<ActionRunner, "ending"> }) {
+  // A lost call is mended by the next one. An offer to undo with work at its end counts: a quit that did not ask the window would drop that work.
+  api.composeUnsaved(host.compose.unsaved || host.ui.settingsTyping || host.actions.ending).catch(() => {});
 }
 
 /** The close button: keep working in the background or quit, remembered unless untold. */

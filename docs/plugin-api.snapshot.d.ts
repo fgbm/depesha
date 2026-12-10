@@ -454,7 +454,7 @@ export interface PluginContext {
         accountColor(id: string): string;
         folders(): FolderInfo[];
         perform(text: string | ((moved: Moved[]) => string), ids: number[], run: (ids: number[]) => Promise<Moved[]>, failText: string): Promise<void>;
-        offerUndo(text: string, run: () => Promise<void>, done?: () => void): void;
+        offerUndo(text: string, run: () => Promise<void>, done?: () => void | Promise<void>): void;
         reload(): void;
         scheduleReload(): void;
         showView(id: string): void;
