@@ -83,3 +83,14 @@ describe("a yes that came to nothing", () => {
     expect(backend).not.toHaveBeenCalled();
   });
 });
+
+describe("a yes about a mailbox that came to nothing", () => {
+  it("tells the user the agent did nothing because the mailbox changed meanwhile", () => {
+    followSends(ctx);
+    for (const kind of ["remove_mailbox", "change_sign_in"]) handlers["mcp-unmade"]!({ client: "Codex", kind, email: "ivan@example.com" });
+    expect(toast.mock.calls).toEqual([
+      ["Codex ничего не сделал: ящик ivan@example.com изменился, пока вы решали"],
+      ["Codex ничего не сделал: ящик ivan@example.com изменился, пока вы решали"],
+    ]);
+  });
+});

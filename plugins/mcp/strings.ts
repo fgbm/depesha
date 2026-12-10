@@ -134,6 +134,10 @@ export const S = {
     en: "{client} deleted nothing: the letters changed while you were deciding",
     ru: "{client} ничего не удалил: письма изменились, пока вы решали",
   },
+  unmadeMailbox: {
+    en: "{client} did nothing: {email} changed while you were deciding",
+    ru: "{client} ничего не сделал: ящик {email} изменился, пока вы решали",
+  },
   snoozedUntil: { en: "{client} snoozed {count} until {when}", ru: "{client} отложил {count} до {when}" },
   preparedAnswer: { en: "{client} prepared an answer", ru: "{client} подготовил ответ" },
   preparedLetter: { en: "{client} prepared a letter", ru: "{client} подготовил письмо" },
@@ -281,6 +285,14 @@ export const S = {
   askSignInNote: {
     en: "Mail will come and go through the new server. {client} is waiting for the answer.",
     ru: "Письма будут приходить и уходить через новый сервер. {client} ждёт ответа.",
+  },
+  askSignInNoteIn: {
+    en: "Mail will come through the new server. {client} is waiting for the answer.",
+    ru: "Письма будут приходить через новый сервер. {client} ждёт ответа.",
+  },
+  askSignInNoteOut: {
+    en: "Mail will go out through the new server. {client} is waiting for the answer.",
+    ru: "Письма будут уходить через новый сервер. {client} ждёт ответа.",
   },
   changeSignIn: { en: "Change sign-in", ru: "Изменить вход" },
   askSendWaits: {

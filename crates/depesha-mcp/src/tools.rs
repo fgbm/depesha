@@ -174,11 +174,11 @@ undone with undo.";
 
 // The app waits 5 minutes for the user's answer: QUESTION_WAIT.
 const SIGN_IN_DESCRIPTION: &str = "Change how one of your mailboxes signs in, when the user asked: its password, \
-login, IMAP or SMTP server, or Exchange server. Give only what to change; a new server needs the password too. \
-Depesha tries the new sign-in first and changes nothing when the server refuses it; do not try a refused password \
-again, ask the user. A new server asks the user in Depesha and waits up to 5 minutes for the answer; let your tool \
-timeout allow those 5 minutes: a cancelled call withdraws the question. A mailbox that signs in through the browser \
-is signed in by the user in Depesha. It cannot be undone with undo.";
+login, IMAP or SMTP server, or Exchange server. Give only what to change; a new server or a new login needs the \
+password too. Depesha tries the new sign-in first and changes nothing when the server refuses it; do not try a refused \
+password again, ask the user. A new server asks the user in Depesha and waits up to 5 minutes for the answer; let your \
+tool timeout allow those 5 minutes: a cancelled call withdraws the question. A mailbox that signs in through the \
+browser is signed in by the user in Depesha. It cannot be undone with undo.";
 
 // The app waits 5 minutes for the user's answer: QUESTION_WAIT.
 const REMOVE_MAILBOX_DESCRIPTION: &str = "Remove one of your mailboxes from Depesha, when the user asked. Every call \

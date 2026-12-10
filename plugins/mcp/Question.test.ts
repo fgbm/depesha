@@ -286,6 +286,24 @@ describe("the question about changing how a mailbox signs in", () => {
   });
 });
 
+describe("the note under a sign-in question", () => {
+  const note = () => dialog()!.querySelector("#mcp-ask-note")?.textContent;
+  const server = (what: "imap" | "smtp" | "exchange") => ({ what, before: "a.example.com", after: "b.example.com" });
+
+  it("says which way the mail goes through the new server", async () => {
+    await show(signing({ changes: [server("imap"), { what: "password", before: "", after: "" }] }));
+    expect(note()).toBe("Письма будут приходить через новый сервер. Codex ждёт ответа.");
+    const shown = (id: number, changes: Signing["changes"]) => {
+      mcp.view = state([signing({ id, changes })]);
+      flushSync();
+      return note();
+    };
+    expect(shown(2, [server("smtp"), { what: "username", before: "ivan@example.com", after: "ivan" }])).toBe("Письма будут уходить через новый сервер. Codex ждёт ответа.");
+    expect(shown(3, [server("imap"), server("smtp")])).toBe("Письма будут приходить и уходить через новый сервер. Codex ждёт ответа.");
+    expect(shown(4, [server("exchange")])).toBe("Письма будут приходить и уходить через новый сервер. Codex ждёт ответа.");
+  });
+});
+
 describe("what a screen reader hears when the question opens", () => {
   const described = () => dialog()!.getAttribute("aria-describedby")!.split(" ").map((id) => document.getElementById(id)?.tagName);
 

@@ -71,7 +71,7 @@ pub struct SignInArgs {
     /// The id, address or name of a mailbox from list_mailboxes. May be left out when you have one mailbox.
     pub mailbox: Option<String>,
     /// A new password, or an app password. It is only typed in and never shown. Left out: the saved one is tried,
-    /// only while the servers stay as they are.
+    /// only while the servers and the login stay as they are.
     pub password: Option<Password>,
     /// The new login, when the server wants one other than the address.
     pub username: Option<String>,

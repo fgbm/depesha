@@ -184,7 +184,7 @@ pub struct MailboxAdded {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SignInChange {
     pub account_id: String,
-    /// Left out, Depesha tries the one in the keyring, only on the servers it was saved for.
+    /// Left out, Depesha tries the one in the keyring, only with the servers and the login it was saved for.
     pub password: Option<Password>,
     pub username: Option<String>,
     /// With encryption.

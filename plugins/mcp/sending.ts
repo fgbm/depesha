@@ -10,10 +10,18 @@ export interface SendAsk {
   copy: { id: number; message_id: string };
 }
 
-// What `mcp-unmade` carries: the user allowed it, but the letters changed meanwhile and nothing was done.
+// What `mcp-unmade` carries: the user allowed it, but the letters or the mailbox changed meanwhile and nothing was
+// done. `email` comes with the two kinds about a mailbox.
 export interface Unmade {
   client: string;
-  kind: "send_draft" | "delete_drafts" | "delete_forever";
+  kind: "send_draft" | "delete_drafts" | "delete_forever" | "remove_mailbox" | "change_sign_in";
+  email?: string;
+}
+
+function unmadeText(ctx: PluginContext, u: Unmade): string {
+  if (u.kind === "send_draft") return ctx.t(S.unmadeSend, { client: u.client });
+  if (u.kind === "remove_mailbox" || u.kind === "change_sign_in") return ctx.t(S.unmadeMailbox, { client: u.client, email: u.email ?? "" });
+  return ctx.t(S.unmadeDelete, { client: u.client });
 }
 
 async function send(ctx: PluginContext, a: SendAsk): Promise<void> {
@@ -34,8 +42,5 @@ export function followSends(ctx: PluginContext) {
   ctx.onBackend("mcp-send", (payload) => {
     void send(ctx, payload as SendAsk).catch((e: unknown) => ctx.fail(e));
   });
-  ctx.onBackend("mcp-unmade", (payload) => {
-    const u = payload as Unmade;
-    ctx.toast(ctx.t(u.kind === "send_draft" ? S.unmadeSend : S.unmadeDelete, { client: u.client }));
-  });
+  ctx.onBackend("mcp-unmade", (payload) => ctx.toast(unmadeText(ctx, payload as Unmade)));
 }

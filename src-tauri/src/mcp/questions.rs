@@ -281,6 +281,13 @@ fn unmade(client: &Grant, kind: &str) -> Value {
     json!({ "client": client.client_name, "kind": kind })
 }
 
+// The mailbox changed or went while the user decided. `kind` as `Question::kind` gives it.
+pub(super) fn unmade_mailbox(client: &Grant, kind: &str, email: &str) -> Value {
+    let mut word = unmade(client, kind);
+    word["email"] = Value::from(email);
+    word
+}
+
 /// The client and the letters are as they were when the user was asked or the agent called:
 /// answers `fresh`, how the cache has them now, in the order of `asked`. `open` holds the
 /// letters a window has open and the answer when one of `asked` is among them.
@@ -669,6 +676,10 @@ mod tests {
         assert_eq!(
             unmade(&agent("c1", "Codex"), "send_draft"),
             json!({ "client": "Codex", "kind": "send_draft" })
+        );
+        assert_eq!(
+            unmade_mailbox(&agent("c1", "Codex"), "remove_mailbox", "a@x.test"),
+            json!({ "client": "Codex", "kind": "remove_mailbox", "email": "a@x.test" })
         );
     }
 

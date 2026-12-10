@@ -3,7 +3,7 @@
   import type { PluginContext, Text } from "@depesha/plugin-api";
   import SendLetter from "./SendLetter.svelte";
   import { mailboxName } from "./journal";
-  import { mcp, sendDelay, type Question } from "./state.svelte";
+  import { mcp, sendDelay, type Question, type SignInChange } from "./state.svelte";
   import { S } from "./strings";
   import { folderName } from "./toasts";
 
@@ -59,8 +59,17 @@
     if (ask.kind === "send_draft") return ctx.t(S.askSendWaits, { client: ask.client, secs: sendDelay(ctx) });
     if (ask.kind === "delete_drafts") return ctx.t(S.askWaits, { client: ask.client });
     if (ask.kind === "remove_mailbox") return ctx.t(S.askRemoveNote, { client: ask.client });
-    if (ask.kind === "change_sign_in") return ctx.t(S.askSignInNote, { client: ask.client });
+    if (ask.kind === "change_sign_in") return ctx.t(signInNote(ask.changes), { client: ask.client });
     return ctx.t(ask.count === 1 ? S.askForeverWaitsOne : S.askForeverWaits, { client: ask.client });
+  }
+
+  // Which way mail goes through the new server; Exchange carries it both ways.
+  function signInNote(changes: SignInChange[]): Text {
+    const comes = changes.some((c) => c.what === "imap" || c.what === "exchange");
+    const goes = changes.some((c) => c.what === "smtp" || c.what === "exchange");
+    if (comes && !goes) return S.askSignInNoteIn;
+    if (goes && !comes) return S.askSignInNoteOut;
+    return S.askSignInNote;
   }
 
   // The parts of the dialog a screen reader reads after the title, in their order.

@@ -212,6 +212,15 @@ pub fn patch_account_locked(
     Ok(changed)
 }
 
+// Takes the mailbox out of `config` and out of every agent's access, and writes the config.
+fn remove_account_locked(config: &Mutex<Config>, path: &std::path::Path, id: &str) -> CmdResult<()> {
+    let mut config = lock(config);
+    config.accounts.retain(|a| a.id != id);
+    crate::mcp::forget_account(&mut config, id);
+    config::save(path, &config)?;
+    Ok(())
+}
+
 impl AppState {
     /// Takes the filing of copy `id` for one try; false when a try is already under way.
     pub fn copy_claim(&self, id: i64) -> bool {
@@ -311,11 +320,7 @@ impl AppState {
     }
 
     pub fn remove_account(&self, id: &str) -> CmdResult<()> {
-        let mut config = lock(&self.config);
-        config.accounts.retain(|a| a.id != id);
-        crate::mcp::forget_account(&mut config, id);
-        config::save(&self.config_path, &config)?;
-        Ok(())
+        remove_account_locked(&self.config, &self.config_path, id)
     }
 
     pub async fn credentials(&self, account: &Account) -> Result<Credentials, depesha_core::Error> {
@@ -640,6 +645,43 @@ mod tests {
             "the clear rolled back a key it did not name"
         );
         assert_eq!(settings.dnd_until, 42, "a patch written before the clear was lost");
+        removed("remove the test folder", std::fs::remove_dir_all(&dir));
+    }
+
+    #[test]
+    fn a_removed_mailbox_leaves_the_access_of_every_agent() {
+        let dir = std::env::temp_dir().join(format!("depesha-remove-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("accounts.json");
+        let mailbox = |id: &str| -> Account {
+            serde_json::from_value(serde_json::json!({
+                "id": id, "display_name": "Jane", "email": format!("{id}@x.test"), "username": id,
+                "imap": { "host": "i", "port": 993, "security": "tls" },
+                "smtp": { "host": "s", "port": 465, "security": "tls" }
+            }))
+            .unwrap()
+        };
+        let agent = |id: &str, accounts: &[&str]| -> depesha_mcp::Client {
+            serde_json::from_value(serde_json::json!({
+                "id": id, "name": id, "rights": ["read", "mailboxes"], "accounts": accounts,
+                "token_hash": "h", "created_at": 0
+            }))
+            .unwrap()
+        };
+        let mut config = Config {
+            accounts: vec![mailbox("a"), mailbox("b")],
+            ..Config::default()
+        };
+        config.mcp.clients = vec![agent("c1", &["a", "b"]), agent("c2", &["a"]), agent("c3", &["b"])];
+        let config = Mutex::new(config);
+        remove_account_locked(&config, &path, "a").unwrap();
+        let access =
+            |config: &Config| -> Vec<Vec<String>> { config.mcp.clients.iter().map(|c| c.accounts.clone()).collect() };
+        let left = [vec!["b".to_owned()], vec![], vec!["b".to_owned()]];
+        assert_eq!(access(&lock(&config)), left);
+        let saved = config::load(&path);
+        assert_eq!(access(&saved), left);
+        assert_eq!(saved.accounts.iter().map(|a| a.id.as_str()).collect::<Vec<_>>(), ["b"]);
         removed("remove the test folder", std::fs::remove_dir_all(&dir));
     }
 }

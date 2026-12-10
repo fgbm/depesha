@@ -1,7 +1,8 @@
 // An agent with the right to mailboxes adds a mailbox that signs in with a password, or changes how one of its
 // mailboxes signs in: the work of `Host::add_mailbox` and `Host::change_sign_in`. A server locks a login after a few
-// refused tries, so the tries are counted here per server and login, across mailboxes and clients. A password the
-// person saved goes only to the servers it was saved for, and a new server waits for the person's yes.
+// refused tries and may lock out a computer that tries many logins, so the tries are counted here per server and
+// login, and per server, across mailboxes and clients. A password the person saved goes only to the servers and the
+// login it was saved for, and a new server waits for the person's yes.
 
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
@@ -29,6 +30,8 @@ use crate::error::{CmdError, CmdResult};
 use crate::state::{AppState, lock};
 
 const TRIES_AN_HOUR: usize = 3;
+// Refused logins on one host, whatever the login.
+const HOST_TRIES_AN_HOUR: usize = 5;
 // Seconds.
 const HOUR: i64 = 3600;
 // A server's words can run long; the agent gets their start.
@@ -37,7 +40,7 @@ const SAID_MOST: usize = 300;
 // SHA-256 of the run's salt, the server, the login and the password.
 type Digest = [u8; 32];
 
-// A server's host and a login on it, both lowercased: a server locks a login, whatever mailbox carries it.
+// A server's host and a login on it as `door` writes them: a server locks a login, whatever mailbox carries it.
 type Door = (String, String);
 
 #[derive(Clone, Copy)]
@@ -96,10 +99,13 @@ pub(super) trait Desk: Sync {
     // Changes the mailbox as the config has it now and writes the config, as `AppState::patch_account` does.
     fn patch(&self, account_id: &str, change: impl FnOnce(&mut Account)) -> CmdResult<Account>;
     fn set_password(&self, account_id: &str, password: String) -> impl Future<Output = CmdResult<()>> + Send;
+    fn forget_password(&self, account_id: &str) -> impl Future<Output = CmdResult<()>> + Send;
     // Starts the mailbox's worker anew, as a saved sign-in does.
     fn restart(&self, account: Account);
     // `accounts-changed` to every window, and `mcp-set` with this payload.
     fn tell(&self, set: Value);
+    // `mcp-unmade` to the main window: the person's yes came to nothing.
+    fn unmade(&self, client: &Grant, email: &str);
 }
 
 struct Live(Arc<AppState>);
@@ -159,6 +165,10 @@ impl Desk for Live {
         crate::secrets::set(account_id, password)
     }
 
+    fn forget_password(&self, account_id: &str) -> impl Future<Output = CmdResult<()>> + Send {
+        crate::secrets::delete(account_id)
+    }
+
     fn restart(&self, account: Account) {
         let worker = crate::worker::spawn(self.0.clone(), account.clone());
         self.0.set_worker(&account.id, Some(worker));
@@ -170,6 +180,11 @@ impl Desk for Live {
             set,
         }
         .tell(&self.0);
+    }
+
+    fn unmade(&self, client: &Grant, email: &str) {
+        let word = questions::unmade_mailbox(client, "change_sign_in", email);
+        self.0.emit_main("mcp-unmade", word);
     }
 }
 
@@ -202,6 +217,8 @@ struct Tried {
 pub(super) struct Tries {
     salt: [u8; 16],
     by_door: HashMap<Door, Tried>,
+    // Unix seconds of the refused logins of the last hour on each host, whatever the login.
+    by_host: HashMap<String, Vec<i64>>,
     // The lowercased addresses of the mailboxes being added: one is added once.
     adding: HashSet<String>,
 }
@@ -211,6 +228,7 @@ impl Default for Tries {
         Self {
             salt: salt(),
             by_door: HashMap::new(),
+            by_host: HashMap::new(),
             adding: HashSet::new(),
         }
     }
@@ -247,14 +265,23 @@ fn ews_host(url: &str) -> String {
     host.to_lowercase()
 }
 
+// One account however it is written: `imap.corp.` is `imap.corp`, and `CORP\boss` and `boss@corp.example` are `boss`.
+fn door(host: &str, login: &str) -> Door {
+    let host = host.trim().trim_end_matches('.').to_lowercase();
+    let login = login.trim().to_lowercase();
+    let user = login.rsplit_once('\\').map_or(login.as_str(), |(_, user)| user);
+    let user = user.rsplit_once('@').map_or(user, |(user, _)| user);
+    (host, user.to_owned())
+}
+
 // The servers `mail::check` logs in to, each by the name it gives a refusal.
 fn doors(account: &Account) -> Vec<(&'static str, Door)> {
-    let login = account.username.trim().to_lowercase();
+    let login = &account.username;
     match &account.ews {
-        Some(ews) => vec![("EWS", (ews_host(&ews.url), login))],
+        Some(ews) => vec![("EWS", door(&ews_host(&ews.url), login))],
         None => vec![
-            ("IMAP", (account.imap.host.trim().to_lowercase(), login.clone())),
-            ("SMTP", (account.smtp.host.trim().to_lowercase(), login)),
+            ("IMAP", door(&account.imap.host, login)),
+            ("SMTP", door(&account.smtp.host, login)),
         ],
     }
 }
@@ -279,10 +306,11 @@ impl Tries {
         out
     }
 
-    // Every door is checked before any is taken. `adding` in lowercase.
+    // Every door is checked before any is taken. `login` as the agent reads it; `adding` in lowercase.
     fn begin(
         &mut self,
         doors: Vec<(&'static str, Door)>,
+        login: &str,
         adding: Option<&str>,
         password: &str,
         now: i64,
@@ -297,7 +325,7 @@ impl Tries {
             let digest = self.digest(&door, password);
             let tried = self.by_door.entry(door.clone()).or_default();
             tried.times.retain(|at| now - at < HOUR);
-            let whom = format!("{} on {}", visible::line(&door.1), visible::line(&door.0));
+            let whom = format!("{} on {}", visible::line(login), visible::line(&door.0));
             if tried.refused.contains(&digest) {
                 return Err(format!("This password was already refused for {whom}. Ask the person."));
             }
@@ -305,6 +333,16 @@ impl Tries {
                 let again = tried.times.iter().min().map_or(now, |at| at + HOUR);
                 return Err(format!(
                     "Too many refused logins for {whom}. Try again after {} or ask the person.",
+                    clock(again)
+                ));
+            }
+            let on_host = self.by_host.entry(door.0.clone()).or_default();
+            on_host.retain(|at| now - at < HOUR);
+            if on_host.len() >= HOST_TRIES_AN_HOUR {
+                let again = on_host.iter().min().map_or(now, |at| at + HOUR);
+                return Err(format!(
+                    "Too many refused logins on {}. Try again after {} or ask the person.",
+                    visible::line(&door.0),
                     clock(again)
                 ));
             }
@@ -343,7 +381,8 @@ fn begin<'a>(
     now: i64,
 ) -> Result<Ticket<'a>, String> {
     let adding = adding.then(|| account.email.trim().to_lowercase());
-    let knocks = lock(tries).begin(doors(account), adding.as_deref(), password, now)?;
+    let login = account.username.trim().to_lowercase();
+    let knocks = lock(tries).begin(doors(account), &login, adding.as_deref(), password, now)?;
     Ok(Ticket { tries, knocks, adding })
 }
 
@@ -357,10 +396,15 @@ impl Ticket<'_> {
             ErrorKind::Auth if !matches!(error, Error::AuthMechanism(_) | Error::HttpAuth(_)) => {
                 let named = self.knocks.iter().any(|k| k.proto == proto);
                 let mut tries = lock(self.tries);
+                // IMAP and SMTP on one host: one refusal there.
+                let mut hosts = HashSet::new();
                 for knock in self.knocks.iter().filter(|k| !named || k.proto == proto) {
                     if let Some(tried) = tries.by_door.get_mut(&knock.door) {
                         tried.refused.insert(knock.digest);
                         tried.times.push(now);
+                    }
+                    if hosts.insert(&knock.door.0) {
+                        tries.by_host.entry(knock.door.0.clone()).or_default().push(now);
                     }
                 }
                 format!(
@@ -699,6 +743,12 @@ async fn checked(
                 "Give password: a new server gets the password from you, not the saved one. {nothing}"
             ));
         }
+        // The server would judge the person's password for a login the agent chose.
+        None if next.username != stored.username => {
+            return Err(format!(
+                "Give password: a new login gets the password from you, not the saved one. {nothing}"
+            ));
+        }
         None => match desk.saved_password(&stored.id).await {
             Ok(Some(saved)) => saved,
             Ok(None) => return Err(format!("{address} has no saved password: give password. {nothing}")),
@@ -761,7 +811,17 @@ fn put_login(desk: &impl Desk, was: &Account, next: &Account, address: &str) -> 
     }
 }
 
-// The login first, then the password; a password the keyring did not take leaves the login as it was.
+// The mailbox as the config has it now still signs in as `was`.
+fn fits(desk: &impl Desk, was: &Account, address: &str) -> Result<(), String> {
+    match desk.accounts().into_iter().find(|a| a.id == was.id) {
+        None => Err(NO_MAILBOX.to_owned()),
+        Some(now) if !same_sign_in(&now, was) => Err(changed_meanwhile(address)),
+        Some(_) => Ok(()),
+    }
+}
+
+// The password first, then the login: the person's saved password never stands beside servers the agent named, not
+// even while the keyring waits to be unlocked.
 async fn store(
     desk: &impl Desk,
     was: &Account,
@@ -769,26 +829,50 @@ async fn store(
     password: Option<&str>,
     address: &str,
 ) -> Result<(), String> {
-    let saved = put_login(desk, was, next, address)?;
-    if let Some(password) = password
-        && let Err(e) = desk.set_password(&was.id, password.to_owned()).await
-    {
-        tracing::debug!(kind = e.kind.as_str(), "mcp: the keyring did not take the password");
-        let back = desk.patch(&was.id, |now| {
-            if same_sign_in(now, &saved) {
-                login_onto(now, was);
-                now.addresses.clone_from(&was.addresses);
-            }
-        });
-        if let Err(e) = back {
-            tracing::debug!(kind = e.kind.as_str(), "mcp: the sign-in was not put back");
+    let nothing = Work::Change.nothing();
+    match password {
+        None => {
+            put_login(desk, was, next, address)?;
         }
-        return Err(format!("The password could not be saved. {}", Work::Change.nothing()));
+        Some(password) => {
+            fits(desk, was, address)?;
+            let old = desk.saved_password(&was.id).await.map_err(|e| {
+                tracing::debug!(kind = e.kind.as_str(), "mcp: the keyring was not read");
+                format!("The keyring could not be read. {nothing}")
+            })?;
+            desk.set_password(&was.id, password.to_owned()).await.map_err(|e| {
+                tracing::debug!(kind = e.kind.as_str(), "mcp: the keyring did not take the password");
+                format!("The password could not be saved. {nothing}")
+            })?;
+            // A removal that ran while the keyring waited deleted the password before this one landed.
+            if let Err(why) = put_login(desk, was, next, address) {
+                put_back(desk, &was.id, password, old).await;
+                return Err(why);
+            }
+        }
     }
     if let Some(now) = desk.accounts().into_iter().find(|a| a.id == was.id) {
         desk.restart(now);
     }
     Ok(())
+}
+
+// The keyring as it was before `given`, or empty for a mailbox gone. Only while it still holds `given`: a password the
+// person saved after it stays.
+async fn put_back(desk: &impl Desk, account_id: &str, given: &str, old: Option<String>) {
+    match desk.saved_password(account_id).await {
+        Ok(Some(now)) if now == given => {}
+        Ok(_) => return,
+        Err(e) => tracing::debug!(kind = e.kind.as_str(), "mcp: the keyring was not read again"),
+    }
+    let gone = !desk.accounts().iter().any(|a| a.id == account_id);
+    let back = match old {
+        Some(old) if !gone => desk.set_password(account_id, old).await,
+        _ => desk.forget_password(account_id).await,
+    };
+    if let Err(e) = back {
+        tracing::debug!(kind = e.kind.as_str(), "mcp: the old password was not put back");
+    }
 }
 
 // Saves only the sign-in onto the mailbox as it is then, and answers whether the person was asked.
@@ -818,8 +902,18 @@ pub(super) async fn sign_in(
         }
     }
     // The person may have revoked the client or taken the mailbox from it while the check or the question ran.
-    held(desk, client, &stored.id)?;
-    store(desk, &stored, &next, typed, &address).await?;
+    let saved = async {
+        held(desk, client, &stored.id)?;
+        store(desk, &stored, &next, typed, &address).await
+    }
+    .await;
+    if let Err(why) = saved {
+        // A yes that came to nothing is shown, as for letters; a revoke is the person's own doing.
+        if asks && fits(desk, &stored, &address).is_err() {
+            desk.unmade(client, &address);
+        }
+        return Err(why.into());
+    }
     let note = SetNote::MailboxSignIn {
         mailbox: address,
         fields: change.fields(),
@@ -889,22 +983,28 @@ mod tests {
         checks: Mutex<Vec<(Account, String)>>,
         // A check waits for it before its answer.
         hold: Option<Notify>,
-        // What the person does while a check runs, and while the question waits.
+        // What the person does while a check runs, while the question waits, and once the keyring took a password.
         in_check: Option<Meanwhile>,
         in_question: Option<Meanwhile>,
-        saved_password: Option<String>,
+        in_keyring: Mutex<Option<Meanwhile>>,
+        // The password the keyring holds for the mailbox.
+        secret: Mutex<Option<String>>,
         keyring_reads: AtomicUsize,
         keyring_fails: bool,
+        patch_fails: bool,
         // The person's answer; a yes while `None`.
         answer: Option<Answer>,
         asked: Mutex<Vec<Question>>,
         saves: Mutex<Vec<(Account, String)>>,
         // What the keyring was given: the mailbox, the password.
         keyring: Mutex<Vec<(String, String)>>,
+        // The keyring's and the config's work and the restarts, in their order.
+        steps: Mutex<Vec<&'static str>>,
         restarts: Mutex<Vec<Account>>,
         join_fails: bool,
         joins: Mutex<Vec<(String, String)>>,
         told: Mutex<Vec<Value>>,
+        unmade: Mutex<Vec<String>>,
     }
 
     impl Desk for Fake {
@@ -939,7 +1039,8 @@ mod tests {
 
         async fn saved_password(&self, _: &str) -> CmdResult<Option<String>> {
             self.keyring_reads.fetch_add(1, Ordering::SeqCst);
-            Ok(self.saved_password.clone())
+            self.steps.lock().unwrap().push("read");
+            Ok(self.secret.lock().unwrap().clone())
         }
 
         async fn save_new(&self, mut account: Account, password: String) -> CmdResult<Account> {
@@ -969,6 +1070,10 @@ mod tests {
         }
 
         fn patch(&self, account_id: &str, change: impl FnOnce(&mut Account)) -> CmdResult<Account> {
+            self.steps.lock().unwrap().push("config");
+            if self.patch_fails {
+                return Err(CmdError::new(ErrorKind::Other, "the disk is full"));
+            }
             let mut accounts = self.accounts.lock().unwrap();
             let account = accounts
                 .iter_mut()
@@ -982,16 +1087,36 @@ mod tests {
             if self.keyring_fails {
                 return Err(CmdError::new(ErrorKind::Other, "the keyring is locked"));
             }
-            self.keyring.lock().unwrap().push((account_id.to_owned(), password));
+            self.steps.lock().unwrap().push("keyring");
+            self.keyring
+                .lock()
+                .unwrap()
+                .push((account_id.to_owned(), password.clone()));
+            *self.secret.lock().unwrap() = Some(password);
+            let meanwhile = self.in_keyring.lock().unwrap().take();
+            if let Some(meanwhile) = meanwhile {
+                meanwhile(self);
+            }
+            Ok(())
+        }
+
+        async fn forget_password(&self, _: &str) -> CmdResult<()> {
+            self.steps.lock().unwrap().push("forget");
+            *self.secret.lock().unwrap() = None;
             Ok(())
         }
 
         fn restart(&self, account: Account) {
+            self.steps.lock().unwrap().push("restart");
             self.restarts.lock().unwrap().push(account);
         }
 
         fn tell(&self, set: Value) {
             self.told.lock().unwrap().push(set);
+        }
+
+        fn unmade(&self, _: &Grant, email: &str) {
+            self.unmade.lock().unwrap().push(email.to_owned());
         }
     }
 
@@ -1000,6 +1125,17 @@ mod tests {
             let fake = Self::default();
             fake.accounts.lock().unwrap().push(account);
             fake
+        }
+
+        // The mailbox with "kept" in the keyring.
+        fn kept(account: Account) -> Self {
+            let fake = Self::with(account);
+            *fake.secret.lock().unwrap() = Some("kept".into());
+            fake
+        }
+
+        fn secret(&self) -> Option<String> {
+            self.secret.lock().unwrap().clone()
         }
 
         fn checked(&self) -> usize {
@@ -1249,6 +1385,73 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_login_counts_as_one_account_however_it_is_written() {
+        let fake = Fake::default();
+        let tries = Mutex::new(Tries::default());
+        let written = [
+            ("boss", "imap.corp"),
+            ("CORP\\boss", "imap.corp."),
+            ("boss@corp.example", "IMAP.corp"),
+        ];
+        for (n, (login, imap)) in written.into_iter().enumerate() {
+            fake.refuse(Error::Auth("NO [AUTHENTICATIONFAILED]".into()));
+            let new = logging_in(
+                &format!("a{n}@x.test"),
+                login,
+                &format!("p{n}"),
+                imap,
+                &format!("smtp{n}.corp"),
+            );
+            assert_eq!(
+                add(&fake, &tries, &agent(), new, NOW).await,
+                Err(WRONG_LOGIN.to_owned())
+            );
+        }
+        let new = logging_in("a4@x.test", "Corp\\Boss", "p4", "imap.corp", "smtp4.corp");
+        assert_eq!(
+            add(&fake, &tries, &agent(), new, NOW + 60).await,
+            Err(format!(
+                "Too many refused logins for corp\\boss on imap.corp. Try again after {} or ask the person.",
+                clock(NOW + HOUR)
+            ))
+        );
+        assert_eq!(fake.checked(), 3);
+    }
+
+    #[tokio::test]
+    async fn five_refused_logins_on_a_server_block_a_sixth_login_there() {
+        let fake = Fake::default();
+        let tries = Mutex::new(Tries::default());
+        for n in 1..=5_i64 {
+            fake.refuse(Error::Auth("535 no".into()));
+            let new = logging_in(
+                &format!("a{n}@x.test"),
+                &format!("user{n}"),
+                SECRET,
+                "imap.corp",
+                "smtp.corp",
+            );
+            assert_eq!(
+                add(&fake, &tries, &agent(), new, NOW + n).await,
+                Err(WRONG_LOGIN.to_owned())
+            );
+        }
+        let sixth = |email: &str, imap: &str| logging_in(email, "user6", SECRET, imap, "smtp.corp");
+        assert_eq!(
+            add(&fake, &tries, &agent(), sixth("a6@x.test", "imap.corp."), NOW + 60).await,
+            Err(format!(
+                "Too many refused logins on imap.corp. Try again after {} or ask the person.",
+                clock(NOW + 1 + HOUR)
+            ))
+        );
+        assert_eq!(fake.checked(), 5);
+        let elsewhere = add(&fake, &tries, &agent(), sixth("a7@x.test", "imap2.corp"), NOW + 60).await;
+        assert!(elsewhere.is_ok(), "{elsewhere:?}");
+        let later = add(&fake, &tries, &agent(), sixth("a8@x.test", "imap.corp"), NOW + 1 + HOUR).await;
+        assert!(later.is_ok(), "{later:?}");
+    }
+
+    #[tokio::test]
     async fn a_password_refused_for_one_login_is_still_tried_for_another() {
         let fake = Fake::default();
         let tries = Mutex::new(Tries::default());
@@ -1287,7 +1490,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_login_while_another_one_on_its_server_is_under_way_waits() {
+    async fn a_login_while_another_one_on_its_server_is_under_way_is_refused() {
         let fake = Fake {
             hold: Some(Notify::new()),
             ..Fake::default()
@@ -1323,10 +1526,12 @@ mod tests {
     fn an_address_being_added_is_not_added_twice_at_once() {
         let mut tries = Tries::default();
         let door = |host: &str| vec![("IMAP", (host.to_owned(), "ivan".to_owned()))];
-        let first = tries.begin(door("imap.x.test"), Some("new@x.test"), SECRET, NOW);
+        let first = tries.begin(door("imap.x.test"), "ivan", Some("new@x.test"), SECRET, NOW);
         assert!(first.is_ok());
         assert_eq!(
-            tries.begin(door("imap.y.test"), Some("new@x.test"), SECRET, NOW).err(),
+            tries
+                .begin(door("imap.y.test"), "ivan", Some("new@x.test"), SECRET, NOW)
+                .err(),
             Some("Depesha is already adding new@x.test. Try again in a minute.".to_owned())
         );
         let tries = Mutex::new(tries);
@@ -1338,7 +1543,7 @@ mod tests {
         drop(ticket);
         assert!(
             lock(&tries)
-                .begin(door("imap.x.test"), Some("new@x.test"), SECRET, NOW)
+                .begin(door("imap.x.test"), "ivan", Some("new@x.test"), SECRET, NOW)
                 .is_ok()
         );
     }
@@ -1499,17 +1704,27 @@ mod tests {
                 "action": null, "client": "Agent"
             }))
         );
+    }
 
-        let saved = Fake {
-            saved_password: Some("kept".into()),
-            ..Fake::with(mailbox("a", "a@x.test"))
-        };
+    #[tokio::test]
+    async fn a_new_login_takes_the_password_from_the_agent_not_the_saved_one() {
+        let tries = Mutex::new(Tries::default());
+        let fake = Fake::kept(mailbox("a", "a@x.test"));
         let mut change = signing(None);
         change.username = Some("ivan".into());
-        assert_eq!(signed(&saved, &tries, change, NOW).await, Ok(false));
-        assert_eq!(saved.checks.lock().unwrap()[0].1, "kept");
-        assert_eq!(saved.stored("a").unwrap().username, "ivan");
-        assert!(saved.keyring.lock().unwrap().is_empty() && saved.asked.lock().unwrap().is_empty());
+        assert_eq!(
+            signed(&fake, &tries, change.clone(), NOW).await,
+            refused("Give password: a new login gets the password from you, not the saved one. Nothing was changed.")
+        );
+        assert_eq!((fake.keyring_reads.load(Ordering::SeqCst), fake.checked()), (0, 0));
+        assert_eq!(fake.stored("a"), Some(mailbox("a", "a@x.test")));
+
+        change.password = Some(Password::new("p-ivan"));
+        assert_eq!(signed(&fake, &tries, change, NOW).await, Ok(false));
+        assert_eq!(fake.checks.lock().unwrap()[0].1, "p-ivan");
+        assert_eq!(fake.stored("a").unwrap().username, "ivan");
+        assert_eq!(fake.secret().as_deref(), Some("p-ivan"));
+        assert!(fake.asked.lock().unwrap().is_empty());
     }
 
     #[tokio::test]
@@ -1527,27 +1742,21 @@ mod tests {
             (mailbox("a", "a@x.test"), new_port),
             (exchange("a", "a@x.test"), new_exchange),
         ] {
-            let fake = Fake {
-                saved_password: Some("kept".into()),
-                ..Fake::with(account)
-            };
+            let fake = Fake::kept(account);
             assert_eq!(signed(&fake, &tries, change, NOW).await, refused(give));
             assert_eq!(fake.keyring_reads.load(Ordering::SeqCst), 0);
             assert_eq!(fake.checked(), 0);
         }
 
-        let fake = Fake {
-            saved_password: Some("kept".into()),
-            ..Fake::with(exchange("a", "a@x.test"))
-        };
+        let fake = Fake::kept(exchange("a", "a@x.test"));
         let mut same = signing(None);
         same.exchange_server = Some("MAIL.x.test".into());
-        same.username = Some("ivan".into());
+        same.username = Some("a@x.test".into());
         assert_eq!(signed(&fake, &tries, same, NOW).await, Ok(false));
         assert_eq!(fake.keyring_reads.load(Ordering::SeqCst), 1);
-        let account = fake.stored("a").unwrap();
-        assert_eq!(account.ews, exchange("a", "a@x.test").ews);
-        assert_eq!(account.username, "ivan");
+        assert_eq!(fake.checks.lock().unwrap()[0].1, "kept");
+        assert_eq!(fake.stored("a"), Some(exchange("a", "a@x.test")));
+        assert_eq!(fake.secret().as_deref(), Some("kept"));
     }
 
     #[tokio::test]
@@ -1637,11 +1846,14 @@ mod tests {
             });
         });
         let sign_in_elsewhere: Meanwhile = Box::new(|fake| fake.accounts.lock().unwrap()[0].smtp.port = 587);
-        for (meanwhile, why) in [
-            (revoke, REVOKED.to_owned()),
-            (lose_right, Work::Change.no_right()),
-            (lose_mailbox, NO_MAILBOX.to_owned()),
-            (sign_in_elsewhere, changed_meanwhile("a@x.test")),
+        let remove: Meanwhile = Box::new(|fake| fake.accounts.lock().unwrap().clear());
+        let shown: &[&str] = &["a@x.test"];
+        for (meanwhile, why, unmade) in [
+            (revoke, REVOKED.to_owned(), &[][..]),
+            (lose_right, Work::Change.no_right(), &[]),
+            (lose_mailbox, NO_MAILBOX.to_owned(), &[]),
+            (sign_in_elsewhere, changed_meanwhile("a@x.test"), shown),
+            (remove, NO_MAILBOX.to_owned(), shown),
         ] {
             let fake = Fake {
                 in_question: Some(meanwhile),
@@ -1651,9 +1863,106 @@ mod tests {
             change.imap = Some(ServerConfig::new("imap.y.test", 993, Security::Tls));
             assert_eq!(signed(&fake, &tries, change, NOW).await, refused(&why));
             assert_eq!(fake.asked.lock().unwrap().len(), 1);
-            assert_eq!(fake.stored("a").unwrap().imap.host, "imap.x.test");
+            assert!(fake.stored("a").is_none_or(|a| a.imap.host == "imap.x.test"));
+            assert_eq!(*fake.unmade.lock().unwrap(), unmade, "{why}");
             fake.nothing_saved();
         }
+    }
+
+    #[tokio::test]
+    async fn a_change_without_a_question_that_comes_to_nothing_tells_the_window_nothing() {
+        let tries = Mutex::new(Tries::default());
+        let relogin: Meanwhile = Box::new(|fake| fake.accounts.lock().unwrap()[0].username = "other".into());
+        let fake = Fake {
+            in_check: Some(relogin),
+            ..Fake::with(mailbox("a", "a@x.test"))
+        };
+        assert_eq!(
+            signed(&fake, &tries, signing(Some(SECRET)), NOW).await,
+            refused(&changed_meanwhile("a@x.test"))
+        );
+        assert!(fake.unmade.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn the_keyring_takes_the_new_password_before_the_config_names_the_new_servers() {
+        let tries = Mutex::new(Tries::default());
+        let fake = Fake::kept(mailbox("a", "a@x.test"));
+        let mut change = signing(Some(SECRET));
+        change.smtp = Some(ServerConfig::new("smtp.y.test", 465, Security::Tls));
+        assert_eq!(signed(&fake, &tries, change, NOW).await, Ok(true));
+        assert_eq!(*fake.steps.lock().unwrap(), ["read", "keyring", "config", "restart"]);
+        assert_eq!(fake.secret().as_deref(), Some(SECRET));
+        assert_eq!(fake.stored("a").unwrap().smtp.host, "smtp.y.test");
+    }
+
+    #[tokio::test]
+    async fn a_sign_in_the_config_does_not_take_puts_the_old_password_back() {
+        let tries = Mutex::new(Tries::default());
+        let mut change = signing(Some(SECRET));
+        change.smtp = Some(ServerConfig::new("smtp.y.test", 465, Security::Tls));
+        let relogin: Meanwhile = Box::new(|fake| fake.accounts.lock().unwrap()[0].username = "other".into());
+        let fake = Fake {
+            in_keyring: Mutex::new(Some(relogin)),
+            ..Fake::kept(mailbox("a", "a@x.test"))
+        };
+        assert_eq!(
+            signed(&fake, &tries, change.clone(), NOW).await,
+            refused(&changed_meanwhile("a@x.test"))
+        );
+        assert_eq!(fake.secret().as_deref(), Some("kept"));
+        assert_eq!(fake.stored("a").unwrap().username, "other");
+        assert_eq!(fake.stored("a").unwrap().smtp.host, "smtp.x.test");
+        assert!(fake.restarts.lock().unwrap().is_empty() && fake.told.lock().unwrap().is_empty());
+
+        let fake = Fake {
+            patch_fails: true,
+            ..Fake::with(mailbox("a", "a@x.test"))
+        };
+        assert_eq!(
+            signed(&fake, &tries, change, NOW).await,
+            refused("The mailbox could not be saved. Nothing was changed.")
+        );
+        assert_eq!(fake.secret(), None);
+        assert_eq!(fake.stored("a"), Some(mailbox("a", "a@x.test")));
+        assert!(fake.restarts.lock().unwrap().is_empty() && fake.unmade.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_password_the_person_saved_after_the_agents_one_stays() {
+        let tries = Mutex::new(Tries::default());
+        let person: Meanwhile = Box::new(|fake| {
+            fake.accounts.lock().unwrap()[0].username = "other".into();
+            *fake.secret.lock().unwrap() = Some("person".into());
+        });
+        let fake = Fake {
+            in_keyring: Mutex::new(Some(person)),
+            ..Fake::kept(mailbox("a", "a@x.test"))
+        };
+        let mut change = signing(Some(SECRET));
+        change.smtp = Some(ServerConfig::new("smtp.y.test", 465, Security::Tls));
+        assert_eq!(
+            signed(&fake, &tries, change, NOW).await,
+            refused(&changed_meanwhile("a@x.test"))
+        );
+        assert_eq!(fake.secret().as_deref(), Some("person"));
+    }
+
+    #[tokio::test]
+    async fn a_mailbox_removed_while_the_keyring_takes_the_password_keeps_no_password() {
+        let tries = Mutex::new(Tries::default());
+        // The removal took the mailbox out of the config and the keyring before the agent's password landed there.
+        let remove: Meanwhile = Box::new(|fake| fake.accounts.lock().unwrap().clear());
+        let fake = Fake {
+            in_keyring: Mutex::new(Some(remove)),
+            ..Fake::kept(mailbox("a", "a@x.test"))
+        };
+        assert_eq!(
+            signed(&fake, &tries, signing(Some(SECRET)), NOW).await,
+            refused(NO_MAILBOX)
+        );
+        assert_eq!(fake.secret(), None);
+        assert!(fake.restarts.lock().unwrap().is_empty() && fake.told.lock().unwrap().is_empty());
     }
 
     #[tokio::test]
