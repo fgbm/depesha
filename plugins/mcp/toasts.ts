@@ -25,7 +25,19 @@ export interface Erased {
 // What `mcp-set` carries; sent only when something changed.
 export type Changed = SetNote & { action: number | null; client: string };
 
-const TOLD: SetWords = { one: S.setOne, many: S.setMany, added: S.sigAdded, changed: S.sigChanged, deleted: S.sigDeleted, rule: S.ruleSet };
+const TOLD: SetWords = {
+  one: S.setOne,
+  many: S.setMany,
+  added: S.sigAdded,
+  changed: S.sigChanged,
+  deleted: S.sigDeleted,
+  rule: S.ruleSet,
+  keys: S.keysSet,
+  mailbox: S.mailboxSet,
+  mailbox_added: S.mailboxAdded,
+  mailbox_sign_in: S.signInSet,
+  mailbox_removed: S.mailboxRemoved,
+};
 
 const WHERE = { archive: S.toArchive, inbox: S.toInbox, trash: S.toTrash, spam: S.toSpam } as const;
 
@@ -71,7 +83,7 @@ export async function undo(ctx: PluginContext, id: number): Promise<void> {
 
 const undoable = (ctx: PluginContext, action: number | null) => (action === null ? undefined : { action: { label: ctx.t(S.undo), run: () => void undo(ctx, action) } });
 
-/** Tells the user what an agent moved, erased or changed in the settings, with a way back where there is one. Main window only. */
+/** Tells the user what an agent moved, erased or changed apart from the mail, with a way back where there is one. Main window only. */
 export function follow(ctx: PluginContext) {
   if (!ctx.mail.main()) return;
   ctx.onBackend("mcp-moved", (payload) => {

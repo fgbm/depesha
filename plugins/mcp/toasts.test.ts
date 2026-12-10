@@ -177,6 +177,55 @@ describe("the toast about a change of the settings", () => {
   });
 });
 
+describe("the toast about a change of a mailbox or the keys", () => {
+  const shown = (c: Changed, lang: "ru" | "en" = "ru") => {
+    follow(ctxOf(lang));
+    handlers["mcp-set"]!(c);
+    return toast.mock.calls.at(-1)!;
+  };
+  const own: Changed = { action: 4, client: "Codex", what: "mailbox", mailbox: "ivan@example.com", fields: ["label", "color"] };
+  const keys = (list: string[]): Changed => ({ action: 6, client: "Codex", what: "keys", command: "core.archive", title: "Архив", keys: list });
+  const once: Changed[] = [
+    { action: null, client: "Codex", what: "mailbox_added", mailbox: "new@example.org" },
+    { action: null, client: "Codex", what: "mailbox_sign_in", mailbox: "ivan@example.com", fields: ["password", "imap"] },
+    { action: null, client: "Codex", what: "mailbox_removed", mailbox: "ivan@example.com" },
+  ];
+
+  it("names the fields of the mailbox, with «Отменить»", async () => {
+    const [text, options] = shown(own);
+    expect(text).toBe("Codex изменил ящик ivan@example.com: «Название ящика», «Цвет»");
+    expect(options.action.label).toBe("Отменить");
+    options.action.run();
+    await vi.waitFor(() => expect(backend).toHaveBeenCalledWith("mcp_undo", { id: 4 }));
+  });
+
+  it("names the command and its keys, or says it has none, with «Отменить»", () => {
+    expect([shown(keys(["e", "g"])), shown(keys([]))].map(([text, options]) => [text, options.action.label])).toEqual([
+      ["Codex изменил клавиши «Архив»: e/у, g/п", "Отменить"],
+      ["Codex изменил клавиши «Архив»: без клавиши", "Отменить"],
+    ]);
+  });
+
+  it("names the mailbox added, signing in anew or removed, with no way back", () => {
+    expect(once.map((c) => shown(c))).toEqual([
+      ["Codex добавил ящик new@example.org", undefined],
+      ["Codex изменил вход в ящик ivan@example.com: пароль, сервер IMAP", undefined],
+      ["Codex удалил ящик ivan@example.com", undefined],
+    ]);
+  });
+
+  it("speaks English", () => {
+    expect([shown(own, "en")[0], shown(keys(["g"]), "en")[0], shown(keys([]), "en")[0], ...once.map((c) => shown(c, "en")[0])]).toEqual([
+      "Codex changed the mailbox ivan@example.com: “Mailbox name”, “Colour”",
+      "Codex changed the keys of “Архив”: g",
+      "Codex changed the keys of “Архив”: no key",
+      "Codex added the mailbox new@example.org",
+      "Codex changed how ivan@example.com signs in: password, IMAP server",
+      "Codex removed the mailbox ivan@example.com",
+    ]);
+  });
+});
+
 describe("taking back from the toast", () => {
   it("asks the backend once, says so, and reads the journal again", async () => {
     tell(moved({ action: 7 }))[1].action.run();

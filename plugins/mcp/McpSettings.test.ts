@@ -202,9 +202,9 @@ describe("the rights of an agent", () => {
 
   it("lists them in English with only the first one capitalised", () => {
     const ctx = { ...sayIn("en") } as unknown as PluginContext;
-    const names = rightNames(ctx, ["read", "order", "drafts", "others_drafts", "send", "delete_forever", "settings"]);
-    expect(names.map((r) => r.name).join(", ")).toBe("Read, tidy up, drafts, others’ drafts, sending, permanent deletion, Depesha settings");
-    expect(names.filter((r) => r.danger).map((r) => r.id)).toEqual(["others_drafts", "send", "delete_forever", "settings"]);
+    const names = rightNames(ctx, ["read", "order", "drafts", "others_drafts", "send", "delete_forever", "settings", "mailboxes"]);
+    expect(names.map((r) => r.name).join(", ")).toBe("Read, tidy up, drafts, others’ drafts, sending, permanent deletion, Depesha settings, mailboxes");
+    expect(names.filter((r) => r.danger).map((r) => r.id)).toEqual(["others_drafts", "send", "delete_forever", "settings", "mailboxes"]);
   });
 });
 
@@ -218,7 +218,7 @@ describe("the dangerous rights", () => {
     const group = document.querySelector<HTMLElement>('[role="group"][aria-labelledby="mcp-danger"]')!;
     expect(group.querySelector(".dz")?.textContent).toBe("Опасное");
     expect(group.querySelector(".dzt")?.textContent).toMatch(/^Письма пишут посторонние.*«С вопросом» — Депеша спросит вас в окне, агент ждёт ответа\.$/);
-    expect([...group.querySelectorAll('[role="switch"]')].map((b) => b.getAttribute("value"))).toEqual(["others_drafts", "send", "delete_forever", "settings"]);
+    expect([...group.querySelectorAll('[role="switch"]')].map((b) => b.getAttribute("value"))).toEqual(["others_drafts", "send", "delete_forever", "settings", "mailboxes"]);
     expect(right("others_drafts").getAttribute("aria-checked")).toBe("false");
     expect(document.getElementById("mcp-right-others_drafts")?.textContent).toBe("Править и удалять любые черновики, в том числе ваши. Удаление — с вопросом.");
     expect(document.getElementById("mcp-right-drafts")?.textContent).toBe("Писать ответы, пересылки и новые письма; править и удалять свои черновики.");
@@ -272,7 +272,7 @@ describe("the right to delete letters permanently", () => {
     open({ ...base, clients: [] });
     button("Подключить агента").click();
     flushSync();
-    expect([...document.querySelectorAll('[role="switch"]')].map((b) => b.getAttribute("value"))).toEqual(["read", "order", "drafts", "others_drafts", "send", "delete_forever", "settings"]);
+    expect([...document.querySelectorAll('[role="switch"]')].map((b) => b.getAttribute("value"))).toEqual(["read", "order", "drafts", "others_drafts", "send", "delete_forever", "settings", "mailboxes"]);
     expect([right("delete_forever").getAttribute("aria-label"), right("delete_forever").getAttribute("aria-checked")]).toEqual(["Удаление насовсем", "false"]);
     expect(document.getElementById("mcp-right-delete_forever")?.textContent).toBe("Стирать письма без возврата. Каждый раз — с вопросом.");
     right("delete_forever").click();
@@ -289,14 +289,14 @@ describe("the right to delete letters permanently", () => {
 describe("the right to the settings", () => {
   const right = (id: Right) => document.querySelector<HTMLButtonElement>(`button[role="switch"][value="${id}"]`)!;
 
-  it("stands last among the dangerous ones, switched off, with its note", () => {
+  it("stands before «Ящики» among the dangerous ones, switched off, with its note", () => {
     open({ ...base, clients: [] });
     button("Подключить агента").click();
     flushSync();
     const group = document.querySelector<HTMLElement>('[role="group"][aria-labelledby="mcp-danger"]')!;
-    expect([...group.querySelectorAll('[role="switch"]')].at(-1)).toBe(right("settings"));
+    expect([...group.querySelectorAll('[role="switch"]')].at(-2)).toBe(right("settings"));
     expect([right("settings").getAttribute("aria-label"), right("settings").getAttribute("aria-checked")]).toEqual(["Настройки Депеши", "false"]);
-    expect(document.getElementById("mcp-right-settings")?.textContent).toBe("Настройки, правила, подписи и плагины, кроме «ИИ-агентов». Правила контактов общие для всех ящиков.");
+    expect(document.getElementById("mcp-right-settings")?.textContent).toBe("Настройки, правила, подписи, клавиши и плагины, кроме «ИИ-агентов». Правила контактов общие для всех ящиков.");
   });
 
   it("needs no other group, and the summary keeps «Депеши» capitalised", async () => {
@@ -318,6 +318,41 @@ describe("the right to the settings", () => {
     open({ ...base, clients: [{ ...CLIENT, rights: ["read", "settings"], accounts: ["a"] }] });
     expect(document.querySelector(".ag small")?.textContent).toBe("Чтение, настройки Депеши · Работа");
     expect([...document.querySelectorAll(".ag small .wn")].map((e) => e.textContent)).toEqual(["настройки Депеши"]);
+  });
+});
+
+describe("the right to the mailboxes", () => {
+  const right = (id: Right) => document.querySelector<HTMLButtonElement>(`button[role="switch"][value="${id}"]`)!;
+
+  it("stands last among the dangerous ones, switched off, with its note", () => {
+    open({ ...base, clients: [] });
+    button("Подключить агента").click();
+    flushSync();
+    const group = document.querySelector<HTMLElement>('[role="group"][aria-labelledby="mcp-danger"]')!;
+    expect([...group.querySelectorAll('[role="switch"]')].at(-1)).toBe(right("mailboxes"));
+    expect([right("mailboxes").getAttribute("aria-label"), right("mailboxes").getAttribute("aria-checked")]).toEqual(["Ящики", "false"]);
+    expect(document.getElementById("mcp-right-mailboxes")?.textContent).toBe("Добавлять, править и удалять ящики. Удаление — с вопросом.");
+  });
+
+  it("needs no other group, and is in the warning colour in the summary", async () => {
+    open({ ...base, clients: [] });
+    button("Подключить агента").click();
+    flushSync();
+    right("mailboxes").click();
+    document.querySelector<HTMLInputElement>('input[name="mcp-box"]')!.click();
+    flushSync();
+    expect(document.querySelectorAll('[role="switch"][aria-checked="true"]')).toHaveLength(2);
+    button("Подключить").click();
+    await settle();
+    expect(backend).toHaveBeenCalledWith("mcp_connect", { name: "Claude Code", rights: ["read", "mailboxes"], accounts: ["a"] });
+    expect(document.querySelector("p.first")?.textContent).toBe("Чтение, ящики · Работа");
+    expect(document.querySelector("p.first .wn")?.textContent).toBe("ящики");
+  });
+
+  it("is in the warning colour in the row of an agent, after the settings", () => {
+    open({ ...base, clients: [{ ...CLIENT, rights: ["read", "settings", "mailboxes"], accounts: ["a"] }] });
+    expect(document.querySelector(".ag small")?.textContent).toBe("Чтение, настройки Депеши, ящики · Работа");
+    expect([...document.querySelectorAll(".ag small .wn")].map((e) => e.textContent)).toEqual(["настройки Депеши", "ящики"]);
   });
 });
 

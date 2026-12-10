@@ -111,6 +111,7 @@ function	plugins/mcp/Question.svelte::note	7	вопрос об отправке 
 function	plugins/mcp/Question.svelte::onKey	13	вопрос об отправке (#57): ↑/↓/PgUp/PgDn листают длинное письмо, фокус остаётся на кнопках
 function	plugins/mcp/toasts.ts::follow	16	тост об удалении писем насовсем (#57): подписка mcp-erased рядом с mcp-moved, без «Отменить»; подписка mcp-set с «Отменить»: настройки, подписи и правила контактов, изменённые агентом
 function	src/lib/events.ts::applySettingsChanged	9	смена цепочек вне окна перечитывает список, как своя (#57)
-function	plugins/mcp/fixtures.ts::sayIn	10	имена настроек и плагинов в заготовке ctx (#57)
+function	plugins/mcp/fixtures.ts::sayIn	11	имена настроек и плагинов в заготовке ctx (#57); имена полей ящика (#57)
 function	plugins/mcp/state.svelte.ts::rightNames	7	имя права внутри списка (inList): «настройки Депеши» не теряет заглавную букву имени (#57)
 function	src/lib/events.test.ts::outside	21	помощник ставит windowOf по окну, которое проверяется: accounts-changed в главном окне и в окне письма ведёт себя по-разному (#57)
+function	plugins/mcp/journal.ts::setText	23	пять новых видов записи агента: клавиши, поля ящика, вход, добавление и удаление ящика (#57); одна ветка switch на вид, текст каждой собирается рядом

@@ -2,6 +2,7 @@ import type { Plugin } from "@depesha/plugin-api";
 import McpSettings from "./McpSettings.svelte";
 import Question from "./Question.svelte";
 import { followDrafts } from "./drafts";
+import { followKeys } from "./keys";
 import { followSends } from "./sending";
 import { mcp, refresh, watch } from "./state.svelte";
 import { S } from "./strings";
@@ -13,6 +14,7 @@ export default {
     ctx.ui.settingsSection({ title: () => ctx.t(S.section), component: McpSettings, props: { ctx } });
     follow(ctx);
     followDrafts(ctx);
+    followKeys(ctx);
     followSends(ctx);
     if (ctx.mail.main()) {
       ctx.ui.overlay({ component: Question, props: { ctx } });

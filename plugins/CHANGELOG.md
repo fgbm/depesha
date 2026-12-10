@@ -8,6 +8,7 @@ Changes of `@depesha/plugin-api`, the contract plugins live by. The exact surfac
 - `size` (the byte count of a file in the user's language, as the core shows it) is exported. A plugin that does not use it is unaffected.
 - `ctx.settingName` and `ctx.pluginName`: a plugin names a field of the app settings as Settings does, and a built-in plugin by its manifest, in the user's language, so it can say what it changed; both give none for a key or an id the app does not know. A plugin that does not call them is unaffected.
 - `ctx.mailboxFieldName`, `ctx.keys.list`, `ctx.keys.check` and the types `KeyInfo` and `KeyCheck`: a plugin names a field of a mailbox as its page does, reads the commands of the «Keys» page with their keys, and learns what giving a command other keys would do (the keys as saved, a key that is not one, a key the app keeps, or the command already holding it) without saving anything. In a letter's window the list is empty. A plugin that does not call them is unaffected.
+- `keyText` (a saved key name, `Mod+Shift+a`, as menus and tooltips show it to people: «Ctrl+Shift+A», «e/у») is exported. A plugin that does not use it is unaffected.
 
 ## 0.8.26
 

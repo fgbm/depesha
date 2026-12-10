@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { ago, mailboxName, result, what, type Entry } from "./journal";
 import { say, sayIn } from "./fixtures";
@@ -161,6 +162,78 @@ describe("what an agent did with the settings", () => {
       "added the signature “Работа”",
       "changed the contact rule for anna@example.org",
     ]);
+  });
+});
+
+describe("what an agent did with its mailboxes", () => {
+  const en = sayIn("en") as unknown as typeof say;
+  const did = (tool: string, set: Entry["set"], outcome: Entry["outcome"] = "done", lang = say) => what({ ...entry(tool), set, outcome }, lang);
+  const own = (fields: string[]): Entry["set"] => ({ what: "mailbox", mailbox: "ivan@example.com", fields });
+  const signIn: Entry["set"] = { what: "mailbox_sign_in", mailbox: "ivan@example.com", fields: ["password", "username", "imap", "smtp", "exchange_server"] };
+
+  it("names the fields it changed as the mailbox's page does, or by their ids", () => {
+    expect(did("change_mailbox", own(["label", "color"]))).toBe("изменил ящик ivan@example.com: «Название ящика», «Цвет»");
+    expect(did("change_mailbox", own(["quota_x"]))).toBe("изменил ящик ivan@example.com: «quota_x»");
+    expect(did("change_mailbox", own(["label", "color"]), "done", en)).toBe("changed the mailbox ivan@example.com: “Mailbox name”, “Colour”");
+  });
+
+  it("names the mailbox it added or removed", () => {
+    expect([did("add_mailbox", { what: "mailbox_added", mailbox: "new@example.org" }), did("remove_mailbox", { what: "mailbox_removed", mailbox: "ivan@example.com" }, "allowed")]).toEqual([
+      "добавил ящик new@example.org",
+      "удалил ящик ivan@example.com",
+    ]);
+    expect([did("add_mailbox", { what: "mailbox_added", mailbox: "new@example.org" }, "done", en), did("remove_mailbox", { what: "mailbox_removed", mailbox: "ivan@example.com" }, "allowed", en)]).toEqual([
+      "added the mailbox new@example.org",
+      "removed the mailbox ivan@example.com",
+    ]);
+  });
+
+  it("names the parts of a sign-in it changed in words of its own", () => {
+    expect(did("change_mailbox_sign_in", signIn, "allowed")).toBe("изменил вход в ящик ivan@example.com: пароль, логин, сервер IMAP, сервер SMTP, сервер Exchange");
+    expect(did("change_mailbox_sign_in", signIn, "done", en)).toBe("changed how ivan@example.com signs in: password, login, IMAP server, SMTP server, Exchange server");
+    expect(did("change_mailbox_sign_in", { what: "mailbox_sign_in", mailbox: "ivan@example.com", fields: ["token"] })).toBe("изменил вход в ящик ivan@example.com: token");
+  });
+
+  it("words a read, and a change that did not happen", () => {
+    expect(["read_mailbox", "change_mailbox", "add_mailbox"].map((t) => did(t, null))).toEqual(["прочитал настройки ящика", "менял ящик", "добавлял ящик"]);
+    expect(["read_mailbox", "change_mailbox", "add_mailbox"].map((t) => did(t, null, "refused", en))).toEqual(["read the mailbox settings", "tried to change a mailbox", "tried to add a mailbox"]);
+  });
+
+  it("says it wanted to remove a mailbox or change its sign-in when the user said no or did not answer, and tried to otherwise", () => {
+    const unmade = (tool: string, lang = say) => ["declined", "unanswered", "refused", "failed", "no_right"].map((o) => did(tool, null, o as Entry["outcome"], lang));
+    expect(unmade("remove_mailbox")).toEqual([...Array(2).fill("хотел удалить ящик"), ...Array(3).fill("удалял ящик")]);
+    expect(unmade("change_mailbox_sign_in")).toEqual([...Array(2).fill("хотел изменить вход в ящик"), ...Array(3).fill("менял вход в ящик")]);
+    expect([...unmade("remove_mailbox", en).slice(1, 3), ...unmade("change_mailbox_sign_in", en).slice(1, 3)]).toEqual([
+      "wanted to remove a mailbox",
+      "tried to remove a mailbox",
+      "wanted to change how a mailbox signs in",
+      "tried to change how a mailbox signs in",
+    ]);
+    expect(`${did("remove_mailbox", null, "declined")}: ${result("declined", say)}`).toBe("хотел удалить ящик: вы отклонили");
+  });
+});
+
+describe("what an agent did with the keys", () => {
+  const en = sayIn("en") as unknown as typeof say;
+  const keys = (list: string[], lang = say) => what({ ...entry("change_keys"), set: { what: "keys", command: "core.archive", title: "Архив", keys: list } }, lang);
+
+  it("names the command and the keys it has now, or says it has none", () => {
+    expect([keys(["e", "Mod+Shift+a"]), keys([])]).toEqual(["изменил клавиши «Архив»: e/у, Ctrl+Shift+A", "изменил клавиши «Архив»: без клавиши"]);
+    expect([keys(["g"], en), keys([], en)]).toEqual(["changed the keys of “Архив”: g", "changed the keys of “Архив”: no key"]);
+  });
+
+  it("words a read, and a change that did not happen", () => {
+    expect([what(entry("read_keys"), say), what(entry("change_keys"), say)]).toEqual(["прочитал клавиши", "менял клавиши"]);
+    expect([what(entry("read_keys"), en), what(entry("change_keys"), en)]).toEqual(["read the keys", "tried to change keys"]);
+  });
+});
+
+describe("the tools of the agent server", () => {
+  it("each has words of its own in the journal", () => {
+    const source = readFileSync(new URL("../../crates/depesha-mcp/src/tools.rs", import.meta.url), "utf-8");
+    const tools = [...source.matchAll(/#\[tool\([\s\S]*?\)\]\s*async fn (\w+)/g)].map((m) => m[1]!);
+    expect(tools).toContain("remove_mailbox");
+    expect(tools.filter((tool) => what(entry(tool), say) === tool)).toEqual([]);
   });
 });
 

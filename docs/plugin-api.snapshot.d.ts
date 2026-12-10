@@ -639,6 +639,8 @@ export declare function formatClock(c: Clock): string;
 
 export declare function fromLocalInput(value: string): number | null;
 
+export declare function keyText(key: string, lang: string, mac?: boolean): string;
+
 export declare function listDate(unix: number, now?: Date): string;
 
 export declare function matches(label: string, query: string): boolean;

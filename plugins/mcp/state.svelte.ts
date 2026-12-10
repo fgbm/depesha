@@ -2,7 +2,7 @@ import type { PluginContext, Text } from "@depesha/plugin-api";
 import type { Entry } from "./journal";
 import { S } from "./strings";
 
-export type Right = "read" | "order" | "drafts" | "others_drafts" | "send" | "delete_forever" | "settings";
+export type Right = "read" | "order" | "drafts" | "others_drafts" | "send" | "delete_forever" | "settings" | "mailboxes";
 
 // The order of the form; the backend lists a client's rights in the same order.
 // A `danger` group stands after the «Опасное» line; a group is on only with the one it `needs`.
@@ -15,6 +15,7 @@ export const RIGHTS: { id: Right; name: Text; note: Text; danger?: boolean; need
   { id: "send", name: S.rightSend, note: S.rightSendNote, danger: true, needs: "drafts" },
   { id: "delete_forever", name: S.rightForever, note: S.rightForeverNote, danger: true },
   { id: "settings", name: S.rightSettings, note: S.rightSettingsNote, danger: true, inList: S.rightSettingsInList },
+  { id: "mailboxes", name: S.rightMailboxes, note: S.rightMailboxesNote, danger: true },
 ];
 
 // Only the first letter goes down: a group name may hold a proper noun.

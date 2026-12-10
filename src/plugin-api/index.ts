@@ -14,6 +14,7 @@ export { closeWhenMenu, openWhenMenu, provideWhenMenu, whenMenuAvailable, whenMe
 export { placeMenu, placeSide, type Anchor, type Placed } from "../lib/anchor";
 export { DEFAULT_WORK_TIME, formatClock, parseClock, type Clock, type WorkTime } from "../lib/workTime";
 export { addrName, listDate, matches, roleLabel, size } from "../lib/format";
+export { keyText } from "../lib/keymap";
 export type { FileViewer, ViewedFile } from "../lib/viewer";
 import type { FileViewer } from "../lib/viewer";
 import type { Anchor } from "../lib/anchor";
