@@ -11,6 +11,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::task::{Context, Poll};
 use std::time::Duration;
 
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD as BASE64;
 use bytes::Bytes;
 use http::HeaderMap;
 use http_body_util::{BodyExt, Limited};
@@ -452,6 +454,11 @@ fn is_public_v4(ip: Ipv4Addr) -> bool {
         || a >= 224)
 }
 
+/// The `Authorization` value of HTTP Basic (RFC 7617), the login in UTF-8.
+pub fn basic(user: &str, password: &str) -> String {
+    format!("Basic {}", BASE64.encode(format!("{user}:{password}")))
+}
+
 /// `application/x-www-form-urlencoded` body.
 pub fn form(pairs: &[(&str, &str)]) -> Vec<u8> {
     pairs
@@ -628,6 +635,12 @@ mod tests {
         let mut conn = closing_after(10).await;
         conn.send("POST", "/", &[], Vec::new()).await.unwrap_err();
         assert!(!conn.request_went_out());
+    }
+
+    #[test]
+    fn writes_a_basic_login() {
+        assert_eq!(basic("Aladdin", "open sesame"), "Basic QWxhZGRpbjpvcGVuIHNlc2FtZQ==");
+        assert_eq!(basic("test", "123£"), "Basic dGVzdDoxMjPCow==");
     }
 
     #[test]

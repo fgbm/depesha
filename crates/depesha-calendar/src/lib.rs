@@ -1,5 +1,6 @@
 //! The calendar of Depesha: meetings are not mail, so they live outside the mail core.
 
+pub mod caldav;
 pub mod ews;
 mod ical;
 mod rule;

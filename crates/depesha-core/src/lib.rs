@@ -13,7 +13,7 @@ pub mod dkim;
 pub mod domain;
 pub(crate) mod error;
 pub mod ews;
-pub(crate) mod http;
+pub mod http;
 pub mod idle_pace;
 pub mod imap;
 pub mod label_strip;
