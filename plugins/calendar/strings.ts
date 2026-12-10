@@ -58,7 +58,6 @@ export const BOXES = {
   inBrowser: { en: "Google will ask in the browser, as at sign-in.", ru: "Google спросит в браузере, как при входе." },
   waiting: { en: "Waiting for Google in the browser…", ru: "Ждём ответа Google из браузера…" },
   cancel: { en: "Cancel", ru: "Отмена" },
-  timedOut: { en: "Google did not answer within 10 minutes. Try again.", ru: "Google не ответил за 10 минут. Попробуйте ещё раз." },
   notAllowed: { en: "Could not get access: {message}", ru: "Не удалось получить доступ: {message}" },
   revoked: { en: "Google no longer gives access to the calendar.", ru: "Google больше не даёт доступ к календарю." },
   listFailed: { en: "Could not get the list of calendars: {message}", ru: "Не удалось получить список календарей: {message}" },

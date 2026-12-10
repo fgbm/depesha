@@ -7,29 +7,31 @@
   import { BOXES } from "./strings";
 
   let { ctx }: { ctx: PluginContext } = $props();
+  const uid = $props.id();
 
   const APP_PASSWORDS = "https://id.yandex.ru/security/app-passwords";
 
   type Fault = { kind: string; message: string };
 
-  // The backend gives a cancel, a refusal in the browser and the ten minutes run out the kind
-  // `auth`, as any refused login. Only their words tell them apart, in either language; the test
-  // `the_phrases_of_the_core_read_as_they_always_did` in src-tauri/src/localize.rs keeps them. The
-  // first two are the user's own choice and need no word.
-  const CHOSEN = ["вход отменён", "sign-in cancelled", "доступ не разрешён", "access was not granted"];
-  const TIMED_OUT = ["браузер не вернулся за десять минут", "did not come back in ten minutes"];
-  const said = (f: Fault, words: string[]) => f.kind === "auth" && words.some((w) => f.message.includes(w));
-
   // The passwords typed live here only: never in the settings, never in a log.
   let typed = $state<Record<string, string>>({});
   let busy = $state<Record<string, boolean>>({});
+  // A connected row says its failure in place of the list, so these serve the other rows only.
   let faults = $state<Record<string, Fault | null>>({});
   let lists = $state<Record<string, CalendarOf[] | Fault>>({});
   const rowOf: Record<string, HTMLElement | null> = {};
   const cancelOf: Record<string, HTMLElement | null> = {};
   const asked = new Set<string>();
+  // `oauth_cancel` ends every wait for the browser, so one Google wait runs at a time. Its end is
+  // `auth` whoever cancels it, the wizard too: only `stopped` tells the user's own «Отмена».
+  let consenting: string | null = null;
+  let stopped = false;
 
-  onDestroy(() => (typed = {}));
+  onDestroy(() => {
+    typed = {};
+    // Else the backend waits ten minutes and holds one of its three loopback ports.
+    if (consenting) oauthCancel(ctx).catch(() => {});
+  });
 
   const rows = $derived.by(() => {
     const told = [...ready(), ...waiting()];
@@ -45,11 +47,13 @@
     return { kind: f?.kind ?? "other", message: f?.message ?? String(e) };
   };
 
-  // A check or a consent under way brings the list with its answer. A failure said on the row
-  // stands in for the list: asked again, it would only fail again.
+  // A check or a consent under way brings the list with its answer, or the failure that stands in
+  // for it: asked again, it would only fail again. A row connected meanwhile drops the failure of
+  // its field.
   $effect(() => {
     for (const { id, status } of rows) {
-      if (status.kind === "exchange" || status.state !== "ready" || busy[id] || lists[id] || faults[id] || asked.has(id)) continue;
+      if (status.state === "ready" && faults[id]) faults[id] = null;
+      if (status.kind === "exchange" || status.state !== "ready" || busy[id] || lists[id] || asked.has(id)) continue;
       asked.add(id);
       calendarList(ctx, id).then(
         (list) => (lists[id] = list),
@@ -83,10 +87,15 @@
     }
   }
 
-  // A Google mailbox's calendar is allowed on Google's page in the browser. A token kept before a
-  // failure turns the row ready meanwhile, and the failure is said there.
+  // A Google mailbox's calendar is allowed on Google's page in the browser. The backend keeps the
+  // token and tells `calendar-changed` before it asks the calendars, so a row connected by the end
+  // failed on its list, not on the access.
   async function allow(id: string) {
-    if (busy[id]) return;
+    if (consenting) {
+      cancelOf[consenting]?.focus();
+      return;
+    }
+    consenting = id;
     busy[id] = true;
     faults[id] = null;
     await tick();
@@ -95,20 +104,25 @@
       lists[id] = await calendarAllow(ctx, id);
     } catch (e) {
       const f = fault(e);
-      if (!said(f, CHOSEN)) faults[id] = f;
+      if (rows.find((r) => r.id === id)?.status.state === "ready") lists[id] = f;
+      else if (!stopped || f.kind !== "auth") faults[id] = f;
     } finally {
       // «Отмена» goes with the wait. The focus waits on the row, unless it was moved away meanwhile.
       const lost = !document.activeElement || document.activeElement === document.body;
       if (lost || rowOf[id]?.contains(document.activeElement)) rowOf[id]?.focus();
       busy[id] = false;
+      consenting = null;
+      stopped = false;
     }
   }
 
-  const cancel = () => oauthCancel(ctx).catch((e: unknown) => ctx.fail(e));
+  const cancel = () => {
+    stopped = true;
+    return oauthCancel(ctx).catch((e: unknown) => ctx.fail(e));
+  };
 
   function wording(kind: Kind, f: Fault): string {
     if (kind === "yandex") return f.kind === "auth" ? ctx.t(BOXES.wrong) : ctx.t(BOXES.failed, { message: f.message });
-    if (said(f, TIMED_OUT)) return ctx.t(BOXES.timedOut);
     return f.kind === "bad-request" ? f.message : ctx.t(BOXES.notAllowed, { message: f.message });
   }
 
@@ -119,7 +133,7 @@
   }
 
   type Row = (typeof rows)[number];
-  const asking = (r: Row) => r.status.kind === "google" && r.status.state !== "ready" && !!busy[r.id];
+  const asking = (r: Row) => r.status.kind === "google" && !!busy[r.id];
 
   // A row holds the field, the ticks or the button that asks Google.
   function onRowKey(e: KeyboardEvent & { currentTarget: HTMLElement }, r: Row) {
@@ -133,7 +147,8 @@
     }
     if (e.key !== "Enter" || e.target !== e.currentTarget) return;
     const into = e.currentTarget.querySelector("input");
-    if (into) into.focus();
+    if (asking(r)) cancelOf[r.id]?.focus();
+    else if (into) into.focus();
     else if (r.status.kind === "google" && r.status.state !== "ready") void allow(r.id);
     else return;
     e.preventDefault();
@@ -160,13 +175,26 @@
     {@const failed = faults[r.id]}
     <!-- A row is a stop of the keyboard, as a row of the settings is; Enter goes into it. -->
     <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
-    <div class="rw" role="group" aria-label={r.name} tabindex="0" bind:this={rowOf[r.id]} onkeydown={(e) => onRowKey(e, r)}>
+    <div
+      class="rw"
+      role="group"
+      aria-label={r.name}
+      aria-busy={asking(r) ? "true" : undefined}
+      tabindex="0"
+      bind:this={rowOf[r.id]}
+      onkeydown={(e) => onRowKey(e, r)}
+    >
       <div class="lab">
         <div class="t"><span class="dot" style:--c={color}></span>{r.name}</div>
         <div class="h">{r.email}{r.status.kind === "exchange" ? " · Exchange" : ""}</div>
       </div>
       <div class="c">
-        {#if r.status.state === "ready"}
+        {#if asking(r)}
+          <div class="line">
+            <span class="sm" id="{uid}-wait">{ctx.t(BOXES.waiting)}</span>
+            <button class="link" type="button" aria-describedby="{uid}-wait" bind:this={cancelOf[r.id]} onclick={cancel}>{ctx.t(BOXES.cancel)}</button>
+          </div>
+        {:else if r.status.state === "ready"}
           <span class="state ok">{ctx.t(BOXES.ready)}</span>
           {#if Array.isArray(list)}
             {#each list as c, i (c.href)}
@@ -175,16 +203,9 @@
                 <span class="dot" style:--c={shade(color, i)}></span>{c.name}
               </label>
             {/each}
-          {:else if failed}
-            <div class="h warn" role="alert">{wording(r.status.kind, failed)}</div>
           {:else if list}
             <span class="h">{ctx.t(BOXES.listFailed, { message: list.message })}</span>
           {/if}
-        {:else if asking(r)}
-          <div class="line" aria-busy="true">
-            <span class="sm">{ctx.t(BOXES.waiting)}</span>
-            <button class="link" type="button" bind:this={cancelOf[r.id]} onclick={cancel}>{ctx.t(BOXES.cancel)}</button>
-          </div>
         {:else if r.status.kind === "google"}
           <span class="state warn">{ctx.t(BOXES.needsAccess)}</span>
           <div class="line">

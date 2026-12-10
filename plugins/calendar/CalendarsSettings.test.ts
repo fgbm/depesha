@@ -12,6 +12,7 @@ const BOXES = [
   { id: "w", email: "me@work.example", display_name: "", label: "Работа" },
   { id: "y", email: "ivan@yandex.ru", display_name: "", label: "" },
   { id: "g", email: "anna@gmail.com", display_name: "", label: "" },
+  { id: "h", email: "boris@gmail.com", display_name: "", label: "" },
 ];
 const COLORS: Record<string, string> = { w: "#3f7cc4", y: "#c77d1a", g: "#4a9a6a" };
 const LINK = "https://id.yandex.ru/security/app-passwords";
@@ -58,10 +59,12 @@ async function draw(fake: Fake) {
   const kept = new SvelteMap(Object.entries(fake.settings ?? {}));
   const set = vi.fn((key: string, value: unknown) => kept.set(key, value));
   const openLink = vi.fn();
-  const connected = (id?: string) => {
-    statuses = statuses.map((s) => (s.account_id === id ? { ...s, state: "ready" } : s));
+  const fail = vi.fn();
+  const tell = (next: Status[]) => {
+    statuses = next;
     heard.get("calendar-changed")?.();
   };
+  const connected = (id?: string) => tell(statuses.map((s) => (s.account_id === id ? { ...s, state: "ready" } : s)));
   const backend = vi.fn(async (command: string, args?: { accountId?: string }) => {
     if (command === "calendar_status") return statuses;
     if (command === "calendar_list") return (fake.list ?? (async () => [HOME, WORK]))();
@@ -83,7 +86,7 @@ async function draw(fake: Fake) {
     lang: () => "ru",
     backend,
     onBackend: (event: string, run: () => void) => heard.set(event, run),
-    fail: vi.fn(),
+    fail,
     openLink,
     mail: { accounts: () => BOXES, accountColor: (id: string) => COLORS[id] ?? "" },
     settings: { get: <T>(key: string, fallback: T) => (kept.has(key) ? (kept.get(key) as T) : fallback), set },
@@ -94,7 +97,7 @@ async function draw(fake: Fake) {
   document.body.append(target);
   shown = mount(CalendarsSettings, { target, props: { ctx } });
   await settle();
-  return { backend, set, openLink };
+  return { backend, set, openLink, tell, fail };
 }
 
 const status = (account_id: string, state: Status["state"], kind: Status["kind"] = "yandex"): Status => ({ account_id, kind, state });
@@ -243,6 +246,23 @@ describe("the ticks of a connected Yandex mailbox (4.1 А)", () => {
     expect(ticks(yandex)).toEqual([]);
     expect(yandex.textContent).toContain("Не удалось получить список календарей: нет сети");
   });
+
+  it("drop the refusal of a typed password when the saved one works again, and tick the calendars", async () => {
+    const { tell } = await draw({ statuses: [status("y", "refused")], connect: () => Promise.reject({ kind: "auth", message: "401" }) });
+    const yandex = row("ivan@yandex.ru");
+    type(field(yandex)!, "mail-password");
+    button(yandex, "Проверить")!.click();
+    await settle();
+    expect(yandex.querySelector("[role=alert]")).not.toBeNull();
+    tell([status("y", "ready")]);
+    await settle();
+    expect(yandex.querySelector(".state")?.textContent?.trim()).toBe("Подключён");
+    expect(tickNames(yandex)).toEqual(["Дом", "Работа"]);
+    expect(yandex.querySelector("[role=alert]")).toBeNull();
+    tell([status("y", "refused")]);
+    await settle();
+    expect(hint(yandex)).toBe("Яндекс больше не принимает сохранённый пароль.");
+  });
 });
 
 describe("the mailbox calendars from the keyboard (2.1 А, 4.1 А)", () => {
@@ -280,7 +300,8 @@ describe("the mailbox calendars from the keyboard (2.1 А, 4.1 А)", () => {
   });
 });
 
-// The words the backend gives them (src-tauri/src/localize.rs): all three are of the kind `auth`.
+// A cancel, a refusal in the browser and ten minutes without an answer, in the backend's words
+// (src-tauri/src/localize.rs). All three are of the kind `auth`.
 const CANCELLED = { kind: "auth", message: "сервер отклонил вход: вход отменён" };
 const DENIED = { kind: "auth", message: "сервер отклонил вход: провайдер отказал: доступ не разрешён" };
 const TIMED_OUT = { kind: "auth", message: "сервер отклонил вход: браузер не вернулся за десять минут" };
@@ -337,7 +358,9 @@ describe("Google's consent from the row (3.1 А)", () => {
     expect(button(g, ALLOW)).toBeUndefined();
     const cancel = button(g, "Отмена")!;
     expect(document.activeElement).toBe(cancel);
-    expect(g.querySelector("[aria-busy=true]")).not.toBeNull();
+    expect(document.getElementById(cancel.getAttribute("aria-describedby") ?? "")?.textContent).toBe("Ждём ответа Google из браузера…");
+    expect(g.getAttribute("aria-busy")).toBe("true");
+    expect(g.querySelector("[aria-busy]")).toBeNull();
     expect(g.querySelector("button:disabled")).toBeNull();
     consent.done();
     await settle();
@@ -345,6 +368,7 @@ describe("Google's consent from the row (3.1 А)", () => {
     expect(tickNames(g)).toEqual(["Анна", "Дни рождения"]);
     expect(ticks(g).every((t) => t.checked)).toBe(true);
     expect(backend).not.toHaveBeenCalledWith("calendar_list", expect.anything());
+    expect(g.getAttribute("aria-busy")).toBeNull();
     expect(document.activeElement).toBe(g);
   });
 
@@ -364,6 +388,180 @@ describe("Google's consent from the row (3.1 А)", () => {
     expect(g.querySelector("[role=alert]")).toBeNull();
     expect(document.activeElement).toBe(g);
   });
+});
+
+describe("Google's wait until the call returns (3.1 А)", () => {
+  it("keeps the line and «Отмена» while the calendars are asked with the kept token, then ticks them", async () => {
+    const calendars = deferred<CalendarOf[]>();
+    const { backend } = await draw({ statuses: [google("needs_access")], allowed: () => calendars.promise });
+    const g = row("anna@gmail.com");
+    button(g, ALLOW)!.click();
+    await settle();
+    expect(backend.mock.calls.filter(([c]) => c === "calendar_status")).toHaveLength(2);
+    expect(waitingLine(g)).toBe(true);
+    expect(document.activeElement).not.toBe(document.body);
+    expect(document.activeElement).toBe(button(g, "Отмена"));
+    calendars.done([MAIN, BIRTHDAYS]);
+    await settle();
+    expect(waitingLine(g)).toBe(false);
+    expect(tickNames(g)).toEqual(["Анна", "Дни рождения"]);
+    expect(document.activeElement).toBe(g);
+  });
+
+  it("stops on Esc after the token was kept too, and ticks the calendars the answer brings", async () => {
+    const calendars = deferred<CalendarOf[]>();
+    const { backend } = await draw({ statuses: [google("needs_access")], allowed: () => calendars.promise });
+    const g = row("anna@gmail.com");
+    button(g, ALLOW)!.click();
+    await settle();
+    expect(key(document.activeElement as HTMLElement, "Escape").defaultPrevented).toBe(true);
+    expect(backend).toHaveBeenCalledWith("oauth_cancel");
+    calendars.done([MAIN, BIRTHDAYS]);
+    await settle();
+    expect(tickNames(g)).toEqual(["Анна", "Дни рождения"]);
+    expect(document.activeElement).toBe(g);
+  });
+
+  it("leaves the focus where the user moved it meanwhile", async () => {
+    const consent = deferred<void>();
+    await draw({ statuses: [EXCHANGE, google("needs_access")], consent: () => consent.promise });
+    const g = row("anna@gmail.com");
+    button(g, ALLOW)!.click();
+    await settle();
+    const exchange = row("Работа");
+    exchange.focus();
+    consent.done();
+    await settle();
+    expect(tickNames(g)).toEqual(["Анна", "Дни рождения"]);
+    expect(document.activeElement).toBe(exchange);
+  });
+});
+
+describe("the end of Google's consent (3.1 А)", () => {
+  const ended = async (failure: unknown) => {
+    await draw({ statuses: [google("needs_access")], consent: () => Promise.reject(failure) });
+    const g = row("anna@gmail.com");
+    button(g, ALLOW)!.click();
+    await settle();
+    expect(waitingLine(g)).toBe(false);
+    expect(button(g, ALLOW)).toBeDefined();
+    expect(document.activeElement).not.toBe(document.body);
+    return g;
+  };
+
+  it("says a refusal in the browser in the backend's words", async () => {
+    const g = await ended(DENIED);
+    expect(hint(g)).toBe("Не удалось получить доступ: сервер отклонил вход: провайдер отказал: доступ не разрешён");
+    expect(g.querySelector("[role=alert]")).not.toBeNull();
+  });
+
+  it("says ten minutes without an answer in the backend's words", async () => {
+    expect(hint(await ended(TIMED_OUT))).toBe("Не удалось получить доступ: сервер отклонил вход: браузер не вернулся за десять минут");
+  });
+
+  it("says a cancel started elsewhere, as the wizard's, in the backend's words", async () => {
+    expect(hint(await ended(CANCELLED))).toBe("Не удалось получить доступ: сервер отклонил вход: вход отменён");
+  });
+
+  it("says another account in the backend's words", async () => {
+    const other = "доступ разрешил другой аккаунт Google: выберите в браузере аккаунт этого ящика";
+    expect(hint(await ended({ kind: "bad-request", message: other }))).toBe(other);
+  });
+
+  it("says any other failure with its message", async () => {
+    expect(hint(await ended({ kind: "network", message: "нет сети" }))).toBe("Не удалось получить доступ: нет сети");
+  });
+});
+
+describe("a failure after Google's token was kept (3.1 А)", () => {
+  const FORBIDDEN = { kind: "other", message: "сервер ответил непонятно: сервер календаря ответил HTTP 403" };
+  const LIST_FAILED = "Не удалось получить список календарей: сервер ответил непонятно: сервер календаря ответил HTTP 403";
+
+  it("says the list that did not come under «Подключён», not the access, and does not ask the list again", async () => {
+    const calendars = deferred<CalendarOf[]>();
+    const { backend } = await draw({ statuses: [google("needs_access")], allowed: () => calendars.promise });
+    const g = row("anna@gmail.com");
+    button(g, ALLOW)!.click();
+    await settle();
+    calendars.fail(FORBIDDEN);
+    await settle();
+    expect(g.querySelector(".state")?.textContent?.trim()).toBe("Подключён");
+    expect(ticks(g)).toEqual([]);
+    expect(g.textContent).toContain(LIST_FAILED);
+    expect(g.textContent).not.toContain("Не удалось получить доступ");
+    expect(backend).not.toHaveBeenCalledWith("calendar_list", expect.anything());
+    expect(document.activeElement).toBe(g);
+  });
+
+  it("puts the failure in place of the calendars ticked before", async () => {
+    const calendars = deferred<CalendarOf[]>();
+    const { tell } = await draw({ statuses: [google("ready")], list: async () => [MAIN, BIRTHDAYS], allowed: () => calendars.promise });
+    const g = row("anna@gmail.com");
+    expect(tickNames(g)).toEqual(["Анна", "Дни рождения"]);
+    tell([google("refused")]);
+    await settle();
+    button(g, ALLOW)!.click();
+    await settle();
+    calendars.fail(FORBIDDEN);
+    await settle();
+    expect(g.querySelector(".state")?.textContent?.trim()).toBe("Подключён");
+    expect(ticks(g)).toEqual([]);
+    expect(g.textContent).toContain(LIST_FAILED);
+    expect(g.textContent).not.toContain("Не удалось получить доступ");
+  });
+});
+
+describe("one Google consent at a time (3.1 А)", () => {
+  const BORIS = "boris@gmail.com";
+  const allows = (backend: Awaited<ReturnType<typeof draw>>["backend"]) => backend.mock.calls.filter(([c]) => c === "calendar_allow");
+
+  it("sends «Разрешить» and Enter of another mailbox to the running «Отмена», and starts nothing", async () => {
+    const { backend } = await draw({ statuses: [google("needs_access"), status("h", "needs_access", "google")], consent: () => new Promise(() => {}) });
+    const g = row("anna@gmail.com");
+    const h = row(BORIS);
+    button(g, ALLOW)!.click();
+    await settle();
+    button(h, ALLOW)!.focus();
+    button(h, ALLOW)!.click();
+    await settle();
+    expect(document.activeElement).toBe(button(g, "Отмена"));
+    h.focus();
+    expect(key(h, "Enter").defaultPrevented).toBe(true);
+    await settle();
+    expect(document.activeElement).toBe(button(g, "Отмена"));
+    expect(allows(backend)).toHaveLength(1);
+    expect(waitingLine(h)).toBe(false);
+  });
+
+  it("stops the wait when the page goes, quietly", async () => {
+    const { backend, fail } = await draw({ statuses: [google("needs_access")], consent: () => new Promise(() => {}), cancel: () => Promise.reject(new Error("gone")) });
+    button(row("anna@gmail.com"), ALLOW)!.click();
+    await settle();
+    unmount(shown!);
+    shown = undefined;
+    await settle();
+    expect(backend).toHaveBeenCalledWith("oauth_cancel");
+    expect(fail).not.toHaveBeenCalled();
+  });
+
+  it("asks nothing of the backend when the page goes without a wait", async () => {
+    const { backend } = await draw({ statuses: [google("needs_access")] });
+    unmount(shown!);
+    shown = undefined;
+    expect(backend).not.toHaveBeenCalledWith("oauth_cancel");
+  });
+});
+
+describe("Google's row from the keyboard (3.1 А, 4.1 А)", () => {
+  it("starts the consent on Enter on the row, with the focus on «Отмена»", async () => {
+    const { backend } = await draw({ statuses: [google("needs_access")], consent: () => new Promise(() => {}) });
+    const g = row("anna@gmail.com");
+    g.focus();
+    expect(key(g, "Enter").defaultPrevented).toBe(true);
+    await settle();
+    expect(backend).toHaveBeenCalledWith("calendar_allow", { accountId: "g" });
+    expect(document.activeElement).toBe(button(g, "Отмена"));
+  });
 
   it("stops the wait on Esc too, and leaves the window open", async () => {
     const consent = deferred<void>();
@@ -382,59 +580,14 @@ describe("Google's consent from the row (3.1 А)", () => {
     expect(hint(g)).toBeUndefined();
     expect(document.activeElement).toBe(g);
   });
-});
 
-describe("the end of Google's consent (3.1 А)", () => {
-  const ended = async (failure: unknown) => {
-    await draw({ statuses: [google("needs_access")], consent: () => Promise.reject(failure) });
+  it("goes to «Отмена» on Enter on the row during the wait", async () => {
+    await draw({ statuses: [google("needs_access")], consent: () => new Promise(() => {}) });
     const g = row("anna@gmail.com");
     button(g, ALLOW)!.click();
     await settle();
-    expect(waitingLine(g)).toBe(false);
-    expect(button(g, ALLOW)).toBeDefined();
-    return g;
-  };
-
-  it("goes back quietly when the user refuses in the browser", async () => {
-    const g = await ended(DENIED);
-    expect(hint(g)).toBeUndefined();
-    expect(g.querySelector("[role=alert]")).toBeNull();
-  });
-
-  it("asks to try again when Google did not answer in ten minutes", async () => {
-    expect(hint(await ended(TIMED_OUT))).toBe("Google не ответил за 10 минут. Попробуйте ещё раз.");
-  });
-
-  it("says another account in the backend's words", async () => {
-    const other = "доступ разрешил другой аккаунт Google: выберите в браузере аккаунт этого ящика";
-    expect(hint(await ended({ kind: "bad-request", message: other }))).toBe(other);
-  });
-
-  it("says any other failure with its message", async () => {
-    expect(hint(await ended({ kind: "network", message: "нет сети" }))).toBe("Не удалось получить доступ: нет сети");
-  });
-
-  it("says a refusal of the calendar after the token was kept, and does not ask the list again", async () => {
-    const forbidden = { kind: "other", message: "сервер ответил непонятно: сервер календаря ответил HTTP 403" };
-    const { backend } = await draw({ statuses: [google("needs_access")], allowed: () => Promise.reject(forbidden) });
-    const g = row("anna@gmail.com");
-    button(g, ALLOW)!.click();
-    await settle();
-    expect(g.querySelector(".state")?.textContent?.trim()).toBe("Подключён");
-    expect(ticks(g)).toEqual([]);
-    expect(hint(g)).toBe("Не удалось получить доступ: сервер ответил непонятно: сервер календаря ответил HTTP 403");
-    expect(backend).not.toHaveBeenCalledWith("calendar_list", expect.anything());
-  });
-});
-
-describe("Google's row from the keyboard (3.1 А, 4.1 А)", () => {
-  it("starts the consent on Enter on the row, with the focus on «Отмена»", async () => {
-    const { backend } = await draw({ statuses: [google("needs_access")], consent: () => new Promise(() => {}) });
-    const g = row("anna@gmail.com");
     g.focus();
     expect(key(g, "Enter").defaultPrevented).toBe(true);
-    await settle();
-    expect(backend).toHaveBeenCalledWith("calendar_allow", { accountId: "g" });
     expect(document.activeElement).toBe(button(g, "Отмена"));
   });
 
