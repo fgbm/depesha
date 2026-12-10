@@ -228,12 +228,15 @@ pub fn update_item(changes: &str, conflict: &str) -> String {
 
 // Folders
 
+/// A folder as the deep `FindFolder` of [`folder_tree`] lists it.
 #[derive(Debug)]
-struct RawFolder {
-    id: String,
-    parent: String,
-    name: String,
-    class: String,
+pub struct RawFolder {
+    pub id: String,
+    /// The EWS id of the folder it is in.
+    pub parent: String,
+    pub name: String,
+    /// The `FolderClass`, such as `IPF.Note`; empty when the server gives none.
+    pub class: String,
 }
 
 /// The mailbox's mail folders with IMAP-like names, and the EWS id of each.
@@ -247,33 +250,49 @@ pub async fn list_folders(s: &mut Session) -> Result<Vec<(Folder, String)>> {
         "junkemail",
         "outbox",
     ];
-    let body = format!(
-        "<m:GetFolder><m:FolderShape><t:BaseShape>IdOnly</t:BaseShape></m:FolderShape><m:FolderIds>{}</m:FolderIds></m:GetFolder>",
-        WELL_KNOWN
-            .iter()
-            .map(|id| format!(r#"<t:DistinguishedFolderId Id="{id}"/>"#))
-            .collect::<String>()
-    );
-    let text_ = s.call(&body).await?;
-    let doc = parse(&text_)?;
-    let mut known: HashMap<&str, String> = HashMap::new();
-    for (name, r) in WELL_KNOWN.iter().zip(responses(&doc)) {
-        if let Ok(n) = r
-            && let Some(id) = desc(n, "FolderId").and_then(|f| f.attribute("Id"))
-        {
-            known.insert(name, id.to_owned());
-        }
-    }
+    let ids = distinguished(s, &WELL_KNOWN).await?;
+    let known: HashMap<&str, String> = ids.iter().map(|(name, id)| (name.as_str(), id.clone())).collect();
     let root = known
         .get("msgfolderroot")
         .cloned()
         .ok_or(Error::Said(Say::EwsNoFolderRoot))?;
+    let raw = folder_tree(s, &root).await?;
+    let folders = build_folders(&raw, &root, &known);
+    require_inbox(&folders)?;
+    Ok(folders)
+}
 
+/// The EWS ids of the well-known folders `names` by name, read in one `GetFolder`; a name the
+/// server does not answer is left out.
+pub async fn distinguished(s: &mut Session, names: &[&str]) -> Result<HashMap<String, String>> {
+    let body = format!(
+        "<m:GetFolder><m:FolderShape><t:BaseShape>IdOnly</t:BaseShape></m:FolderShape><m:FolderIds>{}</m:FolderIds></m:GetFolder>",
+        names
+            .iter()
+            .map(|id| format!(r#"<t:DistinguishedFolderId Id="{}"/>"#, escape(id)))
+            .collect::<String>()
+    );
+    let text_ = s.call(&body).await?;
+    let doc = parse(&text_)?;
+    let mut known = HashMap::new();
+    for (name, r) in names.iter().zip(responses(&doc)) {
+        if let Ok(n) = r
+            && let Some(id) = desc(n, "FolderId").and_then(|f| f.attribute("Id"))
+        {
+            known.insert((*name).to_owned(), id.to_owned());
+        }
+    }
+    Ok(known)
+}
+
+/// Every folder at any depth under the folder of EWS id `root`, in the server's order, read page
+/// by page up to `FOLDER_PAGES_MAX` pages.
+pub async fn folder_tree(s: &mut Session, root: &str) -> Result<Vec<RawFolder>> {
     let mut raw = Vec::new();
     let mut offset = 0;
     for _ in 0..FOLDER_PAGES_MAX {
         let body = find_folder_page(
-            &folder_ref(&root),
+            &folder_ref(root),
             &format!(
                 "{}{}{}",
                 field("folder:ParentFolderId"),
@@ -289,6 +308,8 @@ pub async fn list_folders(s: &mut Session) -> Result<Vec<(Folder, String)>> {
             break;
         };
         let before = raw.len();
+        // Each kind of folder has an element of its own (`Folder`, `CalendarFolder`,
+        // `ContactsFolder`, `SearchFolder`, `TasksFolder`), so any element is a folder.
         if let Some(list) = child(root_folder, "Folders") {
             for f in list.children().filter(Node::is_element) {
                 let (Some(id), Some(parent)) = (
@@ -310,9 +331,7 @@ pub async fn list_folders(s: &mut Session) -> Result<Vec<(Folder, String)>> {
             break;
         }
     }
-    let folders = build_folders(&raw, &root, &known);
-    require_inbox(&folders)?;
-    Ok(folders)
+    Ok(raw)
 }
 
 /// A folder tree without the inbox is a cut answer (the `GetFolder` of the well-known ones
@@ -416,7 +435,7 @@ pub async fn mailbox_bytes(s: &mut Session) -> Result<(u64, usize)> {
     let mut total = 0u64;
     let mut folders = 0usize;
     let mut offset = 0usize;
-    // Bounded like `list_folders`: a server that ignores `Offset` and keeps saying
+    // Bounded like `folder_tree`: a server that ignores `Offset` and keeps saying
     // `IncludesLastItemInRange="false"` would otherwise spin forever (no read timeout).
     for _ in 0..FOLDER_PAGES_MAX {
         let body = find_folder_body(offset);

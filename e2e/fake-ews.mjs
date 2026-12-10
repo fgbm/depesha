@@ -80,34 +80,21 @@ function getFolder(body, folders) {
     .join("");
 }
 
-// Deep from the top of the mail or from the store's root: the same folders either way. The
-// mailbox's size walk reads `PR_MESSAGE_SIZE_EXTENDED` (0x0E08) of each, the list ignores it.
+// Deep from the top of the mail or from the store's root: the same folders either way, each with
+// its parent and class, a page of `MaxEntriesReturned` from `Offset`. The mailbox's size walk reads
+// `PR_MESSAGE_SIZE_EXTENDED` (0x0E08) of each, the folder lists ignore it.
 function findFolder(body, folders) {
-  if (body.includes("<m:Restriction>")) return findOfClass(body, folders);
   const offset = Number(body.match(/IndexedPageFolderView[^>]*Offset="(\d+)"/)?.[1] ?? 0);
+  const max = Number(body.match(/IndexedPageFolderView[^>]*MaxEntriesReturned="(\d+)"/)?.[1] ?? folders.length);
+  const end = Math.min(offset + max, folders.length);
   const page = folders
-    .slice(offset)
+    .slice(offset, end)
     .map(
       (f) =>
         `<${element(f)}><t:FolderId Id="${f.id}" ChangeKey="AQ"/><t:ParentFolderId Id="${f.parent}"/><t:FolderClass>${f.cls}</t:FolderClass><t:DisplayName>${esc(f.name)}</t:DisplayName><t:ExtendedProperty><t:ExtendedFieldURI PropertyTag="0xe08" PropertyType="Long"/><t:Value>4096</t:Value></t:ExtendedProperty></${element(f)}>`,
     )
     .join("");
-  return ok("FindFolder", `<m:RootFolder IndexedPagingOffset="${folders.length}" TotalItemsInView="${folders.length}" IncludesLastItemInRange="true"><t:Folders>${page}</t:Folders></m:RootFolder>`);
-}
-
-// The calendar's ask: the folders of one class at any depth under the parent, so from the top of
-// the mail those in Deleted Items too, as Exchange does. Another restriction is not known.
-function findOfClass(body, folders) {
-  const cls = body.match(/<t:IsEqualTo><t:FieldURI FieldURI="folder:FolderClass"\/><t:FieldURIOrConstant><t:Constant Value="([^"]+)"\/>/)?.[1];
-  const parent = parentOf(body);
-  if (!cls || !parent) return null;
-  const known = [...folders, TOP, STORE];
-  const from = byRef(known, parent[1], parent[2]);
-  if (!from) return err("FindFolder", "ErrorFolderNotFound");
-  const under = (id) => known.filter((f) => f.parent === id).flatMap((f) => [f, ...under(f.id)]);
-  const found = under(from.id).filter((f) => f.cls === cls);
-  const list = found.map((f) => `<${element(f)}><t:FolderId Id="${f.id}" ChangeKey="AQ"/><t:DisplayName>${esc(f.name)}</t:DisplayName></${element(f)}>`).join("");
-  return ok("FindFolder", `<m:RootFolder TotalItemsInView="${found.length}" IncludesLastItemInRange="true"><t:Folders>${list}</t:Folders></m:RootFolder>`);
+  return ok("FindFolder", `<m:RootFolder IndexedPagingOffset="${end}" TotalItemsInView="${folders.length}" IncludesLastItemInRange="${end >= folders.length}"><t:Folders>${page}</t:Folders></m:RootFolder>`);
 }
 
 function calendarItem(m) {
@@ -139,10 +126,8 @@ function answer(op, body, folders) {
   switch (op) {
     case "GetFolder":
       return wrap(op, getFolder(body, folders));
-    case "FindFolder": {
-      const message = findFolder(body, folders);
-      return message && wrap(op, message);
-    }
+    case "FindFolder":
+      return wrap(op, findFolder(body, folders));
     case "FindItem":
       return wrap(op, findItem(body, folders));
     case "SyncFolderItems":

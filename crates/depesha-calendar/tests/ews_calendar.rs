@@ -6,6 +6,7 @@
 use std::sync::{Arc, Mutex};
 
 use chrono::{DateTime, TimeZone, Utc};
+use depesha_calendar::caldav::Calendar;
 use depesha_calendar::{Event, Mine, ews};
 use depesha_core::Error;
 use depesha_core::account::{Credentials, EwsConfig};
@@ -29,17 +30,23 @@ enum Find {
     Refused(&'static str),
 }
 
-/// The calendar folders of the mailbox, `(id, name)` each.
+/// A folder under the top of the mail.
+struct Folder {
+    id: &'static str,
+    parent: &'static str,
+    name: &'static str,
+    class: &'static str,
+}
+
+/// The folders of the mailbox as its server lists them.
 #[derive(Default)]
 struct Folders {
-    /// The answer to `GetFolder` of `calendar`.
-    default: (String, String),
-    /// Found under `msgfolderroot`: the default and the deleted ones too.
-    all: Vec<(String, String)>,
-    /// Found under `deleteditems`.
-    deleted: Vec<(String, String)>,
-    /// The search under `msgfolderroot` says it was cut short of its last folder.
-    cut: bool,
+    /// The ids `GetFolder` gives the well-known names; a name left out gets `ErrorFolderNotFound`.
+    known: Vec<(&'static str, &'static str)>,
+    /// Every folder under the top of the mail, in the server's order.
+    tree: Vec<Folder>,
+    /// Folders on one page of `FindFolder`; all of them when 0.
+    page: usize,
 }
 
 struct Server {
@@ -49,7 +56,7 @@ struct Server {
     ops: Vec<String>,
     /// Each `FindItem` as it came, envelope and all, to parse with its namespaces.
     finds: Vec<String>,
-    /// Each `GetFolder` and `FindFolder` of the calendars, the same way.
+    /// Each `GetFolder` and `FindFolder` but the login's, the same way.
     folder_asks: Vec<String>,
 }
 
@@ -86,23 +93,61 @@ fn el<'a, 'i>(doc: &'a Document<'i>, name: &str) -> Option<Node<'a, 'i>> {
         .find(|n| n.is_element() && n.tag_name().name() == name)
 }
 
-/// Exchange gives a calendar folder as `CalendarFolder`, not `Folder`.
-fn calendar_folders(folders: &[(String, String)]) -> String {
-    folders
+/// Exchange gives a calendar folder as `CalendarFolder`, a mail folder as `Folder`.
+fn folder_element(f: &Folder) -> String {
+    let tag = if f.class.starts_with("IPF.Appointment") {
+        "CalendarFolder"
+    } else {
+        "Folder"
+    };
+    format!(
+        r#"<t:{tag}><t:FolderId Id="{}" ChangeKey="CK"/><t:ParentFolderId Id="{}" ChangeKey="CK"/><t:FolderClass>{}</t:FolderClass><t:DisplayName>{}</t:DisplayName></t:{tag}>"#,
+        f.id, f.parent, f.class, f.name
+    )
+}
+
+/// The `Id`s of the `DistinguishedFolderId`s a request names, in order.
+fn distinguished<'a>(doc: &'a Document<'_>) -> Vec<&'a str> {
+    doc.descendants()
+        .filter(|n| n.is_element() && n.tag_name().name() == "DistinguishedFolderId")
+        .filter_map(|n| n.attribute("Id"))
+        .collect()
+}
+
+fn get_folder(folders: &Folders, names: &[&str]) -> String {
+    names
         .iter()
-        .map(|(id, name)| {
-            format!(
-                r#"<t:CalendarFolder><t:FolderId Id="{id}" ChangeKey="CK"/><t:DisplayName>{name}</t:DisplayName></t:CalendarFolder>"#
-            )
+        .map(|name| match folders.known.iter().find(|(n, _)| n == name) {
+            Some((_, id)) => ok(
+                "GetFolder",
+                &format!(r#"<m:Folders><t:Folder><t:FolderId Id="{id}" ChangeKey="CK"/></t:Folder></m:Folders>"#),
+            ),
+            None => err("GetFolder", "ErrorFolderNotFound"),
         })
         .collect()
 }
 
-/// The `Id` of the `DistinguishedFolderId` a request names.
-fn distinguished<'a>(doc: &'a Document<'_>) -> &'a str {
-    el(doc, "DistinguishedFolderId")
-        .and_then(|n| n.attribute("Id"))
-        .unwrap()
+/// One page of the tree from the request's `Offset`, `folders.page` long.
+fn find_folder(folders: &Folders, doc: &Document<'_>) -> String {
+    let offset: usize = el(doc, "IndexedPageFolderView")
+        .and_then(|v| v.attribute("Offset"))
+        .expect("a paged FindFolder")
+        .parse()
+        .unwrap();
+    let tree = &folders.tree;
+    let end = match folders.page {
+        0 => tree.len(),
+        n => (offset + n).min(tree.len()),
+    };
+    let listed: String = tree[offset.min(end)..end].iter().map(folder_element).collect();
+    ok(
+        "FindFolder",
+        &format!(
+            r#"<m:RootFolder IndexedPagingOffset="{end}" TotalItemsInView="{}" IncludesLastItemInRange="{}"><t:Folders>{listed}</t:Folders></m:RootFolder>"#,
+            tree.len(),
+            end == tree.len()
+        ),
+    )
 }
 
 fn answer(server: &mut Server, request: &str) -> String {
@@ -112,32 +157,17 @@ fn answer(server: &mut Server, request: &str) -> String {
     server.ops.push(op.to_owned());
     let message = match op {
         // `ews::connect` logs in by reading the inbox.
-        "GetFolder" if distinguished(&doc) == "inbox" => ok(
+        "GetFolder" if distinguished(&doc) == ["inbox"] => ok(
             op,
             r#"<m:Folders><t:Folder><t:FolderId Id="I"/></t:Folder></m:Folders>"#,
         ),
         "GetFolder" => {
             server.folder_asks.push(request.to_owned());
-            assert_eq!(distinguished(&doc), "calendar");
-            let default = calendar_folders(std::slice::from_ref(&server.folders.default));
-            ok(op, &format!("<m:Folders>{default}</m:Folders>"))
+            get_folder(&server.folders, &distinguished(&doc))
         }
         "FindFolder" => {
             server.folder_asks.push(request.to_owned());
-            let f = &server.folders;
-            let (found, last) = match distinguished(&doc) {
-                "msgfolderroot" => (&f.all, if f.cut { "false" } else { "true" }),
-                "deleteditems" => (&f.deleted, "true"),
-                other => panic!("FindFolder under {other}"),
-            };
-            ok(
-                op,
-                &format!(
-                    r#"<m:RootFolder TotalItemsInView="{}" IncludesLastItemInRange="{last}"><t:Folders>{}</t:Folders></m:RootFolder>"#,
-                    found.len(),
-                    calendar_folders(found)
-                ),
-            )
+            find_folder(&server.folders, &doc)
         }
         "FindItem" => {
             server.finds.push(request.to_owned());
@@ -499,71 +529,179 @@ async fn a_view_cut_short_of_its_last_item_is_a_protocol_error() {
     protocol_error_of(Find::Cut(items)).await;
 }
 
-fn folder(id: &str, name: &str) -> (String, String) {
-    (id.to_owned(), name.to_owned())
+const APPOINTMENT: &str = "IPF.Appointment";
+
+fn folder(id: &'static str, parent: &'static str, name: &'static str, class: &'static str) -> Folder {
+    Folder {
+        id,
+        parent,
+        name,
+        class,
+    }
 }
 
-/// A mailbox with a default calendar, three calendars of the user's and one in Deleted Items. The
-/// deep search under `msgfolderroot` finds the default and the deleted one too.
-fn a_mailbox_of_calendars() -> Folders {
+/// The top of the mail is `top`, the default calendar `cal`, Deleted Items `bin`.
+fn a_mailbox_of(tree: Vec<Folder>) -> Folders {
     Folders {
-        default: folder("cal", "Календарь"),
-        all: vec![
-            folder("work", "Работа"),
-            folder("cal", "Календарь"),
-            folder("gone", "Старый"),
-            folder("home", "Дом"),
-            folder("kids", "Дети"),
-        ],
-        deleted: vec![folder("gone", "Старый")],
-        cut: false,
+        known: vec![("msgfolderroot", "top"), ("calendar", "cal"), ("deleteditems", "bin")],
+        tree,
+        page: 0,
+    }
+}
+
+/// Calendars of the user's around the default one, at the top and inside other calendars.
+fn calendars_around_the_default() -> Vec<Folder> {
+    vec![
+        folder("work", "top", "Работа", APPOINTMENT),
+        folder("cal", "top", "Календарь", APPOINTMENT),
+        folder("home", "cal", "Дом", APPOINTMENT),
+        folder("kids", "home", "Дети", APPOINTMENT),
+        folder("bin", "top", "Удалённые", "IPF.Note"),
+    ]
+}
+
+async fn calendars_of(folders: Folders) -> (Shared, depesha_core::Result<Vec<Calendar>>) {
+    let (server, mut session) = exchange(Find::Items(String::new())).await;
+    server.lock().unwrap().folders = folders;
+    let calendars = ews::calendars(&mut session).await;
+    (server, calendars)
+}
+
+async fn listed(folders: Folders) -> Vec<(String, String)> {
+    let calendars = calendars_of(folders).await.1.unwrap();
+    assert!(calendars.iter().all(|c| c.color.is_none() && c.ctag.is_none()));
+    calendars.into_iter().map(|c| (c.href, c.name)).collect()
+}
+
+fn pairs(list: &[(&str, &str)]) -> Vec<(String, String)> {
+    list.iter()
+        .map(|&(id, name)| (id.to_owned(), name.to_owned()))
+        .collect()
+}
+
+#[tokio::test]
+async fn the_default_calendar_comes_first_then_the_others_in_the_servers_order() {
+    let found = listed(a_mailbox_of(calendars_around_the_default())).await;
+    assert_eq!(
+        found,
+        pairs(&[
+            ("cal", "Календарь"),
+            ("work", "Работа"),
+            ("home", "Дом"),
+            ("kids", "Дети")
+        ])
+    );
+}
+
+#[tokio::test]
+async fn a_calendar_in_deleted_items_is_left_out_even_inside_a_mail_folder_there() {
+    let found = listed(a_mailbox_of(vec![
+        folder("cal", "top", "Календарь", APPOINTMENT),
+        folder("bin", "top", "Удалённые", "IPF.Note"),
+        folder("gone", "bin", "Старый", APPOINTMENT),
+        folder("sorted", "bin", "Разобрать", "IPF.Note"),
+        folder("buried", "sorted", "Забытый", APPOINTMENT),
+        folder("work", "top", "Работа", APPOINTMENT),
+    ]))
+    .await;
+    assert_eq!(found, pairs(&[("cal", "Календарь"), ("work", "Работа")]));
+}
+
+#[tokio::test]
+async fn a_folder_of_another_class_is_left_out() {
+    let found = listed(a_mailbox_of(vec![
+        folder("cal", "top", "Календарь", APPOINTMENT),
+        folder("inbox", "top", "Входящие", "IPF.Note"),
+        folder("plans", "top", "Календарь проекта", "IPF.Note"),
+        folder("birthdays", "cal", "Дни рождения", "IPF.Appointment.Birthday"),
+        folder("tasks", "top", "Задачи", "IPF.Task"),
+        folder("work", "inbox", "Работа", APPOINTMENT),
+    ]))
+    .await;
+    assert_eq!(found, pairs(&[("cal", "Календарь"), ("work", "Работа")]));
+}
+
+// A server whose mail folders list answers these, so a mailbox whose mail works lists its calendars.
+#[tokio::test]
+async fn the_calendars_are_asked_as_the_mail_folders_are() {
+    let (server, calendars) = calendars_of(a_mailbox_of(calendars_around_the_default())).await;
+    calendars.unwrap();
+    let server = server.lock().unwrap();
+    assert_eq!(server.ops, ["GetFolder", "GetFolder", "FindFolder"]);
+    let asks: Vec<_> = server.folder_asks.iter().map(|r| Document::parse(r).unwrap()).collect();
+    let get = &asks[0];
+    assert_eq!(distinguished(get), ["msgfolderroot", "calendar", "deleteditems"]);
+    assert_eq!(el(get, "BaseShape").and_then(|n| n.text()), Some("IdOnly"));
+    assert!(el(get, "AdditionalProperties").is_none());
+
+    let find = &asks[1];
+    assert_eq!(
+        el(find, "FindFolder").and_then(|n| n.attribute("Traversal")),
+        Some("Deep")
+    );
+    assert!(el(find, "Restriction").is_none());
+    let parents = el(find, "ParentFolderIds").unwrap();
+    let parent: Vec<_> = parents
+        .children()
+        .filter(Node::is_element)
+        .map(|n| (n.tag_name().name(), n.attribute("Id")))
+        .collect();
+    assert_eq!(parent, [("FolderId", Some("top"))]);
+    let fields: Vec<_> = find
+        .descendants()
+        .filter(|n| n.tag_name().name() == "FieldURI")
+        .filter_map(|n| n.attribute("FieldURI"))
+        .collect();
+    assert_eq!(
+        fields,
+        ["folder:ParentFolderId", "folder:DisplayName", "folder:FolderClass"]
+    );
+}
+
+#[tokio::test]
+async fn the_folders_are_read_page_by_page() {
+    let (server, calendars) = calendars_of(Folders {
+        page: 2,
+        ..a_mailbox_of(calendars_around_the_default())
+    })
+    .await;
+    let found: Vec<_> = calendars.unwrap().into_iter().map(|c| c.href).collect();
+    assert_eq!(found, ["cal", "work", "home", "kids"]);
+    let server = server.lock().unwrap();
+    let offsets: Vec<String> = server.folder_asks[1..]
+        .iter()
+        .map(|r| {
+            let doc = Document::parse(r).unwrap();
+            el(&doc, "IndexedPageFolderView")
+                .and_then(|v| v.attribute("Offset"))
+                .unwrap()
+                .to_owned()
+        })
+        .collect();
+    assert_eq!(offsets, ["0", "2", "4"]);
+}
+
+async fn protocol_error_of_calendars(folders: Folders) {
+    match calendars_of(folders).await.1 {
+        Err(Error::Protocol(_)) => {}
+        other => panic!("expected a protocol error, got {other:?}"),
     }
 }
 
 #[tokio::test]
-async fn the_default_calendar_comes_first_then_the_others_without_the_deleted_ones() {
-    let (server, mut session) = exchange(Find::Items(String::new())).await;
-    server.lock().unwrap().folders = a_mailbox_of_calendars();
-    let calendars = ews::calendars(&mut session).await.unwrap();
-    let listed: Vec<_> = calendars.iter().map(|c| (c.href.as_str(), c.name.as_str())).collect();
-    assert_eq!(
-        listed,
-        [
-            ("cal", "Календарь"),
-            ("work", "Работа"),
-            ("home", "Дом"),
-            ("kids", "Дети"),
-        ]
-    );
-    assert!(calendars.iter().all(|c| c.color.is_none() && c.ctag.is_none()));
-
-    let server = server.lock().unwrap();
-    assert_eq!(server.ops, ["GetFolder", "GetFolder", "FindFolder", "FindFolder"]);
-    let asks: Vec<_> = server.folder_asks.iter().map(|r| Document::parse(r).unwrap()).collect();
-    let get = &asks[0];
-    assert_eq!(el(get, "BaseShape").and_then(|n| n.text()), Some("IdOnly"));
-    let field = el(get, "FieldURI").and_then(|n| n.attribute("FieldURI"));
-    assert_eq!(field, Some("folder:DisplayName"));
-    let mut parents = Vec::new();
-    for find in &asks[1..] {
-        assert_eq!(
-            el(find, "FindFolder").and_then(|n| n.attribute("Traversal")),
-            Some("Deep")
-        );
-        let restriction = el(find, "Restriction").unwrap();
-        let equal = restriction.first_element_child().unwrap();
-        assert_eq!(equal.tag_name().name(), "IsEqualTo");
-        let fields: Vec<_> = equal
-            .descendants()
-            .filter(|n| n.tag_name().name() == "FieldURI")
-            .filter_map(|n| n.attribute("FieldURI"))
-            .collect();
-        assert_eq!(fields, ["folder:FolderClass"]);
-        let constant = el(find, "Constant").and_then(|n| n.attribute("Value"));
-        assert_eq!(constant, Some("IPF.Appointment"));
-        parents.push(distinguished(find).to_owned());
+async fn a_mailbox_without_the_top_of_the_mail_or_the_calendar_is_a_protocol_error() {
+    for missing in ["msgfolderroot", "calendar"] {
+        let mut folders = a_mailbox_of(calendars_around_the_default());
+        folders.known.retain(|(name, _)| *name != missing);
+        protocol_error_of_calendars(folders).await;
     }
-    assert_eq!(parents, ["msgfolderroot", "deleteditems"]);
+}
+
+#[tokio::test]
+async fn a_default_calendar_missing_from_the_tree_is_a_protocol_error() {
+    let mut tree = calendars_around_the_default();
+    tree.retain(|f| f.id != "cal");
+    protocol_error_of_calendars(a_mailbox_of(tree)).await;
 }
 
 #[tokio::test]
@@ -603,17 +741,4 @@ async fn a_folder_id_is_escaped_in_the_request() {
     let doc = Document::parse(request).unwrap();
     let asked = el(&doc, "FolderId").and_then(|n| n.attribute("Id"));
     assert_eq!(asked, Some(id));
-}
-
-#[tokio::test]
-async fn a_search_of_calendars_cut_short_is_a_protocol_error() {
-    let (server, mut session) = exchange(Find::Items(String::new())).await;
-    server.lock().unwrap().folders = Folders {
-        cut: true,
-        ..a_mailbox_of_calendars()
-    };
-    match ews::calendars(&mut session).await {
-        Err(Error::Protocol(_)) => {}
-        other => panic!("expected a protocol error, got {other:?}"),
-    }
 }

@@ -1,17 +1,18 @@
 //! The calendar folders of an Exchange mailbox and their meetings, through EWS.
 
-use std::collections::HashSet;
+use std::collections::HashMap;
 
 use chrono::{DateTime, Datelike, Timelike, Utc};
 use depesha_core::calendar::{Party, Wall};
-use depesha_core::ews::{Session, child, escape, parse, single, text};
+use depesha_core::ews::{RawFolder, Session, child, distinguished, escape, folder_tree, parse, single, text};
 use depesha_core::{Error, Result, mailbox_tag};
 use roxmltree::Node;
 
 use crate::caldav::Calendar;
 use crate::{Event, Mine};
 
-const FOLDER_SHAPE: &str = r#"<m:FolderShape><t:BaseShape>IdOnly</t:BaseShape><t:AdditionalProperties><t:FieldURI FieldURI="folder:DisplayName"/></t:AdditionalProperties></m:FolderShape>"#;
+// Exactly: `IPF.Appointment.Birthday` and the like are calendars of other kinds.
+const CALENDAR_CLASS: &str = "IPF.Appointment";
 
 const FIELDS: [&str; 9] = [
     "item:Subject",
@@ -28,55 +29,51 @@ const FIELDS: [&str; 9] = [
 /// The calendar folders of the mailbox: the default one first, then the others in the server's
 /// order, without those in Deleted Items. `href` holds the folder's EWS id.
 pub async fn calendars(s: &mut Session) -> Result<Vec<Calendar>> {
-    let get = format!(
-        r#"<m:GetFolder>{FOLDER_SHAPE}<m:FolderIds><t:DistinguishedFolderId Id="calendar"/></m:FolderIds></m:GetFolder>"#
-    );
-    let text_ = s.call(&get).await?;
-    let doc = parse(&text_)?;
-    let default = child(single(&doc)?, "Folders")
-        .and_then(|list| folders(list).into_iter().next())
-        .ok_or_else(|| Error::Protocol("GetFolder without the calendar".into()))?;
-    let found = find_calendars(s, "msgfolderroot").await?;
-    let deleted: HashSet<String> = find_calendars(s, "deleteditems")
-        .await?
-        .into_iter()
-        .map(|c| c.href)
-        .collect();
-    let others: Vec<Calendar> = found
-        .into_iter()
-        .filter(|c| c.href != default.href && !deleted.contains(&c.href))
-        .collect();
-    Ok(std::iter::once(default).chain(others).collect())
+    // The requests of the mail's folder list: a server whose mail works lists its calendars too.
+    let known = distinguished(s, &["msgfolderroot", "calendar", "deleteditems"]).await?;
+    let (Some(root), Some(default)) = (known.get("msgfolderroot"), known.get("calendar")) else {
+        return Err(Error::Protocol(
+            "GetFolder without the top of the mail or the calendar".into(),
+        ));
+    };
+    let tree = folder_tree(s, root).await?;
+    let first = tree
+        .iter()
+        .find(|f| &f.id == default)
+        .ok_or_else(|| Error::Protocol("the calendar is not among the folders of the mail".into()))?;
+    let parents: HashMap<&str, &str> = tree.iter().map(|f| (f.id.as_str(), f.parent.as_str())).collect();
+    let bin = known.get("deleteditems").map(String::as_str);
+    let others = tree.iter().filter(|f| {
+        f.id != first.id && f.class == CALENDAR_CLASS && !bin.is_some_and(|bin| inside(&parents, &f.id, bin))
+    });
+    Ok(std::iter::once(first).chain(others).map(calendar).collect())
 }
 
-// `IsEqualTo` leaves out the calendars of other classes, such as `IPF.Appointment.Birthday`.
-async fn find_calendars(s: &mut Session, parent: &str) -> Result<Vec<Calendar>> {
-    let body = format!(
-        r#"<m:FindFolder Traversal="Deep">{FOLDER_SHAPE}<m:Restriction><t:IsEqualTo><t:FieldURI FieldURI="folder:FolderClass"/><t:FieldURIOrConstant><t:Constant Value="IPF.Appointment"/></t:FieldURIOrConstant></t:IsEqualTo></m:Restriction><m:ParentFolderIds><t:DistinguishedFolderId Id="{parent}"/></m:ParentFolderIds></m:FindFolder>"#
-    );
-    let text_ = s.call(&body).await?;
-    let doc = parse(&text_)?;
-    let root = whole_root(single(&doc)?, "FindFolder")?;
-    Ok(child(root, "Folders").map(folders).unwrap_or_default())
+// Whether a parent of `id` at any depth is `folder`. A loop of parents in a broken answer ends
+// after as many steps as there are folders.
+fn inside<'a>(parents: &HashMap<&str, &'a str>, mut id: &'a str, folder: &str) -> bool {
+    for _ in 0..parents.len() {
+        let Some(&parent) = parents.get(id) else {
+            return false;
+        };
+        if parent == folder {
+            return true;
+        }
+        id = parent;
+    }
+    false
 }
 
-// Exchange gives a calendar folder as `CalendarFolder`, so any element counts. A folder without
-// its id is left out.
-fn folders(list: Node<'_, '_>) -> Vec<Calendar> {
-    list.children()
-        .filter(Node::is_element)
-        .filter_map(|f| {
-            Some(Calendar {
-                href: child(f, "FolderId")?.attribute("Id")?.to_owned(),
-                name: text(f, "DisplayName").unwrap_or_default().trim().to_owned(),
-                color: None,
-                ctag: None,
-            })
-        })
-        .collect()
+fn calendar(f: &RawFolder) -> Calendar {
+    Calendar {
+        href: f.id.clone(),
+        name: f.name.trim().to_owned(),
+        color: None,
+        ctag: None,
+    }
 }
 
-// An answer cut short would hide meetings or calendars without a word.
+// An answer cut short would hide meetings without a word.
 fn whole_root<'a, 'i>(resp: Node<'a, 'i>, op: &str) -> Result<Node<'a, 'i>> {
     let root = child(resp, "RootFolder").ok_or_else(|| Error::Protocol(format!("{op} without RootFolder")))?;
     if root

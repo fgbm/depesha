@@ -1709,28 +1709,45 @@ mod tests {
     }
 
     fn exchange_reply(request: &str, asked: &Mutex<Vec<String>>) -> String {
-        let folders = |ids: &[&str]| -> String {
-            ids.iter()
-                .map(|id| {
-                    format!(
-                        r#"<t:CalendarFolder><t:FolderId Id="{id}"/><t:DisplayName>{id}</t:DisplayName></t:CalendarFolder>"#
+        let message = |op: &str, inner: &str| {
+            format!(
+                r#"<m:{op}ResponseMessage ResponseClass="Success"><m:ResponseCode>NoError</m:ResponseCode>{inner}</m:{op}ResponseMessage>"#
+            )
+        };
+        let (op, messages) = if request.contains("<m:GetFolder>") {
+            // The login reads the inbox; the list reads the top of the mail, the calendar and
+            // Deleted Items.
+            let found: String = request
+                .split(r#"<t:DistinguishedFolderId Id=""#)
+                .skip(1)
+                .filter_map(|rest| rest.split('"').next())
+                .map(|name| {
+                    let id = match name {
+                        "msgfolderroot" => "top",
+                        "calendar" => "cal",
+                        "deleteditems" => "bin",
+                        other => other,
+                    };
+                    message(
+                        "GetFolder",
+                        &format!(r#"<m:Folders><t:Folder><t:FolderId Id="{id}"/></t:Folder></m:Folders>"#),
                     )
                 })
-                .collect()
-        };
-        let (op, inner) = if request.contains("<m:GetFolder>") {
-            // The login reads the inbox, the list reads the default calendar: both get `cal`.
-            ("GetFolder", format!("<m:Folders>{}</m:Folders>", folders(&["cal"])))
+                .collect();
+            ("GetFolder", found)
         } else if request.contains("<m:FindFolder ") {
-            let found = if request.contains(r#"Id="deleteditems""#) {
-                String::new()
-            } else {
-                folders(&["work", "cal", "home"])
-            };
+            let found: String = ["work", "cal", "home"]
+                .iter()
+                .map(|id| {
+                    format!(
+                        r#"<t:CalendarFolder><t:FolderId Id="{id}"/><t:ParentFolderId Id="top"/><t:FolderClass>IPF.Appointment</t:FolderClass><t:DisplayName>{id}</t:DisplayName></t:CalendarFolder>"#
+                    )
+                })
+                .collect();
             let root = format!(
                 r#"<m:RootFolder IncludesLastItemInRange="true"><t:Folders>{found}</t:Folders></m:RootFolder>"#
             );
-            ("FindFolder", root)
+            ("FindFolder", message("FindFolder", &root))
         } else {
             let folder = request
                 .split(r#"<t:FolderId Id=""#)
@@ -1743,10 +1760,10 @@ mod tests {
             );
             let root =
                 format!(r#"<m:RootFolder IncludesLastItemInRange="true"><t:Items>{item}</t:Items></m:RootFolder>"#);
-            ("FindItem", root)
+            ("FindItem", message("FindItem", &root))
         };
         format!(
-            r#"<?xml version="1.0" encoding="utf-8"?><s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/"><s:Body><m:{op}Response xmlns:m="http://schemas.microsoft.com/exchange/services/2006/messages" xmlns:t="http://schemas.microsoft.com/exchange/services/2006/types"><m:ResponseMessages><m:{op}ResponseMessage ResponseClass="Success"><m:ResponseCode>NoError</m:ResponseCode>{inner}</m:{op}ResponseMessage></m:ResponseMessages></m:{op}Response></s:Body></s:Envelope>"#
+            r#"<?xml version="1.0" encoding="utf-8"?><s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/"><s:Body><m:{op}Response xmlns:m="http://schemas.microsoft.com/exchange/services/2006/messages" xmlns:t="http://schemas.microsoft.com/exchange/services/2006/types"><m:ResponseMessages>{messages}</m:ResponseMessages></m:{op}Response></s:Body></s:Envelope>"#
         )
     }
 
