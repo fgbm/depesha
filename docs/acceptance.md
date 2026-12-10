@@ -295,5 +295,5 @@
 6. «Войти через Google» и на странице разрешений не отметить доступ к Gmail. Ожидание: мастер сразу пишет «Google не дал доступ к почте…», ящик не сохраняется.
 7. Сборка без клиента какого-то провайдера. Ожидание: кнопки этого провайдера в мастере нет; без единого клиента блока входа через браузер нет вовсе.
 
-Google-клиент для сборки: в Google Auth Platform создать клиент типа Desktop app. В Data access добавить `https://mail.google.com/` (restricted), `openid`, `.../auth/userinfo.email`, `.../auth/userinfo.profile`. Пока приложение в режиме Testing, адрес должен быть в Test users, а токены живут 7 дней. Google спрашивает согласие на каждый scope отдельно: на странице разрешений доступ к Gmail надо отметить.
+Google-клиент для сборки: в Google Auth Platform создать клиент типа Desktop app. В Data access добавить `https://mail.google.com/` (restricted), `openid`, `.../auth/userinfo.email`, `.../auth/userinfo.profile`. Пока приложение в режиме Testing, адрес должен быть в Test users, а токены живут 7 дней. Google спрашивает согласие на каждый scope отдельно: на странице разрешений доступ к Gmail надо отметить. Чтобы читать календари, включить в проекте CalDAV API и добавить в Data access `https://www.googleapis.com/auth/calendar.readonly` (sensitive).
 

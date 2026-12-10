@@ -1,5 +1,6 @@
-//! The meetings of the mailboxes with a calendar for the calendar plugin: Exchange over EWS, and
-//! Yandex over CalDAV with an app password the user gives once.
+//! The meetings of the mailboxes with a calendar for the calendar plugin: Exchange over EWS, Yandex
+//! over CalDAV with an app password the user gives once, and Google over CalDAV with a grant of
+//! its own the user allows once.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
@@ -7,10 +8,11 @@ use std::sync::{Arc, Mutex};
 use chrono::{DateTime, Datelike, Local, MappedLocalTime, Months, NaiveDate, TimeDelta, TimeZone, Utc};
 use depesha_calendar::Event;
 use depesha_calendar::caldav::{self, Auth, CalDav, Calendar};
-use depesha_core::account::Account;
+use depesha_core::account::{Account, OAuthProvider};
 use depesha_core::calendar::Wall;
 use depesha_core::ews::Session;
 use depesha_core::mail::Conn;
+use depesha_core::oauth::{self, Access, OAuthClient};
 use depesha_core::{Error, ErrorKind, Say, mailbox_tag};
 use serde::Serialize;
 use serde_json::Value;
@@ -92,11 +94,16 @@ impl<S> Service<S> {
         lock(&self.marks).refused.contains(account_id)
     }
 
-    // `failed` is the kind of the failure of the whole mailbox, none when it answered.
-    fn note_login(&self, account_id: &str, begun: &Generations, failed: Option<ErrorKind>) {
+    // `failed` is the kind of the failure of the whole mailbox, none when it answered. An NTLM
+    // connection or a bearer may answer while a new login of the mailbox would be refused, so
+    // only a fixed password that answered lets the background ask again.
+    fn note_login(&self, account_id: &str, begun: &Generations, failed: Option<ErrorKind>, renews_login: bool) {
         self.mark(account_id, begun, |marks| match failed {
             None => {
                 marks.refused.remove(account_id);
+                if !renews_login {
+                    marks.held.remove(account_id);
+                }
             }
             Some(ErrorKind::Auth) => {
                 marks.refused.insert(account_id.to_owned());
@@ -126,12 +133,16 @@ impl<S> Service<S> {
 pub enum Kind {
     Exchange,
     Yandex,
+    Google,
 }
 
-// The one rule that tells the mailboxes with a calendar apart; another kind (Google) starts here.
+// The one rule that tells the mailboxes with a calendar apart. Gmail on a password has none:
+// Google's CalDAV takes OAuth only.
 fn kind(account: &Account) -> Option<Kind> {
     if account.ews.is_some() {
         Some(Kind::Exchange)
+    } else if account.auth.oauth_provider() == Some(OAuthProvider::Google) {
+        Some(Kind::Google)
     } else if YANDEX_IMAP
         .iter()
         .any(|host| account.imap.host.eq_ignore_ascii_case(host))
@@ -154,8 +165,10 @@ pub struct Status {
 pub enum State {
     Ready,
     NeedsPassword,
-    // The last ask of the mailbox, from any path, met a refused login: the app password was
-    // revoked.
+    // A Google mailbox whose calendar the user has not allowed yet.
+    NeedsAccess,
+    // The last ask of the mailbox, from any path, met a refused login: the app password or the
+    // grant was revoked.
     Refused,
 }
 
@@ -164,8 +177,9 @@ fn state_of(kind: Kind, has_secret: bool, refused: bool) -> State {
     match kind {
         Kind::Exchange => State::Ready,
         Kind::Yandex if !has_secret => State::NeedsPassword,
-        Kind::Yandex if refused => State::Refused,
-        Kind::Yandex => State::Ready,
+        Kind::Google if !has_secret => State::NeedsAccess,
+        Kind::Yandex | Kind::Google if refused => State::Refused,
+        Kind::Yandex | Kind::Google => State::Ready,
     }
 }
 
@@ -234,7 +248,7 @@ pub async fn status(state: &Arc<AppState>) -> CmdResult<Vec<Status>> {
         let Some(kind) = kind(&account) else {
             continue;
         };
-        let has_secret = kind == Kind::Yandex && secrets::get(&calendar_key(&account.id)).await?.is_some();
+        let has_secret = kind != Kind::Exchange && secrets::get(&calendar_key(&account.id)).await?.is_some();
         let refused = state.calendar.refused(&account.id);
         all.push(Status {
             state: state_of(kind, has_secret, refused),
@@ -263,20 +277,83 @@ pub async fn connect(state: &Arc<AppState>, account_id: &str, password: &str) ->
 // Reads the calendars again over the mailbox's session, which keeps them for its next asks.
 pub async fn list(state: &Arc<AppState>, account_id: &str) -> CmdResult<Vec<CalendarOf>> {
     let account = state.account(account_id)?;
-    match kind(&account) {
-        Some(Kind::Exchange) => Ok(Vec::new()),
-        Some(Kind::Yandex) => {
-            let begun = state.calendar.generations();
-            let settings = state.settings();
-            let mailbox = Yandex::of(account, &settings).await?.ok_or_else(not_connected)?;
-            let slot = state.calendar.slot(account_id);
-            let answer = ask(&slot, &Source::Yandex(mailbox), Ask::Calendars).await;
-            let failed = answer.as_ref().err().map(Error::kind);
-            state.calendar.note_login(account_id, &begun, failed);
-            Ok(calendars_of(account_id, answer?.calendars))
-        }
-        None => Err(no_password()),
+    let Some(kind) = kind(&account) else {
+        return Err(no_password());
+    };
+    if kind == Kind::Exchange {
+        return Ok(Vec::new());
     }
+    let begun = state.calendar.generations();
+    let source = Source::caldav(kind, account, &state.settings())
+        .await?
+        .ok_or_else(not_connected)?;
+    let slot = state.calendar.slot(account_id);
+    let answer = ask(&slot, &source, Ask::Calendars).await;
+    let failed = answer.as_ref().err().map(Error::kind);
+    state
+        .calendar
+        .note_login(account_id, &begun, failed, source.renews_login());
+    Ok(calendars_of(account_id, answer?.calendars))
+}
+
+// The calendar gets a refresh token of its own: a consent given for it cannot break the mail's.
+// The token is kept once the mailbox's own address answered, and a list that fails after that
+// shows in the grid.
+pub async fn allow(
+    state: &Arc<AppState>,
+    account_id: &str,
+    open: impl FnOnce(&str) -> depesha_core::Result<()>,
+    cancel: impl Future<Output = ()>,
+) -> CmdResult<Vec<CalendarOf>> {
+    let account = state.account(account_id)?;
+    if kind(&account) != Some(Kind::Google) {
+        return Err(CmdError::new(
+            ErrorKind::BadRequest,
+            tr!(
+                "the calendar of this mailbox does not connect through Google",
+                "календарь этого ящика не подключается через Google"
+            ),
+        ));
+    }
+    let google = OAuthProvider::Google;
+    let settings = state.settings();
+    let client = settings
+        .oauth_client(google)
+        .ok_or_else(|| oauth::not_configured(google))?;
+    let access = Access {
+        scope: caldav::GOOGLE_SCOPE,
+        needed: caldav::GOOGLE_NEEDED,
+    };
+    let words = crate::localize::sign_in_pages();
+    let hint = Some(account.email.as_str());
+    let grant = oauth::sign_in_for(google, access, &client, hint, open, cancel, &words).await?;
+    granted_to(&account.email, &grant.email)?;
+    let refresh = grant.tokens.refresh_token;
+    secrets::set(&calendar_key(account_id), refresh.clone()).await?;
+    state.calendar.forget(account_id);
+    state.emit("calendar-changed", serde_json::json!({}));
+    let source = Source::Google(Google {
+        hidden: hidden(&settings, account_id),
+        client: Some(client),
+        account,
+        refresh,
+    });
+    let answer = ask(&state.calendar.slot(account_id), &source, Ask::Calendars).await?;
+    Ok(calendars_of(account_id, answer.calendars))
+}
+
+// Google lets the user pick any of their accounts on the consent page.
+fn granted_to(email: &str, granted: &str) -> CmdResult<()> {
+    if email.trim().eq_ignore_ascii_case(granted.trim()) {
+        return Ok(());
+    }
+    Err(CmdError::new(
+        ErrorKind::BadRequest,
+        tr!(
+            "another Google account allowed the access: choose the account of this mailbox in the browser",
+            "доступ разрешил другой аккаунт Google: выберите в браузере аккаунт этого ящика"
+        ),
+    ))
 }
 
 fn no_password() -> CmdError {
@@ -299,9 +376,9 @@ fn not_connected() -> CmdError {
     )
 }
 
-// The mailboxes to ask, in the order of the settings: every Exchange one, and every Yandex one
-// whose app password is kept. The sessions of the mailboxes not among them go. The generations
-// are taken before a password is read.
+// The mailboxes to ask, in the order of the settings: every Exchange one, and every CalDAV one
+// whose app password or grant is kept. The sessions of the mailboxes not among them go. The
+// generations are taken before a secret is read.
 async fn sources(state: &Arc<AppState>) -> (Vec<Source>, Generations) {
     let begun = state.calendar.generations();
     let settings = state.settings();
@@ -312,16 +389,16 @@ async fn sources(state: &Arc<AppState>) -> (Vec<Source>, Generations) {
                 state: state.clone(),
                 account,
             })),
-            Some(Kind::Yandex) => {
+            Some(kind) => {
                 let tag = mailbox_tag(&account.id);
-                match Yandex::of(account, &settings).await {
-                    Ok(Some(mailbox)) => sources.push(Source::Yandex(mailbox)),
+                match Source::caldav(kind, account, &settings).await {
+                    Ok(Some(mailbox)) => sources.push(mailbox),
                     Ok(None) => {}
                     Err(e) => tracing::warn!(
                         account = %tag,
                         kind = e.kind.as_str(),
                         tag = e.tag,
-                        "calendar: the app password was not read"
+                        "calendar: the secret of the calendar was not read"
                     ),
                 }
             }
@@ -440,11 +517,40 @@ trait Mailbox: Send + Sync + 'static {
 enum Source {
     Exchange(Exchange),
     Yandex(Yandex),
+    Google(Google),
+}
+
+impl Source {
+    // None for Exchange, and until the user gives the mailbox's secret.
+    async fn caldav(kind: Kind, account: Account, settings: &Settings) -> CmdResult<Option<Self>> {
+        if kind == Kind::Exchange {
+            return Ok(None);
+        }
+        let Some(secret) = secrets::get(&calendar_key(&account.id)).await? else {
+            return Ok(None);
+        };
+        let hidden = hidden(settings, &account.id);
+        Ok(Some(if kind == Kind::Yandex {
+            Self::Yandex(Yandex {
+                account,
+                password: secret,
+                hidden,
+            })
+        } else {
+            Self::Google(Google {
+                client: settings.oauth_client(OAuthProvider::Google),
+                account,
+                refresh: secret,
+                hidden,
+            })
+        }))
+    }
 }
 
 pub enum Live {
     Exchange(Session),
     Yandex(Dav),
+    Google(Dav),
 }
 
 impl Mailbox for Source {
@@ -454,6 +560,7 @@ impl Mailbox for Source {
         match self {
             Self::Exchange(m) => m.id(),
             Self::Yandex(m) => m.id(),
+            Self::Google(m) => m.id(),
         }
     }
 
@@ -461,6 +568,7 @@ impl Mailbox for Source {
         match self {
             Self::Exchange(m) => m.renews_login(),
             Self::Yandex(m) => m.renews_login(),
+            Self::Google(m) => m.renews_login(),
         }
     }
 
@@ -468,6 +576,7 @@ impl Mailbox for Source {
         match self {
             Self::Exchange(m) => m.connect().await.map(Live::Exchange),
             Self::Yandex(m) => m.connect().await.map(Live::Yandex),
+            Self::Google(m) => m.connect().await.map(Live::Google),
         }
     }
 
@@ -475,6 +584,7 @@ impl Mailbox for Source {
         match (self, session) {
             (Self::Exchange(m), Live::Exchange(s)) => m.answer(s, ask).await,
             (Self::Yandex(m), Live::Yandex(s)) => m.answer(s, ask).await,
+            (Self::Google(m), Live::Google(s)) => m.answer(s, ask).await,
             // A kept session of another kind of server. Not an answer of a server, so `ask`
             // opens another.
             _ => Err(Error::Closed),
@@ -626,20 +736,6 @@ impl<S> Dav<S> {
     }
 }
 
-impl Yandex {
-    // None until the user gives the app password.
-    async fn of(account: Account, settings: &Settings) -> CmdResult<Option<Self>> {
-        let Some(password) = secrets::get(&calendar_key(&account.id)).await? else {
-            return Ok(None);
-        };
-        Ok(Some(Self {
-            hidden: hidden(settings, &account.id),
-            account,
-            password,
-        }))
-    }
-}
-
 fn client(account: &Account, password: &str) -> depesha_core::Result<CalDav> {
     let auth = Auth::Basic {
         user: account.email.trim().to_owned(),
@@ -663,6 +759,55 @@ impl Mailbox for Yandex {
     async fn connect(&self) -> depesha_core::Result<Dav> {
         Ok(Dav {
             server: client(&self.account, &self.password)?,
+            calendars: None,
+        })
+    }
+
+    async fn answer(&self, dav: &mut Dav, ask: Ask) -> depesha_core::Result<Answer> {
+        let me = self.account.own_addresses();
+        let now = Utc::now().timestamp();
+        dav.answer(ask, &self.hidden, &self.account.id, &me, now).await
+    }
+}
+
+struct Google {
+    account: Account,
+    // The calendar's own, kept under the calendar's key: the mail's token is never used here.
+    refresh: String,
+    // None in a build without Google's client and without one in the settings.
+    client: Option<OAuthClient>,
+    hidden: HashSet<String>,
+}
+
+impl Mailbox for Google {
+    type Session = Dav;
+
+    fn id(&self) -> &str {
+        &self.account.id
+    }
+
+    // The bearer lives an hour and is fixed at connect; a new connect refreshes it.
+    fn renews_login(&self) -> bool {
+        true
+    }
+
+    async fn connect(&self) -> depesha_core::Result<Dav> {
+        let google = OAuthProvider::Google;
+        let client = self.client.as_ref().ok_or_else(|| oauth::not_configured(google))?;
+        let tokens = oauth::refresh(google, client, &self.refresh).await?;
+        if !tokens.refresh_token.is_empty()
+            && tokens.refresh_token != self.refresh
+            && let Err(e) = secrets::set(&calendar_key(&self.account.id), tokens.refresh_token).await
+        {
+            tracing::warn!(
+                account = %mailbox_tag(&self.account.id),
+                kind = e.kind.as_str(),
+                "calendar: the rotated refresh token was not saved"
+            );
+        }
+        let auth = Auth::Bearer(tokens.access_token);
+        Ok(Dav {
+            server: CalDav::new(&caldav::google(&self.account.email), &auth, None)?,
             calendars: None,
         })
     }
@@ -704,7 +849,10 @@ async fn ask_all<M: Mailbox>(
     asked: impl Fn(&str) -> bool,
 ) -> Span {
     let mailboxes: Vec<M> = mailboxes.into_iter().filter(|m| asked(m.id())).collect();
-    let ids: Vec<String> = mailboxes.iter().map(|m| m.id().to_owned()).collect();
+    let ids: Vec<(String, bool)> = mailboxes
+        .iter()
+        .map(|m| (m.id().to_owned(), m.renews_login()))
+        .collect();
     let mut set = tokio::task::JoinSet::new();
     for (i, mailbox) in mailboxes.into_iter().enumerate() {
         let slot = service.slot(mailbox.id());
@@ -724,9 +872,10 @@ async fn ask_all<M: Mailbox>(
         failed: Vec::new(),
         calendars: Vec::new(),
     };
-    for (account_id, result) in ids.into_iter().zip(results) {
+    for ((account_id, renews_login), result) in ids.into_iter().zip(results) {
         let result = result.unwrap_or(Err(Error::Closed));
-        service.note_login(&account_id, begun, result.as_ref().err().map(Error::kind));
+        let failed = result.as_ref().err().map(Error::kind);
+        service.note_login(&account_id, begun, failed, renews_login);
         match result {
             Ok(answer) => {
                 span.events.extend(answer.events);
@@ -759,7 +908,8 @@ async fn ask_all<M: Mailbox>(
 // at connect, and only a new connect refreshes it) or a connection the server forgot. So a kept
 // session that fails other than with an answer of the server is replaced once. A refused login is
 // not, when the new session would log in the same way: each look at the grid would cost two
-// refusals. A session opened for this call is not retried.
+// refusals. Such a session is dropped all the same, so the next ask logs in with the password
+// kept by then. A session opened for this call is not retried.
 async fn ask<M: Mailbox>(slot: &Slot<M::Session>, mailbox: &M, what: Ask) -> depesha_core::Result<Answer> {
     let mut slot = slot.lock().await;
     // Out of the slot while in use: a call dropped halfway leaves behind no session with a
@@ -774,6 +924,7 @@ async fn ask<M: Mailbox>(slot: &Slot<M::Session>, mailbox: &M, what: Ask) -> dep
                 tag = e.tag(),
                 "calendar: the kept session failed, opening another"
             ),
+            Err(e) if e.kind() == ErrorKind::Auth && !mailbox.renews_login() => return Err(e),
             result => {
                 *slot = Some(session);
                 return result;
@@ -804,7 +955,7 @@ mod tests {
 
     use chrono::{FixedOffset, NaiveDateTime};
     use depesha_calendar::Mine;
-    use depesha_core::account::EwsConfig;
+    use depesha_core::account::{AuthMethod, EwsConfig};
     use depesha_core::tls::CertProblem;
     use serde_json::json;
 
@@ -1364,7 +1515,57 @@ mod tests {
         for _ in 0..2 {
             assert_eq!(failed(&ask_once(&service, &[&a]).await), ["a"]);
         }
-        assert_eq!(opened_and_asked(&a), (1, vec![1, 1, 1]));
+        assert_eq!(opened_and_asked(&a), (2, vec![1, 1, 2]), "one login for each ask");
+    }
+
+    // The user may have saved a new password while the refused session was in use.
+    #[tokio::test]
+    async fn a_session_whose_password_was_refused_is_not_kept() {
+        let service = Service::default();
+        let a = fake("a", vec![Ok(Vec::new()), refused(), Ok(vec![meeting("a", "m", 9)])]);
+        lock(&a.script).fixed_login = true;
+        ask_once(&service, &[&a]).await;
+        assert_eq!(failed(&ask_once(&service, &[&a]).await), ["a"]);
+        assert_eq!(ids(&ask_once(&service, &[&a]).await), ["m"]);
+        assert_eq!(opened_and_asked(&a), (2, vec![1, 1, 2]));
+    }
+
+    // An NTLM connection or a bearer may answer while a new login with the same mailbox would be
+    // refused; a fixed password that answered is not wrong.
+    #[tokio::test]
+    async fn an_answer_lets_the_background_ask_again_only_a_mailbox_with_a_fixed_password() {
+        let service = Service::default();
+        let yandex = fake("y", vec![refused(), Ok(vec![meeting("y", "m", 9)])]);
+        lock(&yandex.script).fixed_login = true;
+        let exchange = fake("x", vec![refused(), Ok(vec![meeting("x", "n", 10)])]);
+        background(&service, &[&yandex, &exchange]).await;
+        assert!(service.held("y") && service.held("x"));
+        assert_eq!(ids(&ask_once(&service, &[&yandex, &exchange]).await), ["m", "n"]);
+        assert!(!service.held("y"));
+        assert!(service.held("x"));
+    }
+
+    // `calendar_list` reads the list again however fresh the session's list is.
+    #[tokio::test]
+    async fn the_calendars_asked_for_are_read_again_within_their_time() {
+        let service = Service::default();
+        let a = caldav("a", &[("/home/", "Дом")], &[], Vec::new());
+        lock(&a.script).now = 1_796_590_800;
+        ask_once(&service, &[&a]).await;
+        lock(&a.script).calendars = Some(listing(&[("/home/", "Дом"), ("/work/", "Работа")]));
+        let answer = ask(&service.slot("a"), &a, Ask::Calendars).await.unwrap();
+        let hrefs: Vec<&str> = answer.calendars.iter().map(|c| c.href.as_str()).collect();
+        assert_eq!(hrefs, ["/home/", "/work/"]);
+        let script = lock(&a.script);
+        assert_eq!((script.listed, script.opened), (2, 1));
+    }
+
+    #[test]
+    fn the_calendar_is_allowed_only_by_the_mailboxs_own_google_account() {
+        assert!(granted_to("Me.Name@Gmail.com", "me.name@gmail.com").is_ok());
+        assert!(granted_to(" me@gmail.com", "me@gmail.com").is_ok());
+        let other = granted_to("me@gmail.com", "someone@gmail.com").err().map(|e| e.kind);
+        assert_eq!(other, Some(ErrorKind::BadRequest));
     }
 
     fn settings(own: Value) -> Settings {
@@ -1411,18 +1612,35 @@ mod tests {
         account
     }
 
+    fn signed_in(mut account: Account, provider: OAuthProvider) -> Account {
+        account.auth = AuthMethod::OAuth { provider };
+        account
+    }
+
     #[test]
-    fn a_mailbox_has_a_calendar_on_exchange_and_on_yandex_only() {
+    fn a_mailbox_has_a_calendar_on_exchange_on_yandex_and_on_google_by_oauth_only() {
         assert_eq!(kind(&account("mail.x.test", true)), Some(Kind::Exchange));
         assert_eq!(kind(&account("imap.yandex.ru", true)), Some(Kind::Exchange));
         assert_eq!(kind(&account("imap.yandex.ru", false)), Some(Kind::Yandex));
         assert_eq!(kind(&account("IMAP.Yandex.COM", false)), Some(Kind::Yandex));
         assert_eq!(kind(&account("imap.mail.ru", false)), None);
         assert_eq!(kind(&account("imap.yandex.ru.x.test", false)), None);
+        let google = OAuthProvider::Google;
+        assert_eq!(
+            kind(&signed_in(account("imap.gmail.com", false), google)),
+            Some(Kind::Google)
+        );
+        assert_eq!(kind(&account("imap.gmail.com", false)), None, "Google refuses Basic");
+        assert_eq!(
+            kind(&signed_in(account("mail.x.test", true), google)),
+            Some(Kind::Exchange)
+        );
+        let yandex = signed_in(account("imap.yandex.ru", false), OAuthProvider::Yandex);
+        assert_eq!(kind(&yandex), Some(Kind::Yandex));
     }
 
     #[test]
-    fn a_yandex_calendar_is_ready_with_its_password_until_it_is_refused() {
+    fn a_calendar_is_ready_with_its_secret_until_it_is_refused() {
         for (kind, has_secret, refused, state) in [
             (Kind::Exchange, false, false, State::Ready),
             (Kind::Exchange, false, true, State::Ready),
@@ -1432,6 +1650,10 @@ mod tests {
             (Kind::Yandex, false, true, State::NeedsPassword),
             (Kind::Yandex, true, false, State::Ready),
             (Kind::Yandex, true, true, State::Refused),
+            (Kind::Google, false, false, State::NeedsAccess),
+            (Kind::Google, false, true, State::NeedsAccess),
+            (Kind::Google, true, false, State::Ready),
+            (Kind::Google, true, true, State::Refused),
         ] {
             assert_eq!(
                 state_of(kind, has_secret, refused),

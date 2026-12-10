@@ -261,6 +261,10 @@ fn say_ru(say: &Say) -> String {
             "{} не дал доступ к почте: войдите заново и на странице разрешений отметьте доступ к почте",
             title(provider)
         ),
+        Say::OauthNoAccess { provider } => format!(
+            "{} не дал запрошенный доступ: разрешите его на странице согласия",
+            title(provider)
+        ),
         Say::OauthNoAddress { provider } => format!("{} не сообщил адрес", title(provider)),
         Say::AccountNotRunning => "учётная запись не запущена".into(),
         Say::AuthDetail { message, detail } => {
@@ -595,6 +599,11 @@ mod tests {
                 Say::OauthNoMailAccess { provider: Google },
                 "the server rejected the login: Google did not grant access to mail: sign in again and tick mail access on the permissions page",
                 "сервер отклонил вход: Google не дал доступ к почте: войдите заново и на странице разрешений отметьте доступ к почте",
+            ),
+            (
+                Say::OauthNoAccess { provider: Google },
+                "the server rejected the login: the sign-in did not allow the access asked for: sign in again and allow it on the consent page",
+                "сервер отклонил вход: Google не дал запрошенный доступ: разрешите его на странице согласия",
             ),
             (
                 Say::OauthNoAddress { provider: Yandex },

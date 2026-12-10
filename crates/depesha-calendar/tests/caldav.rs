@@ -6,8 +6,9 @@
 use std::sync::{Arc, Mutex};
 
 use chrono::{DateTime, TimeZone, Utc};
-use depesha_calendar::caldav::{Auth, CalDav, Calendar};
+use depesha_calendar::caldav::{Auth, CalDav, Calendar, google};
 use depesha_calendar::{Event, Mine};
+use depesha_core::http::Url;
 use depesha_core::{Error, ErrorKind, Say};
 use roxmltree::Document;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
@@ -753,6 +754,30 @@ async fn sends_the_bearer_token() {
     assert_eq!(dav.calendars().await.unwrap(), yandex_calendars());
     let fake = fake.lock().unwrap();
     assert_eq!(fake.requests.len(), 3);
+    assert!(
+        fake.requests
+            .iter()
+            .all(|r| r.authorization.as_deref() == Some("Bearer ya29.token"))
+    );
+}
+
+// Google's principal is a path with the address in it, sent as `google` wrote it.
+#[tokio::test]
+async fn asks_google_at_the_principal_of_the_address() {
+    const AT_GOOGLE: &str = "/caldav/v2/a.b%2Bc%40gmail.com/user";
+    let (fake, origin) = server(|f| {
+        let principal = format!("<D:current-user-principal><D:href>{PRINCIPAL}</D:href></D:current-user-principal>");
+        f.more
+            .push((AT_GOOGLE, multistatus(&[response(AT_GOOGLE, &found(&principal))])));
+    })
+    .await;
+    let path = Url::parse(&google("a.b+c@gmail.com")).unwrap().path;
+    assert_eq!(path, AT_GOOGLE);
+    let base = format!("{}{path}", origin.trim_end_matches('/'));
+    let mut dav = CalDav::new(&base, &Auth::Bearer("ya29.token".into()), None).unwrap();
+    assert_eq!(dav.calendars().await.unwrap(), yandex_calendars());
+    assert_eq!(paths(&fake), [AT_GOOGLE, PRINCIPAL, HOME]);
+    let fake = fake.lock().unwrap();
     assert!(
         fake.requests
             .iter()

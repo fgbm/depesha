@@ -12,6 +12,20 @@ use crate::{Event, events_in};
 /// Yandex Calendar: the user is the full address, the password an app password of the «Calendar» kind.
 pub const YANDEX: &str = "https://caldav.yandex.ru/";
 
+/// What the calendar's own sign-in at Google asks for: Google's CalDAV guide names no scope, and reading needs this one.
+pub const GOOGLE_SCOPE: &str = "https://www.googleapis.com/auth/calendar.readonly openid email";
+
+/// The scope of [`GOOGLE_SCOPE`] a grant must hold, since Google lets the user untick it.
+pub const GOOGLE_NEEDED: &str = "https://www.googleapis.com/auth/calendar.readonly";
+
+/// The CalDAV principal of a Google mailbox, whose primary calendar is named by its address.
+pub fn google(email: &str) -> String {
+    format!(
+        "https://apidata.googleusercontent.com/caldav/v2/{}/user",
+        http::percent(email.trim())
+    )
+}
+
 const DAV: &str = "DAV:";
 const CALDAV: &str = "urn:ietf:params:xml:ns:caldav";
 const APPLE: &str = "http://apple.com/ns/ical/";
@@ -510,6 +524,29 @@ mod tests {
         let href = "HTTPS://CalDAV.Yandex.ru/calendars/me%40yandex.ru/";
         assert_eq!(resolve(&base, "/", href).as_deref(), Some("/calendars/me%40yandex.ru/"));
         assert_eq!(resolve(&base, "/", "HTTP://caldav.yandex.ru/calendars/"), None);
+    }
+
+    // The address is one segment of the path, and the client sends that path as it is.
+    #[test]
+    fn a_google_principal_holds_the_address_as_one_encoded_segment() {
+        let url = google(" a.b+c@gmail.com ");
+        assert_eq!(
+            url,
+            "https://apidata.googleusercontent.com/caldav/v2/a.b%2Bc%40gmail.com/user"
+        );
+        let odd = Url::parse(&google("x/y%z ?@gmail.com")).unwrap();
+        assert_eq!(odd.path, "/caldav/v2/x%2Fy%25z%20%3F%40gmail.com/user");
+        for path in [Url::parse(&url).unwrap().path, odd.path] {
+            assert_eq!(encoded(&path), path);
+        }
+    }
+
+    #[test]
+    fn the_google_scope_holds_the_scope_it_needs_and_the_address() {
+        let scopes: Vec<&str> = GOOGLE_SCOPE.split_whitespace().collect();
+        for needed in [GOOGLE_NEEDED, "openid", "email"] {
+            assert!(scopes.contains(&needed), "{needed}");
+        }
     }
 
     // The fake cannot make the client's three-minute timeout short.

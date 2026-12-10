@@ -115,6 +115,26 @@ fn endpoints(provider: OAuthProvider) -> Endpoints {
     }
 }
 
+/// What a sign-in asks the provider for, and what the grant must hold. Google and Microsoft tell
+/// the address only in the ID token, so their scope names `openid email` too.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Access<'a> {
+    /// Space-separated, as the provider's `scope` parameter takes it.
+    pub scope: &'a str,
+    /// The one scope of `scope` the grant must list when the provider lists what it granted.
+    pub needed: &'a str,
+}
+
+impl Access<'static> {
+    fn mail(provider: OAuthProvider) -> Self {
+        let ep = endpoints(provider);
+        Self {
+            scope: ep.scope,
+            needed: ep.mail_scope,
+        }
+    }
+}
+
 /// Tokens from the provider. `refresh_token` is empty when the provider kept the old one.
 #[derive(Clone, Default)]
 pub struct Tokens {
@@ -185,12 +205,25 @@ pub fn authorize_url(
     challenge: &str,
     login_hint: Option<&str>,
 ) -> String {
+    let scope = Access::mail(provider).scope;
+    authorize(provider, client, scope, redirect_uri, state, challenge, login_hint)
+}
+
+fn authorize(
+    provider: OAuthProvider,
+    client: &OAuthClient,
+    scope: &str,
+    redirect_uri: &str,
+    state: &str,
+    challenge: &str,
+    login_hint: Option<&str>,
+) -> String {
     let ep = endpoints(provider);
     let mut params = vec![
         ("response_type", "code"),
         ("client_id", client.client_id.as_str()),
         ("redirect_uri", redirect_uri),
-        ("scope", ep.scope),
+        ("scope", scope),
         ("state", state),
         ("code_challenge", challenge),
         ("code_challenge_method", "S256"),
@@ -217,6 +250,29 @@ pub async fn sign_in(
     cancel: impl Future<Output = ()>,
     words: &PageWords,
 ) -> Result<Grant> {
+    sign_in_for(
+        provider,
+        Access::mail(provider),
+        client,
+        login_hint,
+        open,
+        cancel,
+        words,
+    )
+    .await
+}
+
+/// The same for `access` instead of mail. The grant brings a refresh token of its own; the mail
+/// sign-in's is not touched.
+pub async fn sign_in_for(
+    provider: OAuthProvider,
+    access: Access<'_>,
+    client: &OAuthClient,
+    login_hint: Option<&str>,
+    open: impl FnOnce(&str) -> Result<()>,
+    cancel: impl Future<Output = ()>,
+    words: &PageWords,
+) -> Result<Grant> {
     if !client.is_set() {
         return Err(not_configured(provider));
     }
@@ -224,9 +280,10 @@ pub async fn sign_in(
     let redirect_uri = format!("http://{}:{port}{CALLBACK_PATH}", endpoints(provider).redirect_host);
     let state = URL_SAFE_NO_PAD.encode(random_bytes::<16>());
     let (verifier, challenge) = pkce();
-    open(&authorize_url(
+    open(&authorize(
         provider,
         client,
+        access.scope,
         &redirect_uri,
         &state,
         &challenge,
@@ -241,7 +298,7 @@ pub async fn sign_in(
     };
     drop(listener);
 
-    let tokens = exchange(provider, client, &code, &verifier, &redirect_uri).await?;
+    let tokens = exchange(provider, access, client, &code, &verifier, &redirect_uri).await?;
     let (email, name) = identity(provider, &tokens).await?;
     Ok(Grant {
         provider,
@@ -426,14 +483,22 @@ async fn token_request(provider: OAuthProvider, client: &OAuthClient, params: &[
     })
 }
 
-/// False only when the provider listed the granted scopes and mail is not among them.
-fn grants_mail(provider: OAuthProvider, granted: Option<&str>) -> bool {
-    let want = endpoints(provider).mail_scope;
-    granted.is_none_or(|s| s.split_whitespace().any(|g| g.eq_ignore_ascii_case(want)))
+// The refusal of a grant whose listed scopes lack the one `access` needs. Google lets the user
+// untick a scope on the consent page; Yandex lists none, and its grant passes.
+fn missing(provider: OAuthProvider, access: Access<'_>, granted: Option<&str>) -> Option<Say> {
+    let needed = access.needed;
+    if granted.is_none_or(|s| s.split_whitespace().any(|g| g.eq_ignore_ascii_case(needed))) {
+        None
+    } else if access == Access::mail(provider) {
+        Some(Say::OauthNoMailAccess { provider })
+    } else {
+        Some(Say::OauthNoAccess { provider })
+    }
 }
 
 async fn exchange(
     provider: OAuthProvider,
+    access: Access<'_>,
     client: &OAuthClient,
     code: &str,
     verifier: &str,
@@ -453,8 +518,8 @@ async fn exchange(
     if ex.tokens.refresh_token.is_empty() {
         return Err(Error::Said(Say::OauthNoRefresh { provider }));
     }
-    if !grants_mail(provider, ex.scope.as_deref()) {
-        return Err(Error::Said(Say::OauthNoMailAccess { provider }));
+    if let Some(refusal) = missing(provider, access, ex.scope.as_deref()) {
+        return Err(Error::Said(refusal));
     }
     Ok(ex)
 }
@@ -563,8 +628,108 @@ mod tests {
         assert!(!ms.contains("login_hint"));
     }
 
+    // Byte for byte as the mail sign-in sent them before another access could be asked for.
+    #[test]
+    fn the_mail_sign_in_asks_as_it_always_did() {
+        let client = OAuthClient {
+            client_id: "id.apps".into(),
+            client_secret: None,
+        };
+        let callback = "http://127.0.0.1:47851/oauth/callback";
+        let url = |provider, hint| authorize_url(provider, &client, callback, "st", "ch", hint);
+        let redirect = "redirect_uri=http%3A%2F%2F127.0.0.1%3A47851%2Foauth%2Fcallback";
+        let pkce = "state=st&code_challenge=ch&code_challenge_method=S256";
+        assert_eq!(
+            url(OAuthProvider::Google, Some("a@gmail.com")),
+            format!(
+                "https://accounts.google.com/o/oauth2/v2/auth?response_type=code&client_id=id.apps&{redirect}\
+                 &scope=https%3A%2F%2Fmail.google.com%2F%20openid%20email%20profile&{pkce}\
+                 &access_type=offline&prompt=consent&login_hint=a%40gmail.com"
+            )
+        );
+        assert_eq!(
+            url(OAuthProvider::Yandex, None),
+            format!(
+                "https://oauth.yandex.ru/authorize?response_type=code&client_id=id.apps&{redirect}\
+                 &scope=mail%3Aimap_full%20mail%3Asmtp%20login%3Aemail%20login%3Ainfo&{pkce}&force_confirm=yes"
+            )
+        );
+        assert_eq!(
+            url(OAuthProvider::Microsoft, None),
+            format!(
+                "https://login.microsoftonline.com/common/oauth2/v2.0/authorize?response_type=code&client_id=id.apps\
+                 &{redirect}&scope=https%3A%2F%2Foutlook.office.com%2FIMAP.AccessAsUser.All\
+                 %20https%3A%2F%2Foutlook.office.com%2FSMTP.Send%20offline_access%20openid%20email%20profile\
+                 &{pkce}&prompt=select_account"
+            )
+        );
+    }
+
+    const OTHER: Access<'static> = Access {
+        scope: "https://example.org/auth/other openid email",
+        needed: "https://example.org/auth/other",
+    };
+
+    #[test]
+    fn another_access_asks_for_its_own_scope_with_the_providers_extras() {
+        let client = OAuthClient {
+            client_id: "id.apps".into(),
+            client_secret: None,
+        };
+        let callback = "http://127.0.0.1:47851/oauth/callback";
+        let url = authorize(
+            OAuthProvider::Google,
+            &client,
+            OTHER.scope,
+            callback,
+            "st",
+            "ch",
+            Some("a@gmail.com"),
+        );
+        assert!(url.contains("&scope=https%3A%2F%2Fexample.org%2Fauth%2Fother%20openid%20email&"));
+        assert!(!url.contains("mail.google.com"));
+        assert!(url.contains("&access_type=offline&prompt=consent&login_hint=a%40gmail.com"));
+        assert_eq!(
+            authorize(
+                OAuthProvider::Google,
+                &client,
+                Access::mail(OAuthProvider::Google).scope,
+                callback,
+                "st",
+                "ch",
+                None
+            ),
+            authorize_url(OAuthProvider::Google, &client, callback, "st", "ch", None)
+        );
+    }
+
+    #[test]
+    fn a_grant_without_the_access_asked_for_is_refused_by_what_was_asked() {
+        let google = OAuthProvider::Google;
+        let without = Some("openid https://www.googleapis.com/auth/userinfo.email");
+        assert_eq!(
+            missing(google, OTHER, without),
+            Some(Say::OauthNoAccess { provider: google })
+        );
+        assert_eq!(
+            missing(google, Access::mail(google), without),
+            Some(Say::OauthNoMailAccess { provider: google })
+        );
+        assert_eq!(
+            missing(google, OTHER, Some("openid HTTPS://EXAMPLE.ORG/auth/other email")),
+            None
+        );
+        assert_eq!(
+            missing(google, OTHER, Some("openid https://mail.google.com/")),
+            Some(Say::OauthNoAccess { provider: google })
+        );
+        assert_eq!(missing(OAuthProvider::Yandex, OTHER, None), None);
+        assert_eq!(Say::OauthNoAccess { provider: google }.class(), crate::say::Class::Auth);
+    }
+
     #[test]
     fn notices_unticked_mail_scope() {
+        let grants_mail = |provider, granted| missing(provider, Access::mail(provider), granted).is_none();
         let google = OAuthProvider::Google;
         assert!(grants_mail(
             google,

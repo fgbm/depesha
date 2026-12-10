@@ -175,6 +175,7 @@
     "allow-calendar-events",
     "allow-calendar-status",
     "allow-calendar-connect",
-    "allow-calendar-list"
+    "allow-calendar-list",
+    "allow-calendar-allow"
   ]
 }

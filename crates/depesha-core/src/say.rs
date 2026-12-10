@@ -92,6 +92,8 @@ pub enum Say {
     OauthNoRefresh { provider: OAuthProvider },
     #[error("{} did not grant access to mail: sign in again and tick mail access on the permissions page", .provider.title())]
     OauthNoMailAccess { provider: OAuthProvider },
+    #[error("the sign-in did not allow the access asked for: sign in again and allow it on the consent page")]
+    OauthNoAccess { provider: OAuthProvider },
     #[error("{} did not tell the address", .provider.title())]
     OauthNoAddress { provider: OAuthProvider },
     #[error("the account is not running")]
@@ -138,6 +140,7 @@ impl Say {
             OauthNoToken => "say/oauth-no-token",
             OauthNoRefresh { .. } => "say/oauth-no-refresh",
             OauthNoMailAccess { .. } => "say/oauth-no-mail-access",
+            OauthNoAccess { .. } => "say/oauth-no-access",
             OauthNoAddress { .. } => "say/oauth-no-address",
             AccountNotRunning => "say/account-not-running",
             AuthDetail { .. } => "say/auth-detail",
@@ -159,6 +162,7 @@ impl Say {
             | OauthInvalidClient { .. }
             | OauthNoRefresh { .. }
             | OauthNoMailAccess { .. }
+            | OauthNoAccess { .. }
             | AuthDetail { .. } => Class::Auth,
             UnsubscribeBadAddress { .. }
             | UnsubscribeControlChars
@@ -214,7 +218,16 @@ mod tests {
             .journal(),
             "say/token-endpoint"
         );
-        for tag in [bad.tag(), Say::NoSender.tag(), Say::SignInTimeout.tag()] {
+        let other_access = Say::OauthNoAccess {
+            provider: OAuthProvider::Google,
+        };
+        assert_eq!(other_access.tag(), "say/oauth-no-access");
+        for tag in [
+            bad.tag(),
+            Say::NoSender.tag(),
+            Say::SignInTimeout.tag(),
+            other_access.tag(),
+        ] {
             assert!(tag.starts_with("say/") && !tag.contains(char::is_whitespace), "{tag}");
         }
     }

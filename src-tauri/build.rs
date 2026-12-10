@@ -163,6 +163,7 @@ const COMMANDS: &[&str] = &[
     "calendar_status",
     "calendar_connect",
     "calendar_list",
+    "calendar_allow",
 ];
 
 #[allow(

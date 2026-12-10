@@ -480,15 +480,7 @@ pub async fn oauth_sign_in(
         .settings()
         .oauth_client(provider)
         .ok_or_else(|| oauth::not_configured(provider))?;
-    let app = state.app.clone();
-    let open = move |url: &str| {
-        app.opener().open_url(url, None::<&str>).map_err(|e| {
-            depesha_core::Error::Protocol(tr!(
-                "could not open the browser: {e}",
-                "не удалось открыть браузер: {e}"
-            ))
-        })
-    };
+    let open = browser(state.app.clone());
     // Listening from the start: a cancel that comes while the browser opens is not lost
     // (notify_waiters wakes only the waiters already there).
     let cancel = state.oauth_cancel.notified();
@@ -520,6 +512,17 @@ pub async fn oauth_sign_in(
 #[tauri::command]
 pub fn oauth_cancel(state: St<'_>) {
     state.oauth_cancel.notify_waiters();
+}
+
+fn browser(app: tauri::AppHandle) -> impl FnOnce(&str) -> depesha_core::Result<()> {
+    move |url: &str| {
+        app.opener().open_url(url, None::<&str>).map_err(|e| {
+            depesha_core::Error::Protocol(tr!(
+                "could not open the browser: {e}",
+                "не удалось открыть браузер: {e}"
+            ))
+        })
+    }
 }
 
 /// Finds the EWS address of an Exchange mailbox (Autodiscover needs the login).
@@ -2604,6 +2607,20 @@ pub async fn calendar_connect(
 #[tauri::command]
 pub async fn calendar_list(state: St<'_>, account_id: String) -> CmdResult<Vec<crate::calendar::CalendarOf>> {
     crate::calendar::list(state.inner(), &account_id).await
+}
+
+// Google's consent page for the calendar of a Google mailbox. `oauth_cancel` stops the wait, as
+// for a sign-in.
+#[tauri::command]
+pub async fn calendar_allow(
+    app: tauri::AppHandle,
+    state: St<'_>,
+    account_id: String,
+) -> CmdResult<Vec<crate::calendar::CalendarOf>> {
+    let cancel = state.oauth_cancel.notified();
+    tokio::pin!(cancel);
+    cancel.as_mut().enable();
+    crate::calendar::allow(state.inner(), &account_id, browser(app), cancel).await
 }
 
 /// Does what follows a change of the settings: the language, the autostart, the event and the

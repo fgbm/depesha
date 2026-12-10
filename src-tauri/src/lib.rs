@@ -501,6 +501,7 @@ pub fn run() {
             commands::calendar_status,
             commands::calendar_connect,
             commands::calendar_list,
+            commands::calendar_allow,
         ])
         .build(context())
         .expect("error while running Depesha")
@@ -670,6 +671,7 @@ mod tests {
             "mcp_answer",
             "calendar_connect",
             "calendar_list",
+            "calendar_allow",
         ] {
             assert!(commands.contains(denied), "{denied} is not a command");
             assert!(!message.contains(denied), "a letter's window may call {denied}");
