@@ -90,6 +90,7 @@ fn event(it: Node<'_, '_>, account_id: &str) -> Option<Event> {
         organizer: child(it, "Organizer").and_then(party),
         mine: mine(text(it, "MyResponseType").unwrap_or_default()),
         cancelled: text(it, "IsCancelled").is_some_and(boolean),
+        calendar: None,
     })
 }
 

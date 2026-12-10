@@ -183,6 +183,7 @@ impl Object<'_> {
             organizer: m.organizer.clone(),
             mine: mine(m, self.me),
             cancelled: m.cancelled,
+            calendar: None,
         });
     }
 

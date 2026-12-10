@@ -369,6 +369,7 @@ mod tests {
             organizer: None,
             mine: Mine::Unknown,
             cancelled: false,
+            calendar: None,
         }
     }
 

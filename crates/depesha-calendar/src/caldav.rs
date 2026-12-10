@@ -114,15 +114,35 @@ impl CalDav {
         }
         let mut calendars = Vec::new();
         let mut left_out = 0_usize;
+        let mut first_failure = None;
+        let mut skipped: Vec<&str> = Vec::new();
         for home in &homes {
-            let reply = checked(self.call("PROPFIND", home, "1", LIST).await?, Forbidden::Login)?;
-            let doc = multistatus(&reply.body)?;
-            for r in responses(&doc) {
-                match self.calendar(r, &reply.path) {
-                    Some(c) => calendars.push(c),
-                    None => left_out += 1,
+            match self.home(home).await {
+                Ok((found, others)) => {
+                    calendars.extend(found);
+                    left_out += others;
+                }
+                Err(e) => {
+                    skipped.push(e.tag());
+                    if first_failure.is_none() {
+                        first_failure = Some(e);
+                    }
                 }
             }
+        }
+        // A home that fails does not hide the calendars of the homes that answered.
+        if skipped.len() == homes.len()
+            && let Some(e) = first_failure
+        {
+            return Err(e);
+        }
+        if !skipped.is_empty() {
+            tracing::debug!(
+                "CalDAV: {} of {} homes skipped: {}",
+                skipped.len(),
+                homes.len(),
+                skipped.join(", ")
+            );
         }
         tracing::debug!(
             "CalDAV: {} calendars of meetings in {} homes, {left_out} other collections left out",
@@ -161,13 +181,31 @@ impl CalDav {
                 ),
             }
         }
+        for event in &mut events {
+            event.calendar = Some(calendar.to_owned());
+        }
         Ok(events)
+    }
+
+    // The calendars of a home, and how many other collections it holds.
+    async fn home(&mut self, home: &str) -> Result<(Vec<Calendar>, usize)> {
+        let reply = checked(self.call("PROPFIND", home, "1", LIST).await?, Forbidden::Login)?;
+        let doc = multistatus(&reply.body)?;
+        let mut calendars = Vec::new();
+        let mut others = 0;
+        for r in responses(&doc) {
+            match self.calendar(r, &reply.path) {
+                Some(c) => calendars.push(c),
+                None => others += 1,
+            }
+        }
+        Ok((calendars, others))
     }
 
     // The principal from the base URL, or from the well-known address (RFC 6764) when the base
     // knows no WebDAV.
     async fn principal(&mut self) -> Result<String> {
-        let base = self.base.path.clone();
+        let base = encoded(&self.base.path);
         let mut reply = self.call("PROPFIND", &base, "0", PRINCIPAL).await?;
         if matches!(reply.status, 404 | 405) {
             reply = self.call("PROPFIND", "/.well-known/caldav", "0", PRINCIPAL).await?;
@@ -193,24 +231,15 @@ impl CalDav {
         {
             return None;
         }
-        let written = text(child(r, DAV, "href")?);
-        let href = resolve(&self.base, path, &written)?;
+        let href = resolve(&self.base, path, &text(child(r, DAV, "href")?))?;
         let filled = |ns, name| {
             prop(r, ns, name)
                 .map(text)
                 .map(|t| t.trim().to_owned())
                 .filter(|t| !t.is_empty())
         };
-        // From the href as written: the resolved one has its non-ASCII letters percent-encoded.
-        let name = filled(DAV, "displayname").unwrap_or_else(|| {
-            written
-                .trim()
-                .trim_end_matches('/')
-                .rsplit('/')
-                .next()
-                .unwrap_or_default()
-                .to_owned()
-        });
+        let name = filled(DAV, "displayname")
+            .unwrap_or_else(|| decoded(href.trim_end_matches('/').rsplit('/').next().unwrap_or_default()));
         Some(Calendar {
             href,
             name,
@@ -262,7 +291,7 @@ impl CalDav {
         let mut resp = conn.send(method, path, &headers, body.as_bytes().to_vec()).await;
         // A server may close a kept-alive connection just as the request goes out. PROPFIND and
         // REPORT change nothing, so one more try on a new connection is safe.
-        if reused && resp.as_ref().is_err_and(Error::link_lost) {
+        if reused && resp.as_ref().is_err_and(dropped) {
             conn = Connection::open(&self.base, self.pinned.as_deref()).await?;
             resp = conn.send(method, path, &headers, body.as_bytes().to_vec()).await;
         }
@@ -271,6 +300,11 @@ impl CalDav {
         }
         resp
     }
+}
+
+// Not a timeout: a server that hangs on the request would be waited for twice.
+fn dropped(e: &Error) -> bool {
+    matches!(e, Error::Closed | Error::Io(_))
 }
 
 fn is_local(host: &str) -> bool {
@@ -420,6 +454,27 @@ fn encoded(path: &str) -> String {
     out
 }
 
+// `%XX` back to its byte; bytes that are not UTF-8 show as U+FFFD.
+fn decoded(s: &str) -> String {
+    let hex = |b: &u8| char::from(*b).to_digit(16);
+    let mut out = Vec::with_capacity(s.len());
+    let mut rest = s.as_bytes();
+    while let Some((&b, tail)) = rest.split_first() {
+        rest = tail;
+        if b == b'%'
+            && let [high, low, after @ ..] = tail
+            && let (Some(high), Some(low)) = (hex(high), hex(low))
+            && let Ok(byte) = u8::try_from(high * 16 + low)
+        {
+            out.push(byte);
+            rest = after;
+        } else {
+            out.push(b);
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
 // RFC 3986 §5.2.4 on a path that starts with `/`.
 fn without_dots(path: &str) -> String {
     let segments: Vec<&str> = path.split('/').collect();
@@ -452,5 +507,13 @@ mod tests {
         let href = "HTTPS://CalDAV.Yandex.ru/calendars/me%40yandex.ru/";
         assert_eq!(resolve(&base, "/", href).as_deref(), Some("/calendars/me%40yandex.ru/"));
         assert_eq!(resolve(&base, "/", "HTTP://caldav.yandex.ru/calendars/"), None);
+    }
+
+    // The fake cannot make the client's three-minute timeout short.
+    #[test]
+    fn sends_again_on_a_dropped_link_but_not_on_a_timeout() {
+        assert!(dropped(&Error::Closed));
+        assert!(dropped(&Error::Io(std::io::ErrorKind::ConnectionReset.into())));
+        assert!(!dropped(&Error::Timeout("HTTP answer")));
     }
 }

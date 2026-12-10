@@ -322,6 +322,7 @@ mod tests {
             organizer: None,
             mine: Mine::Accepted,
             cancelled: false,
+            calendar: None,
         }
     }
 

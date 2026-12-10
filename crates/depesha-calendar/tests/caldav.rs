@@ -45,6 +45,9 @@ struct Fake {
     /// How many requests a connection answers; it drops the next one unanswered, as a server
     /// whose keep-alive ran out just as the request came. No limit when none.
     answers: Option<usize>,
+    /// How many requests the whole server answers; it drops every later one unanswered, on a
+    /// fresh connection too. No limit when none.
+    served: Option<usize>,
     /// The href of `current-user-principal`, written as it is, instead of the fake's own.
     principal: Option<String>,
     /// The hrefs of `calendar-home-set`, written as they are, instead of the fake's own.
@@ -225,7 +228,11 @@ async fn connection(stream: TcpStream, fake: Shared) {
         if r.read_line(&mut start).await.unwrap_or(0) == 0 {
             return;
         }
-        if fake.lock().unwrap().answers.is_some_and(|n| answered >= n) {
+        let drops = {
+            let fake = fake.lock().unwrap();
+            fake.answers.is_some_and(|n| answered >= n) || fake.served.is_some_and(|n| fake.requests.len() >= n)
+        };
+        if drops {
             return;
         }
         let mut words = start.split_whitespace();
@@ -290,6 +297,7 @@ async fn server(setup: impl FnOnce(&mut Fake)) -> (Shared, String) {
         root: None,
         refuse: None,
         answers: None,
+        served: None,
         principal: None,
         homes: None,
         more: Vec::new(),
@@ -513,6 +521,50 @@ async fn does_not_send_again_on_a_fresh_connection() {
 }
 
 #[tokio::test]
+async fn sends_again_only_once() {
+    let (fake, got) = calendars_of(|f| f.served = Some(1)).await;
+    let e = got.unwrap_err();
+    assert!(e.link_lost(), "{e}");
+    assert_eq!(paths(&fake), ["/"]);
+    assert_eq!(
+        fake.lock().unwrap().connections,
+        2,
+        "the kept connection and one fresh one"
+    );
+}
+
+#[tokio::test]
+async fn skips_a_refused_home_when_another_one_answers() {
+    for homes in [[HOME, SHARED], [SHARED, HOME]] {
+        let (fake, got) = calendars_of(|f| {
+            f.homes = Some(homes.map(Into::into).to_vec());
+            f.refuse = Some((403, Some(SHARED)));
+        })
+        .await;
+        assert_eq!(got.unwrap(), yandex_calendars(), "{homes:?}");
+        assert_eq!(paths(&fake), ["/", PRINCIPAL, homes[0], homes[1]]);
+    }
+}
+
+#[tokio::test]
+async fn fails_as_the_first_home_when_no_home_answers() {
+    const LOST: &str = "/calendars/lost/";
+    const GONE: &str = "/calendars/gone/";
+    let (fake, got) = calendars_of(|f| f.homes = Some(vec![LOST.into(), GONE.into()])).await;
+    let e = got.unwrap_err();
+    assert!(matches!(e, Error::Said(Say::CalendarHttp { status: 404 })), "{e}");
+    assert_eq!(paths(&fake), ["/", PRINCIPAL, LOST, GONE]);
+
+    let (_, got) = calendars_of(|f| {
+        f.homes = Some(vec![LOST.into(), SHARED.into()]);
+        f.refuse = Some((403, Some(SHARED)));
+    })
+    .await;
+    let e = got.unwrap_err();
+    assert!(matches!(e, Error::Said(Say::CalendarHttp { status: 404 })), "{e}");
+}
+
+#[tokio::test]
 async fn lists_every_home_of_the_mailbox() {
     let (fake, got) = calendars_of(|f| {
         f.homes = Some(vec![HOME.into(), SHARED.into()]);
@@ -585,6 +637,36 @@ async fn a_calendar_without_a_name_is_named_by_its_href() {
     .await;
     let names: Vec<String> = got.unwrap().into_iter().map(|c| c.name).collect();
     assert_eq!(names, ["team"]);
+}
+
+#[tokio::test]
+async fn names_a_calendar_by_its_href_decoded() {
+    const FAMILY: &str = "/cal/%D0%A1%D0%B5%D0%BC%D1%8C%D1%8F/";
+    const BROKEN: &str = "/cal/a%FFb/";
+    let (_, got) = calendars_of(|f| {
+        f.homes = Some(vec![SHARED.into()]);
+        f.more.push((
+            SHARED,
+            multistatus(&[calendar_at(FAMILY, None), calendar_at(BROKEN, None)]),
+        ));
+    })
+    .await;
+    let got: Vec<(String, String)> = got.unwrap().into_iter().map(|c| (c.href, c.name)).collect();
+    assert_eq!(
+        got,
+        [
+            (FAMILY.to_owned(), "Семья".to_owned()),
+            (BROKEN.to_owned(), "a\u{FFFD}b".to_owned())
+        ]
+    );
+}
+
+#[tokio::test]
+async fn percent_encodes_the_base_path() {
+    let (fake, base) = server(|_| {}).await;
+    let mut dav = CalDav::new(&format!("{base}dav/Мой дом/"), &aladdin(), None).unwrap();
+    assert_eq!(dav.calendars().await.unwrap(), yandex_calendars());
+    assert_eq!(paths(&fake)[0], "/dav/%D0%9C%D0%BE%D0%B9%20%D0%B4%D0%BE%D0%BC/");
 }
 
 #[tokio::test]
@@ -774,4 +856,21 @@ async fn reads_the_meetings_of_a_window() {
     );
     assert!(doc.descendants().any(|n| n.has_tag_name(("DAV:", "getetag"))));
     assert!(doc.descendants().any(|n| n.has_tag_name((caldav, "calendar-data"))));
+}
+
+/// The href as the caller gave it, so that it matches `Calendar::href`.
+#[tokio::test]
+async fn a_meeting_carries_its_calendar() {
+    let (_, got) = events_of(|f| f.report = report()).await;
+    let events = got.unwrap();
+    assert_eq!(events.len(), 3);
+    assert!(events.iter().all(|e| e.calendar.as_deref() == Some(EVENTS)));
+
+    let (fake, base) = server(|f| f.report = report()).await;
+    let calendar = format!("{}{EVENTS}", fake.lock().unwrap().origin);
+    let mut dav = CalDav::new(&base, &aladdin(), None).unwrap();
+    let (from, to) = fortnight();
+    let events = dav.events(&calendar, from, to, "acc", &[]).await.unwrap();
+    assert_eq!(events.len(), 3);
+    assert!(events.iter().all(|e| e.calendar.as_deref() == Some(calendar.as_str())));
 }

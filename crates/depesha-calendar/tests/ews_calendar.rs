@@ -264,6 +264,7 @@ async fn a_meeting_parses_into_an_event() {
             }),
             mine: Mine::Accepted,
             cancelled: false,
+            calendar: None,
         }]
     );
 }
@@ -357,6 +358,7 @@ async fn a_bare_meeting_parses_with_nones() {
             organizer: None,
             mine: Mine::Unknown,
             cancelled: false,
+            calendar: None,
         }]
     );
 }

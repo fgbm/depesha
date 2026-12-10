@@ -30,6 +30,9 @@ pub struct Event {
     pub organizer: Option<Party>,
     pub mine: Mine,
     pub cancelled: bool,
+    /// The href of the CalDAV calendar the meeting comes from, as given to
+    /// [`caldav::CalDav::events`]; `None` on Exchange.
+    pub calendar: Option<String>,
 }
 
 /// What the mailbox's owner is to the meeting: its organizer, or what they answered the invitation with.
