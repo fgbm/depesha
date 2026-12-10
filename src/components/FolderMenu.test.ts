@@ -105,3 +105,44 @@ describe("the step of a new folder's name", () => {
     expect(nameField()).not.toBeNull();
   });
 });
+
+describe("the folder's properties opened from its menu", () => {
+  /** The menu opened by a key, «Свойства папки» chosen by Enter; the card once shown. */
+  async function openProps() {
+    const menu = await openMenu("key");
+    const item = [...document.querySelectorAll<HTMLElement>(".pop button.mi")].find((b) => b.textContent?.includes("Свойства папки"))!;
+    item.focus();
+    key("Enter");
+    item.click();
+    await tick();
+    flushSync();
+    await frame();
+    expect(document.querySelector(".fcard")).not.toBeNull();
+    return menu;
+  }
+
+  /** Esc closes the card, and the sidebar drops the menu. */
+  function closeByEsc(menu: { closed: boolean }) {
+    key("Escape");
+    flushSync();
+    expect(menu.closed).toBe(true);
+    unmount(view!);
+    view = null;
+  }
+
+  it("give the focus back to the folder on Esc", async () => {
+    const menu = await openProps();
+    closeByEsc(menu);
+    expect(document.activeElement).toBe(menu.folderRow);
+  });
+
+  it("give the focus back to the folder on Esc after a click inside the card took it", async () => {
+    const menu = await openProps();
+    const details = [...document.querySelectorAll<HTMLElement>(".fcard button")].find((b) => b.textContent?.trim() === "Подробности")!;
+    details.focus();
+    details.click();
+    flushSync();
+    closeByEsc(menu);
+    expect(document.activeElement).toBe(menu.folderRow);
+  });
+});

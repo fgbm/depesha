@@ -88,9 +88,9 @@
     });
     return () => {
       cancelAnimationFrame(frame);
-      // A menu that closes holding the focus gives it back. Its DOM is gone by now, so the focus it
-      // held is on the body; a focus put on another control stays. A next step opened in place of
-      // the menu reads the focus only after this, so the focus comes back here from it too.
+      // A menu that closes holding the focus gives it back. Its DOM is gone by now, so the focus it held
+      // is on the body; a focus put on another control stays. A step opened in place of the menu reads
+      // `before` once its own box is bound, a pass after this teardown, so it reads the focus given back here.
       const now = document.activeElement;
       const held = !now || now === document.body || menu.contains(now);
       if (held && before?.isConnected) before.focus({ preventScroll: true });

@@ -184,6 +184,39 @@ describe("the fields of the letter", () => {
 
 });
 
+describe("the focus as the window opens", () => {
+  const frame = () => new Promise((r) => requestAnimationFrame(() => r(null)));
+
+  /** A list row holds the focus, as a menu gives it back there before the window it opened shows. */
+  function openFromRow(to: Addr[]) {
+    const row = document.createElement("button");
+    document.body.append(row);
+    row.focus();
+    const draft = emptyDraft({ name: "Me", email: "me@example.com" });
+    draft.to = to;
+    const id = app.compose.open({ account_id: "a", draft, draft_id: null });
+    const target = document.createElement("div");
+    document.body.append(target);
+    view = mount(Compose, { target, props: { c: app.compose.windows.find((w) => w.id === id)! } });
+    flushSync();
+    return row;
+  }
+
+  it("puts it into an empty «To» a frame after the window shows, wherever it is", async () => {
+    openFromRow([]);
+    await tick();
+    await frame();
+    expect(focused()).toBe("Кому:");
+  });
+
+  it("leaves «To» alone when it is filled", async () => {
+    openFromRow([{ name: "Иван", email: "ivan@example.com" }]);
+    await tick();
+    await frame();
+    expect(focused()).not.toBe("Кому:");
+  });
+});
+
 describe("the text area of a letter with dots", () => {
   it("is as tall as its text: the dots follow it at once, and it has no least height of its own", () => {
     const { target } = open(false, true);

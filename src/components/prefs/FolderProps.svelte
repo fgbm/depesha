@@ -101,9 +101,9 @@
     return `left:${left}px;top:${top}px`;
   }
 
-  // The focus goes back to what opened the card.
-  const back = focusBack();
-  onMount(() => back);
+  // The focus goes back to what opened the card. It is read once the card is mounted: the folder's
+  // menu gives the focus back to the folder in its teardown, after this script.
+  onMount(() => focusBack());
 
   /** Esc takes back the explainer first, the card next. */
   function onKey(e: KeyboardEvent) {

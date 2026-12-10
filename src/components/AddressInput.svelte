@@ -11,7 +11,6 @@
     label,
     name,
     value = $bindable(),
-    autofocus = false,
     card,
     trailing,
   }: {
@@ -19,7 +18,6 @@
     /** What the field is called for a screen reader: the label is a short mark. */
     name?: string;
     value: Addr[];
-    autofocus?: boolean;
     /** The person's card, opened by a click on the chip of an address (#66, frame 13). */
     card?: Snippet<[string]>;
     /** What stands at the end of the row: the links to «Cc» and «Bcc» beside «To» (#103). */
@@ -154,14 +152,12 @@
         <button onclick={() => value.splice(i, 1)} aria-label={t("remove")}>×</button>
       </span>
     {/each}
-    <!-- svelte-ignore a11y_autofocus -->
     <input
       bind:this={input}
       bind:value={text}
       oninput={onInput}
       onkeydown={onKey}
       onblur={() => setTimeout(() => text.trim() && commit(), 150)}
-      {autofocus}
       aria-label={name}
       spellcheck="false"
     />

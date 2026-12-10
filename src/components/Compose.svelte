@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { tick, untrack } from "svelte";
+  import { onMount, tick, untrack } from "svelte";
   import ChevronDown from "@lucide/svelte/icons/chevron-down";
   import Paperclip from "@lucide/svelte/icons/paperclip";
   import TriangleAlert from "@lucide/svelte/icons/triangle-alert";
@@ -169,6 +169,15 @@
     const frame = requestAnimationFrame(() => {
       document.querySelector<HTMLElement>(`[data-compose="${c.id}"] header [role="menuitemradio"][aria-checked="true"]`)?.focus({ preventScroll: true });
     });
+    return () => cancelAnimationFrame(frame);
+  });
+
+  // An empty «To» (a new letter, a forward) takes the focus a frame after the window shows, wherever
+  // the focus is then. Not `autofocus`: it acts only while the body holds the focus, and a list row
+  // holds it after «f» or once the row's menu gives it back.
+  onMount(() => {
+    if (c.draft.to.length) return;
+    const frame = requestAnimationFrame(() => toInput?.focus());
     return () => cancelAnimationFrame(frame);
   });
 
@@ -368,7 +377,7 @@
     <!-- The text keeps its least height (160 px): a window too low for the strips scrolls here. -->
     <div class="scroll">
       <div class="fields field-grid">
-        <AddressInput label={t("compose.label.to")} name={t("compose.fwd.to")} bind:value={c.draft.to} bind:this={toInput} autofocus={c.draft.to.length === 0} card={personCard}>
+        <AddressInput label={t("compose.label.to")} name={t("compose.fwd.to")} bind:value={c.draft.to} bind:this={toInput} card={personCard}>
           {#snippet trailing()}
             {#if !showCc}<button class="lnk quiet" onclick={() => void openPart("cc")}>{t("compose.fwd.cc")}</button>{/if}
             {#if !showBcc}<button class="lnk quiet" onclick={() => void openPart("bcc")}>{t("compose.bcc")}</button>{/if}
