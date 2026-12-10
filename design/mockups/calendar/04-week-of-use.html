@@ -1,0 +1,1329 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Календарь после первой недели, 0.9.1 (макет)</title>
+<style>
+.theme {
+  --paper: #f6f8fb; --paper-2: #edf1f6; --ink: #141a23; --muted: #5a6473; --line: #dce2ea; --hover: #e8eef6; --selected: #d7e3f2;
+  --accent: #1c4f8f; --accent-ink: #fff; --accent-text: #1c4f8f; --link: #1a5aa8; --bad: #a62a24; --ok: #1a6b45; --warn: #8a5300;
+  --side: #17222e; --side-2: #1e2b39; --side-ink: #d3dde8; --side-muted: #93a2b3; --side-badge: #2b3a4b;
+  color: var(--ink); font-size: 14px; line-height: 1.4; text-align: left;
+}
+body.night .theme {
+  --paper: #11151b; --paper-2: #171c24; --ink: #e2e8f0; --muted: #a5b0be; --line: #262e39; --hover: #1c232c; --selected: #32414d;
+  --accent: #2b62a6; --accent-text: #8ab4ea; --link: #8ab4ea; --bad: #e8796f; --ok: #5fb98a; --warn: #e0a83c; --side: #0d1218; --side-2: #141b23; --side-muted: #8fa0b2; --side-badge: #1f2a36;
+}
+* { box-sizing: border-box; }
+html, body { background: #cfc9be; }
+html:has(body.night), body.night { background: #8f8a80; }
+body { margin: 0; padding: 0 0 96px; color: #1d232b; font: 14px/1.5 system-ui, "Segoe UI", Roboto, "Noto Sans", Arial, sans-serif; -webkit-font-smoothing: antialiased; }
+.doc { width: 1180px; margin: 0 auto; }
+h1 { font-size: 26px; margin: 28px 0 6px; }
+h2.screen { font-size: 21px; margin: 48px 0 4px; padding-top: 18px; border-top: 2px solid #b5ae9f; }
+h3.q { font-size: 16px; margin: 18px 0 4px; }
+h3.q .n, h3.v .n { display: inline-block; background: #1f2a37; color: #fff; border-radius: 5px; padding: 0 8px; margin-right: 8px; font: 14px/22px ui-monospace, Consolas, monospace; }
+h3.v { font-size: 14px; margin: 14px 0 8px; display: flex; align-items: baseline; gap: 6px; flex-wrap: wrap; }
+h3.v .n { background: #fff; color: #1d232b; border: 1px solid #b5ae9f; }
+h3.v em { font-style: normal; font-weight: 400; color: #3c444e; font-size: 13px; }
+h3.v.rec .n { background: #2e7d4f; color: #fff; border-color: #2e7d4f; }
+h3.v.rec::after { content: "рекомендую"; font-size: 11px; color: #256a42; font-weight: 600; text-transform: uppercase; letter-spacing: .04em; }
+.lead, .ctx { max-width: 1000px; color: #3c444e; margin: 4px 0 10px; }
+.ctx { background: #ece8e1; border-radius: 8px; padding: 10px 14px; font-size: 13.5px; }
+.ctx b, .lead b, .note b { color: #1d232b; }
+.note { font-size: 13px; color: #3c444e; margin: 8px 0 0; max-width: 1000px; }
+.why { font-size: 13px; color: #1f4d33; margin: 6px 0 0; padding: 4px 10px; border-left: 3px solid #2e7d4f; background: #e3ecdf; border-radius: 0 6px 6px 0; max-width: 1000px; }
+.row2 { display: grid; grid-template-columns: repeat(2, 1fr); gap: 20px; align-items: start; }
+.row3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 20px; align-items: start; }
+.row2 > *, .row3 > * { min-width: 0; }
+.cap { font-size: 12.5px; font-weight: 600; color: #3c444e; margin: 10px 0 5px; }
+.ctl { position: sticky; top: 0; z-index: 60; display: flex; gap: 6px 16px; align-items: center; flex-wrap: wrap; background: #1f2a37; color: #d5dde6; border-radius: 0 0 8px 8px; padding: 8px 14px; font-size: 12.5px; }
+.ctl a { color: #d5dde6; margin-right: 10px; }
+.ctl button { font: inherit; font-size: 12px; color: #d5dde6; background: #263444; border: 1px solid #3a4a5e; border-radius: 5px; padding: 1px 8px; cursor: pointer; }
+.ctl button.on { background: #e6dbc6; color: #1d232b; border-color: #e6dbc6; }
+.qt { border-collapse: collapse; width: 100%; font-size: 13px; background: #f6f3ee; margin: 8px 0; }
+.qt th, .qt td { text-align: left; padding: 6px 10px; border-bottom: 1px solid #e0d9cc; vertical-align: top; }
+.qt th { background: #e7e1d6; }
+kbd { font: 11px ui-monospace, Consolas, monospace; border: 1px solid currentColor; border-radius: 4px; padding: 0 4px; opacity: .75; }
+.i { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; flex: none; }
+
+/* Окно программы в натуральную величину: боковая панель, верхняя строка, сетка недели (Grid.svelte). */
+.win { background: var(--paper); border: 1px solid var(--line); border-radius: 10px; overflow: hidden; box-shadow: 0 8px 26px rgba(0,0,0,.12); position: relative; }
+.app { display: grid; grid-template-columns: 248px minmax(0, 1fr); }
+.app.solo { grid-template-columns: minmax(0, 1fr); }
+.side { background: var(--side); color: var(--side-ink); display: flex; flex-direction: column; min-height: 0; overflow: hidden; }
+.brand { display: flex; align-items: center; gap: 8px; padding: 16px 14px 0 16px; }
+.logo { flex: none; width: 26px; height: 26px; border-radius: 50%; background: #c62f2a; color: #fff; display: grid; place-items: center; font: 700 14px/1 Georgia, "Times New Roman", serif; box-shadow: inset 0 0 0 2px #e9a29c; }
+.brand b { font-size: 18px; }
+.ver { font-size: 12px; color: var(--side-muted); }
+.fold { margin-left: auto; width: 26px; height: 22px; border: 1px solid #3a4a5e; border-radius: 5px; display: grid; place-items: center; color: var(--side-muted); }
+.write { margin: 15px 14px 14px; height: 35px; flex: none; border-radius: 6px; background: var(--accent); color: #fff; display: flex; align-items: center; justify-content: center; gap: 7px; }
+.write .i { width: 15px; height: 15px; }
+.sl { flex: 1; min-height: 0; overflow: hidden; }
+.si { display: flex; align-items: center; gap: 10px; height: 29px; padding: 0 16px; white-space: nowrap; }
+.si .i { width: 16px; height: 16px; }
+.si.on { background: var(--side-2); }
+.si .n { margin-left: auto; min-width: 20px; height: 17px; padding: 0 6px; border-radius: 9px; background: var(--side-badge); font-size: 12px; display: grid; place-items: center; }
+.sh { display: flex; align-items: center; gap: 8px; padding: 18px 16px 5px; font-size: 12.5px; font-weight: 600; color: var(--side-muted); }
+.sfoot { display: flex; align-items: center; gap: 9px; padding: 10px 16px 14px; color: var(--side-muted); flex: none; }
+.sfoot .i { width: 15px; height: 15px; }
+.sfoot .sp { flex: 1; }
+.main { display: flex; flex-direction: column; min-width: 0; min-height: 0; position: relative; }
+.bar { flex: none; display: flex; align-items: center; gap: 6px; height: 50px; padding: 0 0 0 18px; }
+.bar h2 { margin: 0 auto 0 4px; font-size: 16px; font-weight: 700; white-space: nowrap; }
+.wc { display: flex; align-items: center; margin-left: 10px; color: var(--muted); font-size: 14px; }
+.wc span { width: 44px; text-align: center; }
+.b { font: inherit; font-size: 14px; display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 11px; border: 1px solid var(--line); border-radius: 6px; background: var(--paper); color: var(--ink); white-space: nowrap; line-height: 1.3; }
+.b.dim { opacity: .5; }
+.b.ico { width: 28px; padding: 0; justify-content: center; }
+.b.on { background: var(--selected); border-color: color-mix(in srgb, var(--link) 45%, var(--line)); }
+.b.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
+.b.ghost { border-color: transparent; background: transparent; }
+.b.small { height: 24px; font-size: 12px; padding: 0 9px; gap: 5px; }
+.b .cnt { color: var(--muted); font-size: 12.5px; }
+.b .i { width: 14px; height: 14px; }
+.gap6 { width: 6px; flex: none; }
+.sp { flex: 1; }
+.dot { flex: none; display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--c); }
+.dot.hollow { background: transparent; box-shadow: inset 0 0 0 1.5px var(--c); }
+.cc { --c: var(--l); }
+body.night .cc { --c: var(--d); }
+
+.cg { display: flex; flex-direction: column; min-width: 0; min-height: 0; border-top: 1px solid var(--line); }
+.cg .hd, .cg .ad, .cg .bd { display: grid; grid-template-columns: 78px repeat(var(--days), minmax(0, 1fr)) 8px; }
+.cg .hd { height: 30px; border-bottom: 1px solid var(--line); flex: none; }
+.cg .hd > div { padding: 6px 8px; font-size: 12.5px; font-weight: 600; white-space: nowrap; overflow: hidden; border-left: 1px solid var(--line); }
+.cg .hd > div:first-child { border-left: none; }
+.cg .hd .today { color: var(--accent-text); }
+.cg .hd .off { color: var(--muted); font-weight: 400; }
+.cg .ad { height: 28px; border-bottom: 1px solid var(--line); flex: none; }
+.cg .ad > div { border-left: 1px solid var(--line); padding: 3px 4px 0 0; min-width: 0; overflow: hidden; }
+.cg .ad > .lab { border-left: none; font-size: 11px; color: var(--muted); text-align: right; padding: 7px 12px 0 0; white-space: nowrap; }
+.cg .ad > .offd { background: var(--paper-2); }
+.cg .ad .ev { position: static; display: block; height: 20px; padding: 1px 6px; white-space: nowrap; text-overflow: ellipsis; }
+.cg .ad .ev b { display: inline; }
+.cg .bd { position: relative; overflow: hidden; flex: none; }
+.cg .bd > .col { position: relative; border-left: 1px solid var(--line); min-width: 0; }
+.cg .bd > .gut { position: relative; border-left: 1px solid var(--line); }
+.cg .hd > .gut, .cg .ad > .gut { padding: 0; }
+.thumb { position: absolute; left: 1px; width: 5px; border-radius: 3px; background: color-mix(in srgb, var(--muted) 45%, transparent); }
+.axis { position: relative; }
+.axis span { position: absolute; right: 12px; transform: translateY(-50%); font-size: 11px; color: var(--muted); }
+.lines { position: absolute; left: 78px; right: 8px; top: 0; bottom: 0; z-index: 1; pointer-events: none; }
+.lines div { position: absolute; left: 0; right: 0; border-top: 1px solid color-mix(in srgb, var(--line) 70%, transparent); }
+.shd { position: absolute; left: 0; right: 0; background: var(--paper-2); }
+.now { position: absolute; left: -1px; right: 0; height: 0; border-top: 2px solid var(--bad); z-index: 3; }
+.now::before { content: ""; position: absolute; left: -5px; top: -6px; width: 10px; height: 10px; border-radius: 50%; background: var(--bad); }
+.ev { position: absolute; left: 0; right: 4px; z-index: 2; padding: 2px 6px; border-radius: 6px; border-left: 3px solid var(--c); background: color-mix(in srgb, var(--c) 15%, var(--paper)); font-size: 12px; line-height: 1.3; overflow: hidden; }
+.ev b, .ev small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ev b { font-weight: 600; }
+.ev small { color: var(--muted); font-size: 11px; }
+.ev.short { white-space: nowrap; text-overflow: ellipsis; }
+.ev.short b, .ev.short small { display: inline; }
+.ev.ask { border: 1.5px dashed var(--c); background: var(--paper); }
+.ev.pale { border-left-color: color-mix(in srgb, var(--c) 40%, var(--paper)); background: color-mix(in srgb, var(--c) 6%, var(--paper)); color: var(--muted); }
+.ev.pale b { text-decoration: line-through; }
+.ev.sel { box-shadow: 0 0 0 2px var(--c); }
+.split { display: grid; min-height: 0; }
+.split > .cg { border-top: 1px solid var(--line); }
+
+/* Список календарей: окно у кнопки (1.1 А), колонка (1.1 Б), легенда (1.1 В). */
+.anch { position: relative; display: inline-flex; z-index: 20; }
+.menu { background: var(--paper); border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 10px 28px rgba(0,0,0,.22); padding: 4px; }
+.anch > .menu { position: absolute; top: 36px; right: 0; width: 272px; }
+.mg { display: flex; align-items: center; gap: 7px; padding: 9px 9px 3px; font-size: 12px; font-weight: 600; color: var(--muted); white-space: nowrap; }
+.mg:first-child { padding-top: 5px; }
+.mg .k { font-weight: 400; }
+.mi { display: flex; align-items: center; gap: 9px; padding: 5px 9px; border-radius: 5px; font-size: 13px; white-space: nowrap; }
+.mi .k { color: var(--muted); font-size: 12px; }
+.mi.cur { background: var(--selected); }
+.mi .kk { margin-left: auto; color: var(--muted); font-size: 12px; }
+.ck { flex: none; width: 15px; height: 15px; border: 1.5px solid var(--muted); border-radius: 3px; display: grid; place-items: center; }
+.ck.on { background: var(--accent); border-color: var(--accent); color: #fff; }
+.ck .i { width: 11px; height: 11px; stroke-width: 3; }
+.ccol { background: var(--paper); border-right: 1px solid var(--line); border-top: 1px solid var(--line); padding: 8px 6px; overflow: hidden; min-width: 0; }
+.ccol .ch { padding: 2px 9px 4px; font-size: 11px; font-weight: 700; letter-spacing: .05em; text-transform: uppercase; color: var(--muted); }
+.ccol .mi { padding: 5px 8px; }
+.ccol .mg { padding: 10px 8px 3px; }
+.lg { flex: none; display: flex; align-items: center; flex-wrap: wrap; gap: 2px; height: 30px; padding: 0 14px 4px 18px; font-size: 12.5px; }
+.lg .lgb { color: var(--muted); margin: 0 3px 0 14px; }
+.lg .lgb:first-child { margin-left: 0; }
+.chip { display: inline-flex; align-items: center; gap: 6px; padding: 2px 7px; border-radius: 5px; white-space: nowrap; }
+.chip.off { color: var(--muted); text-decoration: line-through; }
+.chip.cur { background: var(--selected); }
+
+/* Карточка встречи — та же, что в письме (MeetingCard.svelte). */
+.pc { position: absolute; z-index: 5; width: max-content; min-width: 298px; max-width: 380px; border-radius: 6px; background: var(--paper); box-shadow: 0 14px 36px rgba(0,0,0,.28); }
+.pc.static { position: relative; z-index: auto; }
+.cal { padding: 9px 12px 10px 10px; border: 1px solid color-mix(in srgb, var(--accent) 25%, var(--line)); border-left: 3px solid var(--accent); border-radius: 6px; background: color-mix(in srgb, var(--accent) 7%, var(--paper)); }
+.cal.off { border-color: color-mix(in srgb, var(--bad) 38%, var(--line)); border-left-color: var(--bad); background: color-mix(in srgb, var(--bad) 6%, var(--paper)); }
+.cal-h { display: flex; align-items: center; gap: 8px; margin: 0 0 3px; font-size: 10.5px; font-weight: 700; letter-spacing: .05em; text-transform: uppercase; color: var(--muted); min-height: 15px; }
+.cal-h .b { text-transform: none; letter-spacing: 0; font-weight: 400; color: var(--ink); }
+.cal-t { font-size: 14px; font-weight: 600; line-height: 1.35; }
+.cal.off .cal-t { color: var(--muted); }
+.cr { display: flex; gap: 7px; align-items: baseline; margin-top: 4px; font-size: 13px; line-height: 1.4; }
+.cr > .i { color: var(--muted); align-self: center; }
+.cr.strong { font-weight: 600; }
+.cr.bad, .cr.bad > .i { color: var(--bad); }
+.cr.struck { color: var(--muted); text-decoration: line-through; text-decoration-thickness: 1px; }
+.cal-d { margin-top: 8px; padding-top: 7px; border-top: 1px solid color-mix(in srgb, var(--accent) 18%, var(--line)); font-size: 12.5px; line-height: 1.5; }
+.cal-d p { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.ln { color: var(--link); text-decoration: underline; text-underline-offset: 2px; }
+.more, .lnk { font-size: 12px; color: var(--link); }
+.more { display: inline-block; margin-top: 4px; }
+.cal-a { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-top: 9px; }
+.cal-a .b { font-size: 13px; }
+.you { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; font-weight: 600; }
+.you .i { color: var(--ok); }
+.pill { display: inline-flex; align-items: center; height: 18px; padding: 0 7px; border-radius: 9px; font-size: 10.5px; font-weight: 700; letter-spacing: .03em; text-transform: uppercase; }
+.pill.bad { background: color-mix(in srgb, var(--bad) 16%, var(--paper)); color: var(--bad); }
+.cut { color: var(--muted); font-size: 12.5px; display: inline-flex; align-items: center; gap: 6px; }
+
+/* Тост (Dock.svelte) и системное уведомление; вид уведомления задаёт система, рисунок условный. */
+.toast { position: absolute; right: 16px; bottom: 16px; z-index: 30; display: flex; align-items: center; gap: 8px; max-width: 440px; background: var(--side); color: var(--side-ink); border-radius: 8px; padding: 10px 8px 10px 14px; box-shadow: 0 8px 24px rgba(0,0,0,.25); line-height: 1.4; font-size: 14px; }
+.toast .act { text-decoration: underline; text-underline-offset: 3px; font-weight: 600; padding: 0 6px; white-space: nowrap; }
+.toast .x { color: var(--side-muted); padding: 0 6px; font-size: 16px; }
+.os { width: 364px; background: #2b2f36; color: #eef1f5; border-radius: 10px; padding: 10px 14px 12px; font-size: 13px; line-height: 1.4; box-shadow: 0 10px 28px rgba(0,0,0,.3); border: 1px solid #3c424c; }
+.os .osh { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; font-size: 12px; color: #b8c0cc; }
+.os .osh .logo { width: 16px; height: 16px; font-size: 9px; box-shadow: none; }
+.os .osb { display: flex; gap: 6px; margin-top: 10px; }
+.os .osb span { flex: 1; text-align: center; background: #3c434e; border-radius: 5px; padding: 5px 10px; font-size: 12.5px; }
+
+/* Письмо в читалке (5.1). */
+.rd { padding: 16px 22px 18px; font-size: 14px; }
+.rd .subj { font-size: 17px; font-weight: 700; margin: 0 0 12px; line-height: 1.3; }
+.rd .hdr { display: flex; align-items: center; gap: 9px; }
+.av { flex: none; width: 32px; height: 32px; border-radius: 50%; display: grid; place-items: center; font-size: 12px; font-weight: 700; color: #fff; background: #6b5a8e; }
+.who { min-width: 0; line-height: 1.3; }
+.who b { display: block; font-size: 13px; }
+.who small { font-size: 12px; color: var(--muted); }
+.rd .date { margin-left: auto; font-size: 12px; color: var(--muted); white-space: nowrap; }
+.rd .cal { margin: 14px 0 0; }
+.rd .letter { margin: 14px 0 0; font-size: 13.5px; }
+
+/* Настройки: фрагмент страницы «Отложить и ждать». */
+.frag { padding: 6px 24px 8px; }
+.psec { max-width: 680px; margin: 0; }
+.psec > h4 { margin: 0 0 4px; padding: 6px 0 6px; border-bottom: 1px solid var(--line); font-size: 15px; font-weight: 600; }
+.rw { display: grid; grid-template-columns: 250px minmax(0, 1fr); gap: 16px; align-items: start; min-height: 44px; padding: 9px 0; }
+.rw .h { margin-top: 2px; font-size: 12px; line-height: 1.45; color: var(--muted); }
+.rw .h mark { background: color-mix(in srgb, var(--warn) 22%, transparent); color: inherit; border-radius: 3px; padding: 0 2px; }
+.in { display: inline-flex; align-items: center; justify-content: center; height: 30px; width: 76px; border: 1px solid var(--line); border-radius: 6px; background: var(--paper); font-size: 13px; }
+.days { display: flex; gap: 4px; }
+.days span { width: 34px; height: 28px; display: grid; place-items: center; border: 1px solid var(--line); border-radius: 6px; background: var(--paper); color: var(--muted); font-size: 12.5px; }
+.days span.on { background: var(--selected); color: var(--ink); border-color: color-mix(in srgb, var(--link) 50%, var(--line)); font-weight: 600; }
+
+/* Страница Google в браузере: не наша, рисунок условный, цвета свои в любой теме. */
+.brw { border: 1px solid #c9ced6; border-radius: 8px; overflow: hidden; background: #fff; color: #202124; font-size: 13px; box-shadow: 0 8px 26px rgba(0,0,0,.12); }
+.brw .u { display: flex; gap: 8px; align-items: center; background: #eceff3; padding: 6px 10px; font-size: 12px; color: #5f6368; }
+.brw .u i { display: inline-block; width: 9px; height: 9px; border-radius: 50%; background: #c4c8ce; }
+.brw .u span { flex: 1; margin-left: 6px; background: #fff; border-radius: 10px; padding: 1px 10px; }
+.brw .bd2 { padding: 16px 20px 18px; }
+.brw .gl { font-size: 18px; font-weight: 600; color: #5f6368; margin-bottom: 10px; }
+.brw .pm { display: flex; gap: 8px; align-items: center; margin: 12px 0; padding: 8px 10px; border: 1px solid #dadce0; border-radius: 6px; }
+.brw .ba { display: flex; justify-content: flex-end; gap: 8px; }
+.brw .ba span { padding: 5px 14px; border-radius: 16px; border: 1px solid #dadce0; color: #1a73e8; }
+.brw .ba span.pri { background: #1a73e8; border-color: #1a73e8; color: #fff; }
+</style>
+</head>
+<body>
+<div class="ctl"><span><button data-theme-btn="light" class="on">Светлая</button> <button data-theme-btn="night">Тёмная</button></span><span><a href="#s1">1 Календари</a><a href="#s2">2 Рабочие часы</a><a href="#s3">3 Карточка</a><a href="#s4">4 Напоминание</a><a href="#s5">5 Отменённые</a><a href="#q">Вопросы</a></span></div>
+<div class="doc">
+<h1>Календарь после первой недели</h1>
+<p class="lead">Выпуск 0.9.1: четыре замечания к 0.9.0, на каждое — экран с вариантами. Ответ — строкой «1.1 А, 2.1 В, …» или в панели «Ответы» справа.</p>
+<div class="ctx"><b>Ваши слова.</b> «На странице календаря надо иметь возможность включать/выключать календари, может доступ к этому иметь через специальную кнопку, нужно покрутить подумать» · «Всплывающие сообщения не содержат кнопки подключения к видеоконференции (если такая есть) и нет тела события» · «Нельзя удалить отменённые события» · «Нет отображения рабочих часов, увеличения и прокрутки (например если я хочу сосредоточиться на рабочих часах и ±1 час)».</div>
+<div class="ctx"><b>Без вопросов.</b> Рабочее время сетка берёт из настроек «Начало дня», «Начало вечера» и «Рабочие дни» — тех же, что у «Отложить». Нерабочие часы и дни затенены на всех рисунках. Сетка открывается за час до начала рабочего дня. Окна нарисованы в натуральную величину. Люди, встречи и адреса вымышлены.</div>
+
+<h2 class="screen" id="s1">Экран 1. Календари на странице</h2>
+<p class="lead">Сейчас галочки календарей есть только в настройках: Плагины → Календарь → «Календари ящиков». На странице — та же настройка: галочка, снятая здесь, снята и там. Скрытый календарь, как и сейчас, не напоминает о встречах и не попадает в накладку в письме. На рисунках скрыт календарь «Праздники в России», поэтому в субботу нет «Дня Конституции».</p>
+<h3 class="q" data-q="1.1"><span class="n">1.1</span>Где включать и выключать календари на странице</h3>
+<h3 data-q="1.1" data-variant="А" class="v rec"><span class="n">А</span><em>кнопка «Календари» в верхней строке, рядом с «Сегодня»: окно со списком ящиков и их календарей</em></h3>
+<div id="v11a"></div>
+<p class="note"><kbd>v</kbd> (на русской раскладке <kbd>м</kbd>) открывает окно: <kbd>↑</kbd> <kbd>↓</kbd> — по календарям, пробел ставит и снимает галочку, <kbd>Esc</kbd> закрывает окно и возвращает фокус туда, откуда его открыли: к кнопке или к встрече в сетке. Окно висит у кнопки и при вызове клавишей: оно про всю страницу, а не про встречу под курсором. На кнопке — сколько календарей скрыто; когда скрытых нет, на ней только «Календари». Клавиша <kbd>v</kbd> не занята ни ядром, ни плагинами; её можно сменить в «Клавишах».</p>
+<p class="why">Сетка остаётся во всю ширину; календари включают редко, а число скрытых на кнопке не даёт о них забыть.</p>
+<h3 data-q="1.1" data-variant="Б" class="v"><span class="n">Б</span><em>колонка «Календари» слева от сетки, как в Outlook и Google; кнопка в верхней строке сворачивает её, положение запоминается</em></h3>
+<div id="v11b"></div>
+<p class="note">Колонка забирает у сетки 200 px: в этом окне день сужается со 121 до 92 px, и названия встреч обрезаются раньше. Кнопка слева от даты и <kbd>v</kbd> сворачивают и разворачивают колонку; развёрнутая по <kbd>v</kbd> получает фокус: <kbd>↑</kbd> <kbd>↓</kbd>, пробел, <kbd>Esc</kbd> — обратно в сетку.</p>
+<h3 data-q="1.1" data-variant="В" class="v"><span class="n">В</span><em>легенда-переключатель: строка под заголовком, у каждого календаря его цвет и имя; щелчок прячет календарь или показывает снова</em></h3>
+<div id="v11c"></div>
+<p class="note">Как легенда в понравившемся образце недели: сразу видно, какой оттенок какому календарю. Строка всегда занимает 30 px высоты; у кого много календарей, она переносится на вторую. <kbd>v</kbd> ставит фокус на первый календарь, <kbd>←</kbd> <kbd>→</kbd> — по ним, пробел, <kbd>Esc</kbd> — обратно в сетку.</p>
+
+<h2 class="screen" id="s2">Экран 2. Рабочее время, масштаб, прокрутка</h2>
+<p class="lead">Рабочее время — от «Начала дня» до «Начала вечера» в «Рабочие дни»; у вас 9:00–18:00, понедельник — пятница. Всё вне его затенено. Сетка открывается с 8:00, за час до начала дня (сейчас — с 9:00). Подписи этих настроек называют и календарь: смена «Начала дня» не меняет сетку втихую.</p>
+<div class="cap">Настройки → Отложить и ждать: раздел «Время для отложенных писем» становится «Рабочим временем», в подсказках — календарь</div>
+<div id="v2set"></div>
+<h3 class="q" data-q="2.1"><span class="n">2.1</span>Как увеличить сетку и сосредоточиться на рабочих часах</h3>
+<h3 data-q="2.1" data-variant="А" class="v"><span class="n">А</span><em>масштаб «− 100% +» в верхней строке, Ctrl+колесо над сеткой, Ctrl+− и Ctrl+=; масштаб запоминается</em></h3>
+<div class="cap">Как открывается: 100%, час — 48 px, с 8:00</div>
+<div id="v21a"></div>
+<div class="cap">После Ctrl+колеса вверх: 150%, час — 72 px</div>
+<div id="v21a2"></div>
+<p class="note">Как в просмотре PDF: «−», посередине масштаб, «+». Щелчок по «100%» или <kbd>Ctrl+0</kbd> возвращает 100%. Шаги: 75, 100, 125, 150, 200%. Сетка по-прежнему прокручивается на весь день. Рабочие часы во весь экран — только подбором масштаба руками.</p>
+<h3 data-q="2.1" data-variant="Б" class="v"><span class="n">Б</span><em>переключатель «Рабочие часы»: включён — рабочий день ±1 час вписан в окно; выключен — весь день, как сейчас</em></h3>
+<div class="cap">Включён: 8:00–19:00 во всю высоту, час — 68 px</div>
+<div id="v21b"></div>
+<p class="note">В окне высотой 860 px час растёт с 48 до 68 px. Встречи до 8:00 и после 19:00 остаются в сетке: к ним прокручивают (созвон в 7:30 в четверг виден краем). <kbd>Ctrl+0</kbd> включает и выключает. Окно сменило размер — часы вписываются заново. Выключен — сетка как на первом рисунке А, без кнопок масштаба. Свободного масштаба нет.</p>
+<h3 data-q="2.1" data-variant="В" class="v rec"><span class="n">В</span><em>оба: «− Рабочие часы +» — середина вписывает рабочий день ±1 час, «−» и «+» и Ctrl+колесо меняют масштаб от него</em></h3>
+<div class="cap">Середина нажата: сетка как в Б</div>
+<div id="v21c"></div>
+<div class="cap">После «+»: середина отжата, час — 85 px; дальше как в А</div>
+<div id="v21c2"></div>
+<p class="note">Нажатая середина — то же, что Б. «−», «+» или Ctrl+колесо отжимают её и дальше работают как в А. <kbd>Ctrl+0</kbd> — снова рабочие часы. Что выбрано, запоминается. Первое открытие — как в А, со 100% и с 8:00.</p>
+<p class="why">Одна кнопка даёт ваши «рабочие часы ±1 час», а «−» и «+» — увеличение, о котором вы писали; устроено как в просмотре PDF: «−», середина вписывает, «+».</p>
+
+<h2 class="screen" id="s3">Экран 3. Карточка встречи</h2>
+<p class="lead">Карточка в сетке — та же, что в письме (02, 4.1 А). В письме кнопка «Подключиться» и описание уже есть, а в сетку они не доходят: календарь не отдаёт их карточке. Ссылку ищем в поле онлайн-встречи (Exchange, Google), в месте и в описании: Teams, Zoom, Яндекс Телемост, Google Meet, Контур.Толк, Jitsi, SberJazz. Ссылка в карточке спрашивает, открыть ли её, как любая ссылка в программе.</p>
+<div class="cap">Встреча без ссылки и без описания — во всех вариантах так: лишних строк нет</div>
+<div id="v3ctx"></div>
+<h3 class="q" data-q="3.1"><span class="n">3.1</span>Где стоит «Подключиться»</h3>
+<p class="lead">Встреча в Teams с описанием в шесть строк, вы её приняли. Описание везде свёрнуто, как в 3.2 А.</p>
+<div class="row3">
+<div><h3 data-q="3.1" data-variant="А" class="v rec"><span class="n">А</span><em>своей строкой под местом, с камерой — как в карточке письма сейчас</em></h3><div id="v31a"></div>
+<p class="note">Ничего нового: та же строка, что в письме, и карточки письма и сетки не расходятся.</p>
+<p class="why">Карточка одна на письмо и сетку, и кнопка стоит там, где вы её уже видели.</p></div>
+<div><h3 data-q="3.1" data-variant="Б" class="v"><span class="n">Б</span><em>в строке заголовка карточки, справа</em></h3><div id="v31b"></div>
+<p class="note">Видна первой. Карточка одна, поэтому в письме кнопка переезжает туда же.</p></div>
+<div><h3 data-q="3.1" data-variant="В" class="v"><span class="n">В</span><em>первой в нижней строке, рядом с ответом</em></h3><div id="v31c"></div>
+<div class="cap">Пока на приглашение не ответили, в строке четыре кнопки, и она переносится</div><div id="v31c2"></div></div>
+</div>
+<h3 class="q" data-q="3.2"><span class="n">3.2</span>Описание встречи</h3>
+<div class="row3">
+<div><h3 data-q="3.2" data-variant="А" class="v rec"><span class="n">А</span><em>первые три строки и «Ещё», как в письме; ссылки в тексте нажимаются</em></h3>
+<div class="cap">Свёрнуто</div><div id="v32a"></div>
+<p class="note">«Ещё» раскрывает всё, «Свернуть» — обратно; с клавиатуры — <kbd>Tab</kbd> до «Ещё» и <kbd>Enter</kbd>.</p>
+<p class="why">Карточка остаётся короткой рядом со встречей, а весь текст — в одно нажатие.</p></div>
+<div><h3 class="v"><em>А, после «Ещё»</em></h3>
+<div class="cap">Раскрыто</div><div id="v32a2"></div></div>
+<div><h3 data-q="3.2" data-variant="Б" class="v"><span class="n">Б</span><em>всё описание сразу</em></h3>
+<div class="cap">Всегда так</div><div id="v32b"></div>
+<p class="note">Раскрывать ничего не надо, но длинное описание растягивает карточку до высоты окна, дальше она прокручивается. У Teams в конце описания часто идёт блок с номером собрания и кодом — он тоже виден целиком.</p></div>
+</div>
+
+<h2 class="screen" id="s4">Экран 4. Напоминание</h2>
+<p class="lead">За 10 минут до встречи (срок — в настройках плагина) приходит тост, если окно Депеши впереди, или системное уведомление, если нет. Сейчас в тосте одно действие, «Открыть»: оно открывает календарь.</p>
+<h3 class="q" data-q="4.1"><span class="n">4.1</span>Где «Подключиться» в напоминании</h3>
+<div class="row2">
+<div><h3 data-q="4.1" data-variant="А" class="v rec"><span class="n">А</span><em>вместо «Открыть», если у встречи есть ссылка</em></h3>
+<div class="cap">Тост</div><div id="v41a"></div>
+<div class="cap">Системное уведомление</div><div id="v41a2"></div>
+<p class="note">Тост остаётся с одним действием, как все тосты программы. В системном уведомлении — кнопка «Подключиться», а щелчок по самому уведомлению, как и сейчас, выводит окно Депеши.</p>
+<p class="why">За 10 минут до видеовстречи нужно одно действие — подключиться; календарь открывается из боковой панели.</p></div>
+<div><h3 data-q="4.1" data-variant="Б" class="v"><span class="n">Б</span><em>рядом с «Открыть»</em></h3>
+<div class="cap">Тост</div><div id="v41b"></div>
+<div class="cap">Системное уведомление</div><div id="v41b2"></div>
+<p class="note">Тосту нужны два действия. Договор плагинов даёт тосту одно, и его придётся расширить.</p></div>
+</div>
+<div class="cap">В обоих вариантах: встреча без ссылки — тост как сейчас</div>
+<div id="v41c"></div>
+<p class="note"><b>В обоих вариантах.</b> Тост живёт 15 секунд, как и сейчас: к началу встречи его уже нет, тогда подключаются из карточки в сетке. Кнопка в системном уведомлении будет на Windows и Linux; на macOS уведомление остаётся простым, как сейчас.</p>
+
+<h2 class="screen" id="s5">Экран 5. Отменённая встреча</h2>
+<p class="lead">Отменённая встреча остаётся в сетке бледной и зачёркнутой, пока её не удалят. Сейчас Депеша не узнаёт отмену из Exchange: встреча с «Canceled:» в названии выглядит как приглашение без ответа, и карточка пишет «Приглашение» (ваш снимок). Будет как в письме: «Встреча» с пометкой «Отменена», без слова «Canceled:» в названии.</p>
+<div class="cap">Сейчас, 0.9.0</div><div id="v5now"></div>
+<div class="cap">Будет</div><div id="v5new"></div>
+<p class="note"><kbd>Delete</kbd> или <kbd>#</kbd> на отменённой встрече в сетке — то же, что «Удалить из календаря», как удаление письма. На других встречах клавиша ничего не делает. Exchange и Яндекс удалить встречу могут: доступа, который у Депеши уже есть, хватает.</p>
+<div class="cap">После удаления</div>
+<div id="v5after"></div>
+<p class="note">Встреча уходит из сетки сразу, а с сервера — когда тост закроется; до этого «Отменить» или <kbd>z</kbd> возвращают её, как удалённое письмо.</p>
+<h3 class="q" data-q="5.1"><span class="n">5.1</span>Где ещё «Удалить из календаря»</h3>
+<div class="row2">
+<div><h3 data-q="5.1" data-variant="А" class="v"><span class="n">А</span><em>только в карточке в сетке; в письме об отмене всё как сейчас</em></h3><div id="v51a"></div>
+<p class="note">Письмо об отмене пришло — встречу удаляют в календаре.</p></div>
+<div><h3 data-q="5.1" data-variant="Б" class="v rec"><span class="n">Б</span><em>и в письме об отмене: та же карточка, та же кнопка; письмо остаётся на месте</em></h3><div id="v51b"></div>
+<p class="note">В письме <kbd>Delete</kbd> по-прежнему удаляет само письмо, поэтому у кнопки в письме клавиши нет. После удаления на месте кнопки — строка «Удалена из календаря».</p>
+<p class="why">Письмо об отмене приходит первым: встречу можно убрать, не уходя из почты.</p></div>
+</div>
+<h3 class="q" data-q="5.2"><span class="n">5.2</span>Google: удалять ли отменённые встречи (решаете вы, рекомендации нет)</h3>
+<p class="lead">Сейчас Депеша просит у Google только чтение календаря. Удалить встречу можно только с доступом на изменение. Этот доступ шире: Google покажет его в списке разрешений, и всем, кто уже подключил календарь Google, придётся разрешить ещё раз.</p>
+<div class="row2">
+<div><h3 data-q="5.2" data-variant="А" class="v"><span class="n">А</span><em>просить доступ на изменение: при первом удалении Google ещё раз спросит в браузере</em></h3><div id="v52a"></div>
+<div class="cap">Браузер: страница Google</div><div id="v52a2"></div>
+<p class="note">Страница Google, не наша: рисунок условный. Отказ в браузере оставляет встречу на месте.</p></div>
+<div><h3 data-q="5.2" data-variant="Б" class="v"><span class="n">Б</span><em>не просить: у встреч Google кнопки нет</em></h3><div id="v52b"></div>
+<p class="note">Отменённая встреча Google остаётся бледной в сетке, пока её не удалят в самом Google.</p></div>
+</div>
+
+<h2 class="screen" id="q">Открытые вопросы</h2>
+<table class="qt"><tr><th></th><th>Вопрос</th><th>Варианты</th><th>Рекомендую</th></tr>
+<tr data-q="1.1" data-q-title="Календари на странице" data-variants="А,Б,В" data-recommended="А"><td>1.1</td><td>Где включать и выключать календари</td><td>А кнопка «Календари» у «Сегодня» и окно со списком · Б колонка слева от сетки · В легенда-переключатель под заголовком</td><td>А</td></tr>
+<tr data-q="2.1" data-q-title="Масштаб и рабочие часы" data-variants="А,Б,В" data-recommended="В"><td>2.1</td><td>Как увеличить сетку и сосредоточиться на рабочих часах</td><td>А «− 100% +» · Б переключатель «Рабочие часы» · В оба: «− Рабочие часы +»</td><td>В</td></tr>
+<tr data-q="3.1" data-q-title="«Подключиться» в карточке" data-variants="А,Б,В" data-recommended="А"><td>3.1</td><td>Где стоит «Подключиться»</td><td>А строкой под местом, как в письме · Б в заголовке карточки · В в нижней строке с ответом</td><td>А</td></tr>
+<tr data-q="3.2" data-q-title="Описание встречи" data-variants="А,Б" data-recommended="А"><td>3.2</td><td>Описание в карточке</td><td>А три строки и «Ещё» · Б всё сразу</td><td>А</td></tr>
+<tr data-q="4.1" data-q-title="«Подключиться» в напоминании" data-variants="А,Б" data-recommended="А"><td>4.1</td><td>Где «Подключиться» в тосте и уведомлении</td><td>А вместо «Открыть» · Б рядом с «Открыть»</td><td>А</td></tr>
+<tr data-q="5.1" data-q-title="Где удалять отменённую" data-variants="А,Б" data-recommended="Б"><td>5.1</td><td>Где ещё «Удалить из календаря»</td><td>А только в сетке · Б и в письме об отмене</td><td>Б</td></tr>
+<tr data-q="5.2" data-q-title="Google: удалять ли отменённые" data-variants="А,Б"><td>5.2</td><td>Просить ли у Google доступ на изменение</td><td>А просить при первом удалении · Б не просить, у Google кнопки нет</td><td>решаете вы</td></tr>
+</table>
+</div>
+<script>
+(function () {
+  "use strict";
+  var svg = function (d) { return '<svg class="i" viewBox="0 0 24 24" aria-hidden="true">' + d + "</svg>"; };
+  var I = {
+    inboxes: svg('<path d="M22 12h-6l-2 3h-4l-2-3H2"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/>'),
+    inbox: svg('<path d="M22 12h-6l-2 3h-4l-2-3H2"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/>'),
+    mail: svg('<rect width="20" height="16" x="2" y="4" rx="2"/><path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7"/>'),
+    flag: svg('<path d="M4 15s1-1 4-1 5 2 8 2 4-1 4-1V3s-1 1-4 1-5-2-8-2-4 1-4 1z"/><path d="M4 22v-7"/>'),
+    drafts: svg('<path d="M12.5 22H18a2 2 0 0 0 2-2V7l-5-5H6a2 2 0 0 0-2 2v9.5"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/><path d="M13.4 15.6a1 1 0 1 0-3-3l-5 5a2 2 0 0 0-.5.9l-.8 2.9.6.6 2.9-.8a2 2 0 0 0 .9-.5z"/>'),
+    users: svg('<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75"/>'),
+    cal: svg('<rect width="18" height="18" x="3" y="4" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/>'),
+    alarm: svg('<circle cx="12" cy="13" r="8"/><path d="M12 9v4l2 2M5 3 2 6M22 6l-3-3"/>'),
+    send: svg('<path d="M14.5 21.7a.5.5 0 0 0 .9 0l6.5-19a.5.5 0 0 0-.6-.6l-19 6.5a.5.5 0 0 0 0 .9l7.9 3.2a2 2 0 0 1 1.1 1.1z"/><path d="m21.85 2.15-10.94 10.94"/>'),
+    archive: svg('<rect width="20" height="5" x="2" y="3" rx="1"/><path d="M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8M10 12h4"/>'),
+    trash: svg('<path d="M3 6h18M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/>'),
+    gear: svg('<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>'),
+    bell: svg('<path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/>'),
+    act: svg('<path d="M22 12h-4l-3 9L9 3l-3 9H2"/>'),
+    pen: svg('<path d="M21.17 6.81a1 1 0 0 0-3.98-3.98L3.84 16.17a2 2 0 0 0-.5.83l-1.32 4.35a.5.5 0 0 0 .62.62l4.35-1.32a2 2 0 0 0 .83-.5z"/>'),
+    chl: svg('<path d="m11 17-5-5 5-5M18 17l-5-5 5-5"/>'),
+    down: svg('<path d="m6 9 6 6 6-6"/>'),
+    panel: svg('<rect width="18" height="18" x="3" y="3" rx="2"/><path d="M9 3v18"/>'),
+    clock: svg('<circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/>'),
+    pin: svg('<path d="M20 10c0 5-5.54 10.19-7.4 11.8a1 1 0 0 1-1.2 0C9.54 20.19 4 15 4 10a8 8 0 0 1 16 0"/><circle cx="12" cy="10" r="3"/>'),
+    video: svg('<path d="m16 13 5.22 3.48a.5.5 0 0 0 .78-.42V7.87a.5.5 0 0 0-.75-.43L16 10.5"/><rect x="2" y="6" width="14" height="12" rx="2"/>'),
+    check: svg('<path d="M20 6 9 17l-5-5"/>'),
+    warn: svg('<path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"/><path d="M12 9v4M12 17h.01"/>'),
+    dots: svg('<circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/><circle cx="5" cy="12" r="1"/>')
+  };
+  var $ = function (id) { return document.getElementById(id); };
+  function put(id, html) { $(id).innerHTML = '<div class="theme">' + html + "</div>"; }
+  document.querySelectorAll("[data-theme-btn]").forEach(function (b) {
+    b.onclick = function () {
+      document.body.classList.toggle("night", b.dataset.themeBtn === "night");
+      document.querySelectorAll("[data-theme-btn]").forEach(function (x) { x.classList.toggle("on", x === b); });
+    };
+  });
+
+  // Оттенки календарей ящика — как shade() в plugins/calendar/map.ts: в светлой теме к чёрному и к белому, в тёмной только к белому.
+  var SHADES = [-0.35, 0.35, -0.55, 0.55], DARK_SHADES = [0.3, 0.5, 0.65, 0.8];
+  function mixed(hex, mix) {
+    var to = mix < 0 ? 0 : 255;
+    return "#" + [1, 3, 5].map(function (i) {
+      var c = parseInt(hex.slice(i, i + 2), 16), v = Math.round(c + (to - c) * Math.abs(mix)).toString(16);
+      return v.length < 2 ? "0" + v : v;
+    }).join("");
+  }
+  function shade(c, i) { return i < 1 ? { l: c, d: c } : { l: mixed(c, SHADES[(i - 1) % 4]), d: mixed(c, DARK_SHADES[(i - 1) % 4]) }; }
+
+  // Цвета ящиков — из ACCOUNT_PALETTE (src/lib/format.ts).
+  var BOXES = [
+    { name: "Работа", kind: "Exchange", c: "#c77d1a", cals: [["w0", "Календарь"], ["w1", "Проекты"]] },
+    { name: "Дом", kind: "Яндекс", c: "#3f7cc4", cals: [["h0", "Мои события"], ["h1", "Семья"]] },
+    { name: "Gmail", kind: "Google", c: "#4a9a6a", cals: [["g0", "Анна Крылова"], ["g1", "Праздники в России"]] }
+  ];
+  var CAL = {};
+  BOXES.forEach(function (b) { b.cals.forEach(function (x, i) { var s = shade(b.c, i); CAL[x[0]] = { name: x[1], sub: x[2] || "", l: s.l, d: s.d }; }); });
+  function cv(id) { return "--l:" + CAL[id].l + ";--d:" + CAL[id].d; }
+  function bv(b) { return "--l:" + b.c + ";--d:" + b.c; }
+  function dot(style, cls) { return '<span class="dot cc' + (cls ? " " + cls : "") + '" style="' + style + '"></span>'; }
+
+  // Неделя 7–13 декабря 2026, сегодня четверг, сейчас 15:40; рабочее время 9:00–18:00, понедельник — пятница.
+  var D = ["Пн 7", "Вт 8", "Ср 9", "Чт 10", "Пт 11", "Сб 12", "Вс 13"], TODAY = 3, NOW = 15 + 40 / 60;
+  var WORK = { from: 9, to: 18, days: [0, 1, 2, 3, 4] };
+  // [id, день 0–6, с, до, название, место, календарь, вид]
+  var EV = [
+    ["e1", 0, 10, 10.75, "Планёрка отдела", "Переговорная 2", "w0"],
+    ["e2", 0, 14, 15.5, "Разбор выпуска", "Переговорная 2", "w1"],
+    ["e3", 0, 16, 17, "Планирование спринта", "Teams", "w0"],
+    ["e4", 1, 9.5, 10.5, "Звонок с поставщиком", "Teams", "w0"],
+    ["e5", 1, 11, 12, "Обзор макетов", "Переговорная 1", "w1"],
+    ["e6", 1, 15, 16, "Стоматолог", "Клиника на Лесной", "h0"],
+    ["e7", 1, 18.5, 19.5, "Йога", "Студия на Мира", "g0"],
+    ["e8", 2, 10, 10.5, "Планёрка отдела", "Переговорная 2", "w0"],
+    ["e9", 2, 11, 12, "Оценка задач", "Teams", "w0"],
+    ["e10", 2, 15, 16, "Ретроспектива спринта", "Переговорная 2", "w0", "ask"],
+    ["e11", 2, 19, 20, "Родительское собрание", "Школа", "h1"],
+    ["e12", 3, 7.5, 8.25, "Созвон с Новосибирском", "Teams", "w0"],
+    ["e13", 3, 12.5, 13.5, "Обед с мамой", "", "h0"],
+    ["risk", 3, 14, 15, "Риски проекта", "Переговорная 3", "w1"],
+    ["demo", 3, 16, 17, "Демо для заказчика", "Собрание в Microsoft Teams", "w0"],
+    ["e16", 4, 10, 11.5, "Итоги недели", "Переговорная 2", "w0"],
+    ["off", 4, 15, 16, "Рабочая группа по отчётности", "Переговорная 3", "w0", "pale"],
+    ["e18", 4, 16.5, 17.5, "Созвон с подрядчиком", "Teams", "w0"],
+    ["e19", 5, 12, 14, "День рождения Миши", "", "h1"],
+    ["e20", 6, 10, 11.5, "Бассейн", "", "h0"]
+  ];
+  var AD = [[3, "Выездная проверка склада", "w1"], [5, "День Конституции", "g1"]];
+  function hm(x) { var h = Math.floor(x), m = Math.round((x - h) * 60); return h + ":" + (m < 10 ? "0" : "") + m; }
+
+  function ev(e, o) {
+    var y = (e[2] - o.top) * o.px, h = (e[3] - e[2]) * o.px - 2, short = h < 34;
+    var kind = o.kind && o.kind[e[0]] !== undefined ? o.kind[e[0]] : e[7] || "";
+    var cls = "ev cc" + (kind ? " " + kind : "") + (short ? " short" : "") + (o.sel === e[0] ? " sel" : "");
+    var title = (o.titles && o.titles[e[0]]) || e[4];
+    return '<div class="' + cls + '" style="' + cv(e[6]) + ";top:" + y + "px;height:" + h + 'px"><b>' + title + "</b>" + (short ? " " : "") + "<small>" + hm(e[2]) + "–" + hm(e[3]) + (e[5] ? " · " + e[5] : "") + "</small></div>";
+  }
+  // o: days, top (час у верхнего края), px (высота часа), H (высота тела), hide, sel, kind, titles, drop.
+  function grid(o) {
+    var days = o.days || [0, 1, 2, 3, 4, 5, 6], hide = o.hide || {}, drop = o.drop || {}, top = o.top, px = o.px, H = o.H, t, y;
+    var off = function (d) { return WORK.days.indexOf(d) < 0; };
+    function band(a, b) { var y1 = Math.max(0, (a - top) * px), y2 = Math.min(H, (b - top) * px); return y2 > y1 ? '<div class="shd" style="top:' + y1 + "px;height:" + (y2 - y1) + 'px"></div>' : ""; }
+    var h = '<div class="cg" style="--days:' + days.length + '"><div class="hd"><div></div>';
+    days.forEach(function (d) { h += '<div class="' + (d === TODAY ? "today" : off(d) ? "off" : "") + '">' + D[d] + "</div>"; });
+    h += '<div class="gut"></div></div><div class="ad"><div class="lab">Весь день</div>';
+    days.forEach(function (d) {
+      h += '<div class="' + (off(d) ? "offd" : "") + '">' + AD.filter(function (a) { return a[0] === d && !hide[a[2]]; }).map(function (a) {
+        return '<span class="ev cc" style="' + cv(a[2]) + '"><b>' + a[1] + "</b></span>";
+      }).join("") + "</div>";
+    });
+    h += '<div class="gut"></div></div><div class="bd" style="height:' + H + 'px"><div class="axis">';
+    for (t = Math.ceil(top); t < 24; t++) { y = (t - top) * px; if (y >= 8 && y <= H - 6) h += '<span style="top:' + y + 'px">' + t + ":00</span>"; }
+    h += "</div>";
+    days.forEach(function (d) {
+      h += '<div class="col">' + (off(d) ? '<div class="shd" style="top:0;bottom:0"></div>' : band(0, WORK.from) + band(WORK.to, 24));
+      EV.forEach(function (e) { if (e[1] === d && !hide[e[6]] && !drop[e[0]]) h += ev(e, o); });
+      if (d === TODAY) { y = (NOW - top) * px; if (y > 0 && y < H) h += '<div class="now" style="top:' + y + 'px"></div>'; }
+      h += "</div>";
+    });
+    var total = 24 * px;
+    h += '<div class="gut">' + (total > H + 1 ? '<span class="thumb" style="top:' + (top * px / total * H) + "px;height:" + Math.max(30, H / total * H) + 'px"></span>' : "") + "</div>";
+    h += '<div class="lines">';
+    for (t = Math.ceil(top); t < 24; t++) { y = (t - top) * px; if (y > 0 && y < H) h += '<div style="top:' + y + 'px"></div>'; }
+    return h + "</div></div></div>";
+  }
+
+  function side() {
+    function it(ic, t, n, on) { return '<div class="si' + (on ? " on" : "") + '">' + ic + "<span>" + t + "</span>" + (n ? '<span class="n">' + n + "</span>" : "") + "</div>"; }
+    function sh(b) { return '<div class="sh">' + dot(bv(b)) + b.name + "</div>"; }
+    return '<div class="side"><div class="brand"><span class="logo">Д</span><b>Депеша</b><span class="ver">0.9.1</span><span class="fold">' + I.chl + "</span></div>" +
+      '<div class="write">' + I.pen + "Написать</div>" +
+      '<div class="sl">' + it(I.inboxes, "Все входящие", 2) + it(I.mail, "Непрочитанные") + it(I.flag, "С флагом") + it(I.drafts, "Все черновики", 1) + it(I.users, "Контакты") + it(I.cal, "Календарь", 0, true) +
+      sh(BOXES[0]) + it(I.inbox, "Входящие", 2) + it(I.alarm, "Отложенные") + it(I.drafts, "Черновики", 1) + it(I.send, "Отправленные") + it(I.archive, "Архив") + it(I.trash, "Корзина") +
+      sh(BOXES[1]) + it(I.inbox, "Входящие") + it(I.send, "Отправленные") + it(I.trash, "Корзина") + sh(BOXES[2]) + it(I.inbox, "Входящие") + "</div>" +
+      '<div class="sfoot">' + I.gear + '<span>Настройки</span><span class="sp"></span>' + I.bell + I.act + "</div></div>";
+  }
+  var WC = '<span class="wc"><span>–</span><span>▢</span><span>✕</span></span>';
+  function bar(o) {
+    return '<div class="bar">' + (o.barL || "") + "<h2>7 — 13 декабря</h2>" + (o.bar || "") + '<span class="b dim">Сегодня</span><span class="b ico">‹</span><span class="b ico">›</span>' + WC + "</div>";
+  }
+  // Окно: h — высота, side — с боковой панелью, noBar, barL и bar — кнопки, row и rowH — строка под заголовком, left и leftW — колонка, g — сетка, over — поверх.
+  function calWin(o) {
+    var withSide = o.side !== false;
+    o.g.H = o.h - 2 - (o.noBar ? 0 : 50) - (o.rowH || 0) - 30 - 28;
+    var body = o.left ? '<div class="split" style="grid-template-columns:' + o.leftW + 'px minmax(0,1fr)">' + o.left + grid(o.g) + "</div>" : grid(o.g);
+    return '<div class="win"><div class="app' + (withSide ? "" : " solo") + '" style="height:' + (o.h - 2) + 'px">' + (withSide ? side() : "") +
+      '<div class="main">' + (o.noBar ? "" : bar(o)) + (o.row || "") + body + (o.over || "") + "</div></div></div>";
+  }
+
+  // 1.1 Календари на странице.
+  var HIDE = { g1: true };
+  function calList(hide, cur) {
+    var h = "";
+    BOXES.forEach(function (b) {
+      h += '<div class="mg">' + dot(bv(b)) + "<span>" + b.name + '</span><span class="k">' + b.kind + "</span></div>";
+      b.cals.forEach(function (x) {
+        var on = !hide[x[0]], c = CAL[x[0]];
+        h += '<div class="mi' + (cur === x[0] ? " cur" : "") + '"><span class="ck' + (on ? " on" : "") + '">' + (on ? I.check : "") + "</span>" + dot(cv(x[0])) + "<span>" + c.name + "</span>" + (c.sub ? '<span class="k">' + c.sub + "</span>" : "") + "</div>";
+      });
+    });
+    return h;
+  }
+  var CALS_BTN = '<span class="anch"><span class="b on">Календари<span class="cnt">· скрыт 1</span>' + I.down + '</span><div class="menu">' + calList(HIDE, "g1") + '</div></span><span class="gap6"></span>';
+  put("v11a", calWin({ h: 600, bar: CALS_BTN, g: { top: 8, px: 48, hide: HIDE } }));
+  put("v11b", calWin({
+    h: 600, barL: '<span class="b ico on">' + I.panel + "</span>", leftW: 200,
+    left: '<div class="ccol"><div class="ch">Календари</div>' + calList(HIDE, "g1") + "</div>", g: { top: 8, px: 48, hide: HIDE }
+  }));
+  function legend(hide, cur) {
+    var h = '<div class="lg">';
+    BOXES.forEach(function (b) {
+      h += '<span class="lgb">' + b.name + "</span>";
+      b.cals.forEach(function (x) { var off = !!hide[x[0]]; h += '<span class="chip' + (off ? " off" : "") + (cur === x[0] ? " cur" : "") + '">' + dot(cv(x[0]), off ? "hollow" : "") + CAL[x[0]].name + "</span>"; });
+    });
+    return h + "</div>";
+  }
+  put("v11c", calWin({ h: 600, row: legend(HIDE, "g1"), rowH: 30, g: { top: 8, px: 48, hide: HIDE } }));
+
+  // 2. Рабочее время, масштаб.
+  function rw(label, ctrl, hint) { return '<div class="rw"><div><div>' + label + "</div>" + (hint ? '<div class="h">' + hint + "</div>" : "") + "</div><div>" + ctrl + "</div></div>"; }
+  var DAYS = ["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"].map(function (d, i) { return '<span class="' + (i < 5 ? "on" : "") + '">' + d + "</span>"; }).join("");
+  put("v2set", '<div class="win"><div class="frag"><section class="psec"><h4>Рабочее время</h4>' +
+    rw("Начало дня", '<span class="in">9:00</span>', "«Завтра», «Эти выходные», рабочие дни, «Следующая неделя» и «Следующий месяц»; <mark>в календаре — начало рабочего времени</mark>") +
+    rw("Начало вечера", '<span class="in">18:00</span>', "«Вечером» (сегодня); <mark>в календаре — конец рабочего времени</mark>") +
+    rw("Рабочие дни", '<span class="days">' + DAYS + "</span>", "<mark>В календаре остальные дни затенены</mark>") + "</section></div></div>");
+  function zoom(mid, on) { return '<span class="b ico">−</span><span class="b' + (on ? " on" : "") + '">' + mid + '</span><span class="b ico">+</span><span class="gap6"></span>'; }
+  put("v21a", calWin({ h: 860, bar: zoom("100%"), g: { top: 8, px: 48 } }));
+  put("v21a2", calWin({ h: 440, bar: zoom("150%"), g: { top: 12, px: 72 } }));
+  put("v21b", calWin({ h: 860, bar: '<span class="b on">Рабочие часы</span><span class="gap6"></span>', g: { top: 8, px: 750 / 11 } }));
+  put("v21c", '<div class="win"><div class="app solo"><div class="main">' + bar({ bar: zoom("Рабочие часы", true) }) + "</div></div></div>");
+  put("v21c2", calWin({ h: 440, bar: zoom("Рабочие часы"), g: { top: 12.5, px: 750 / 11 * 1.25 } }));
+
+  // 3. Карточка встречи.
+  function row(ic, html, cls) { return '<div class="cr' + (cls ? " " + cls : "") + '">' + ic + "<span>" + html + "</span></div>"; }
+  var DESC = ["Показываем заказчику склад и отчёты.", "1. Приёмка и размещение — Олег, 15 минут.", "2. Отчёт по остаткам — Ирина.", "3. Вопросы заказчика.",
+    'Сценарий показа: <span class="ln">https://wiki.corp.example/demo-12</span>', "Стенд откроем за 10 минут до начала."];
+  function desc(mode) {
+    return '<div class="cal-d"><p>' + (mode === "fold" ? DESC.slice(0, 3) : DESC).join("\n") + "</p>" + (mode === "full" ? "" : '<span class="more">' + (mode === "fold" ? "Ещё" : "Свернуть") + "</span>") + "</div>";
+  }
+  var JOIN = '<span class="b small">' + I.video + "Подключиться</span>";
+  var ACCEPTED = '<span class="you">' + I.check + 'Вы приняли</span><span class="lnk">Изменить</span><span class="sp"></span><span class="b ghost ico">' + I.dots + "</span>";
+  var ASKING = '<span class="b primary">Принять</span><span class="b">Под вопросом</span><span class="b">Отклонить</span><span class="b ghost ico">' + I.dots + "</span>";
+  // o: kind, pill, off, title, when, place, join (row | head | foot), org, cancel, desc, foot.
+  function card(o) {
+    var h = '<div class="cal' + (o.off ? " off" : "") + '"><div class="cal-h"><span>' + o.kind + "</span>" + (o.pill ? '<span class="pill bad">' + o.pill + "</span>" : "") +
+      (o.join === "head" ? '<span class="sp"></span>' + JOIN : "") + '</div><div class="cal-t">' + o.title + "</div>";
+    h += row(I.clock, o.when, "strong" + (o.off ? " struck" : ""));
+    if (o.place) h += row(I.pin, o.place, o.off ? "struck" : "");
+    if (o.join === "row") h += '<div class="cr">' + I.video + '<span class="b small">Подключиться</span></div>';
+    if (o.org) h += row(I.users, "Организатор: " + o.org);
+    if (o.cancel) h += row(I.warn, o.cancel, "bad");
+    if (o.desc) h += desc(o.desc);
+    if (o.foot) h += '<div class="cal-a">' + o.foot + "</div>";
+    return h + "</div>";
+  }
+  function pop(html, style) { return '<div class="pc"' + (style ? ' style="' + style + '"' : "") + ">" + html + "</div>"; }
+  function still(html) { return '<div class="pc static">' + html + "</div>"; }
+  var DEMO = { kind: "Приглашение", title: "Демо для заказчика", when: "Чт, 10 декабря · 16:00–17:00", place: "Собрание в Microsoft Teams", org: "Ирина Соколова" };
+  function demo(extra) { var o = {}, k; for (k in DEMO) o[k] = DEMO[k]; for (k in extra) o[k] = extra[k]; return card(o); }
+
+  // Окно 1180: колонка дня (930 − 78 − 8) / 7 ≈ 120,6 px; карточка справа от четверга.
+  var COL = (930 - 86) / 7;
+  put("v3ctx", calWin({
+    h: 560, g: { top: 11, px: 48, sel: "risk" },
+    over: pop(card({ kind: "Приглашение", title: "Риски проекта", when: "Чт, 10 декабря · 14:00–15:00", place: "Переговорная 3", org: "Ирина Соколова", foot: ACCEPTED.replace(/<span class="sp"><\/span>.*$/, "") }), "left:" + (78 + 4 * COL + 6) + "px;top:" + (50 + 58 + 3 * 48) + "px")
+  }));
+  put("v31a", still(demo({ join: "row", desc: "fold", foot: ACCEPTED })));
+  put("v31b", still(demo({ join: "head", desc: "fold", foot: ACCEPTED })));
+  put("v31c", still(demo({ desc: "fold", foot: JOIN.replace("small", "") + ACCEPTED })));
+  put("v31c2", still(demo({ desc: "fold", foot: JOIN.replace("small", "") + ASKING })));
+  put("v32a", still(demo({ join: "row", desc: "fold", foot: ACCEPTED })));
+  put("v32a2", still(demo({ join: "row", desc: "open", foot: ACCEPTED })));
+  put("v32b", still(demo({ join: "row", desc: "full", foot: ACCEPTED })));
+
+  // Кусок окна без боковой панели и верхней строки.
+  function crop(days, top, h, extra) {
+    var o = { side: false, noBar: true, h: h, g: { days: days, top: top, px: 48 } }, k;
+    for (k in extra || {}) { if (k === "g") { for (var j in extra.g) o.g[j] = extra.g[j]; } else o[k] = extra[k]; }
+    return calWin(o);
+  }
+
+  // 4. Напоминание.
+  function toast(text, acts) { return '<div class="toast"><span>' + text + "</span>" + acts.map(function (a) { return '<span class="act">' + a + "</span>"; }).join("") + '<span class="x">×</span></div>'; }
+  function os(title, body, btns) {
+    return '<div class="os"><div class="osh"><span class="logo">Д</span>Депеша<span class="sp"></span>✕</div><b>' + title + "</b><div>" + body + '</div><div class="osb">' + btns.map(function (b) { return "<span>" + b + "</span>"; }).join("") + "</div></div>";
+  }
+  var T_DEMO = "Через 10 минут: Демо для заказчика — 16:00–17:00 · Собрание в Microsoft Teams";
+  put("v41a", crop([3, 4, 5], 13, 300, { over: toast(T_DEMO, ["Подключиться"]) }));
+  put("v41b", crop([3, 4, 5], 13, 300, { over: toast(T_DEMO, ["Подключиться", "Открыть"]) }));
+  put("v41a2", os("Через 10 минут: Демо для заказчика", "16:00–17:00 · Собрание в Microsoft Teams", ["Подключиться"]));
+  put("v41b2", os("Через 10 минут: Демо для заказчика", "16:00–17:00 · Собрание в Microsoft Teams", ["Подключиться", "Открыть"]));
+  put("v41c", '<div style="max-width:578px">' + crop([2, 3, 4], 11.5, 240, { over: toast("Через 10 минут: Риски проекта — 14:00–15:00 · Переговорная 3", ["Открыть"]) }) + "</div>");
+
+  // 5. Отменённая встреча.
+  var OFF = { kind: "Встреча", pill: "Отменена", off: true, title: "Рабочая группа по отчётности", when: "Пт, 11 декабря · 15:00–16:00", place: "Переговорная 3", org: "Ольга Миронова", cancel: "Отменена организатором, Ольга Миронова" };
+  function offCard(foot) { var o = {}, k; for (k in OFF) o[k] = OFF[k]; o.foot = foot; return card(o); }
+  var REMOVE = '<span class="b">' + I.trash + "Удалить из календаря</span>";
+  // Во всю ширину 1178 px день — 156 px; справа от пятницы карточке места нет, и она встаёт слева, как placeSide.
+  var AT = "right:" + (1178 - (78 + 4 * 156) + 6) + "px;top:" + (58 + 1.5 * 48) + "px";
+  put("v5now", crop([0, 1, 2, 3, 4, 5, 6], 13.5, 360, {
+    g: { sel: "off", kind: { off: "ask" }, titles: { off: "Canceled: Рабочая группа по отчётности" } },
+    over: pop(card({ kind: "Приглашение", title: "Canceled: Рабочая группа по отчётности", when: "Пт, 11 декабря · 15:00–16:00", place: "Переговорная 3", org: "Ольга Миронова" }), AT)
+  }));
+  put("v5new", crop([0, 1, 2, 3, 4, 5, 6], 13.5, 360, { g: { sel: "off" }, over: pop(offCard(REMOVE), AT) }));
+  put("v5after", '<div style="max-width:578px">' + crop([4, 5, 6], 13.5, 260, { g: { drop: { off: true } }, over: toast("Встреча удалена из календаря", ["Отменить"]) }) + "</div>");
+  function letter(foot) {
+    return '<div class="win"><div class="rd"><div class="subj">Canceled: Рабочая группа по отчётности</div><div class="hdr"><span class="av">ОМ</span><div class="who"><b>Ольга Миронова</b><small>o.mironova@corp.example</small></div><span class="date">9 дек, 17:05</span></div>' +
+      offCard(foot) + '<div class="letter">Коллеги, встречу переносим на январь, приглашение пришлю отдельно.</div></div></div>';
+  }
+  var MORE = '<span class="sp"></span><span class="b ghost ico">' + I.dots + "</span>";
+  put("v51a", letter(MORE));
+  put("v51b", letter(REMOVE + MORE));
+  var GOFF = { kind: "Встреча", pill: "Отменена", off: true, title: "Встреча выпускников", when: "Сб, 12 декабря · 18:00–21:00", place: "Кафе на Арбате", org: "Сергей Волков", cancel: "Отменена организатором, Сергей Волков" };
+  function gCard(foot) { var o = {}, k; for (k in GOFF) o[k] = GOFF[k]; if (foot) o.foot = foot; return card(o); }
+  put("v52a", still(gCard(REMOVE)));
+  put("v52b", still(gCard(null)));
+  put("v52a2", '<div class="brw"><div class="u"><i></i><i></i><i></i><span>accounts.google.com</span></div><div class="bd2"><div class="gl">Google</div>' +
+    "<b>Депеша запрашивает дополнительный доступ к аккаунту</b><br>anna.krylova@example.org" + '<div class="pm">' + I.cal + "Просмотр и изменение мероприятий во всех ваших календарях</div>" +
+    '<div class="ba"><span>Отмена</span><span class="pri">Разрешить</span></div></div></div>');
+})();
+</script>
+<!-- mockup-kit:start -->
+<style>
+/* mockup-kit: панель «Ответы». Вставляется скриптом scripts/mockup-kit.mjs, не править в макетах. */
+html.mk-open body { margin-right: 372px; }
+@media (max-width: 1099px) { html.mk-open body { margin-right: 0; } }
+html.mk-noting, html.mk-noting * { cursor: crosshair !important; }
+html.mk-noting .mk-panel, html.mk-noting .mk-panel *, html.mk-noting .mk-tab { cursor: default !important; }
+.mk-panel, .mk-pop, .mk-tab, .mk-bar, .mk-pin, .mk-toast {
+  --mk-bg: #fbf9f4; --mk-ink: #1d232b; --mk-mut: #667080; --mk-line: #d4ccba; --mk-btn: #fff;
+  --mk-acc: #2e7d4f; --mk-acc-ink: #fff; --mk-hi: #e3f1e8; --mk-warn: #b3261e; --mk-field: #fff;
+  font: 13px/1.35 system-ui, "Segoe UI", Roboto, "Noto Sans", Arial, sans-serif;
+}
+body.night .mk-panel, body.night .mk-pop, body.night .mk-tab {
+  --mk-bg: #171a1f; --mk-ink: #e4e0d8; --mk-mut: #8f97a2; --mk-line: #323943; --mk-btn: #222831;
+  --mk-acc: #4aa070; --mk-acc-ink: #0e1713; --mk-hi: #1f3a2b; --mk-warn: #ef8a80; --mk-field: #1d2128;
+  color-scheme: dark;
+}
+.mk-panel *, .mk-pop * { box-sizing: border-box; }
+.mk-panel {
+  position: fixed; top: 0; right: 0; bottom: 0; width: 372px; z-index: 2147483000;
+  display: flex; flex-direction: column; background: var(--mk-bg); color: var(--mk-ink);
+  border-left: 1px solid var(--mk-line); box-shadow: -4px 0 18px rgba(0, 0, 0, .14);
+}
+.mk-panel[hidden] { display: none; }
+.mk-panel button, .mk-pop button, .mk-tab {
+  font: inherit; color: var(--mk-ink); background: var(--mk-btn); border: 1px solid var(--mk-line);
+  border-radius: 6px; padding: 3px 9px; cursor: pointer;
+}
+.mk-panel button:hover, .mk-pop button:hover, .mk-tab:hover { border-color: var(--mk-acc); }
+.mk-panel button:focus-visible, .mk-pop button:focus-visible, .mk-tab:focus-visible,
+.mk-item:focus-visible, .mk-pin:focus-visible { outline: 2px solid var(--mk-acc); outline-offset: 1px; }
+.mk-panel button[aria-pressed="true"], .mk-pop button.mk-main {
+  background: var(--mk-acc); color: var(--mk-acc-ink); border-color: var(--mk-acc);
+}
+.mk-panel input, .mk-panel textarea, .mk-pop textarea {
+  font: inherit; color: var(--mk-ink); background: var(--mk-field); border: 1px solid var(--mk-line);
+  border-radius: 6px; padding: 4px 7px; width: 100%; resize: vertical;
+}
+.mk-panel input:focus, .mk-panel textarea:focus, .mk-pop textarea:focus { outline: 2px solid var(--mk-acc); outline-offset: -1px; }
+.mk-head { padding: 10px 12px 8px; border-bottom: 1px solid var(--mk-line); display: flex; gap: 8px; align-items: baseline; }
+.mk-head b { font-size: 15px; }
+.mk-head .mk-file { color: var(--mk-mut); font-size: 12px; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mk-hint { padding: 5px 12px; color: var(--mk-mut); font-size: 11.5px; border-bottom: 1px solid var(--mk-line); }
+.mk-hint kbd { font: inherit; font-family: ui-monospace, Consolas, monospace; border: 1px solid var(--mk-line); border-radius: 4px; padding: 0 4px; background: var(--mk-btn); }
+.mk-scroll { flex: 1; overflow-y: auto; min-height: 0; }
+.mk-item { padding: 8px 12px; border-bottom: 1px solid var(--mk-line); outline: none; }
+.mk-item:focus { background: var(--mk-hi); box-shadow: inset 3px 0 0 var(--mk-acc); }
+.mk-item.mk-closed { opacity: .5; }
+.mk-item .mk-line { display: flex; gap: 6px; align-items: baseline; }
+.mk-num { font-family: ui-monospace, Consolas, monospace; font-weight: 700; color: var(--mk-ink); text-decoration: none; border-bottom: 1px dashed var(--mk-mut); cursor: pointer; }
+.mk-ttl { flex: 1; min-width: 0; }
+.mk-stat { font-family: ui-monospace, Consolas, monospace; font-size: 12px; color: var(--mk-mut); white-space: nowrap; }
+.mk-item.mk-done .mk-stat { color: var(--mk-acc); font-weight: 700; }
+.mk-vs { display: flex; flex-wrap: wrap; gap: 4px; margin: 6px 0 4px; }
+.mk-vs button { min-width: 34px; }
+.mk-item textarea { display: block; margin-top: 4px; height: 28px; min-height: 28px; }
+.mk-item input { margin-top: 4px; }
+.mk-sec { padding: 8px 12px 4px; font-weight: 700; color: var(--mk-mut); font-size: 11.5px; text-transform: uppercase; letter-spacing: .05em; }
+.mk-note { display: flex; gap: 6px; padding: 4px 12px; align-items: baseline; }
+.mk-note a { cursor: pointer; color: var(--mk-warn); font-weight: 700; }
+.mk-note span { flex: 1; min-width: 0; }
+.mk-note small { color: var(--mk-mut); }
+.mk-foot { border-top: 1px solid var(--mk-line); padding: 8px 12px 10px; display: flex; flex-direction: column; gap: 6px; background: var(--mk-bg); }
+.mk-count { font-weight: 700; }
+.mk-row { display: flex; flex-wrap: wrap; gap: 4px; }
+.mk-sum { height: 84px; font-family: ui-monospace, Consolas, monospace; font-size: 12px; }
+.mk-tab { position: fixed; right: 0; top: 40%; z-index: 2147483000; border-radius: 6px 0 0 6px; padding: 8px 6px; writing-mode: vertical-rl; box-shadow: -2px 0 8px rgba(0, 0, 0, .15); }
+.mk-tab[hidden] { display: none; }
+
+/* рядом с вариантами и вопросами на самом макете (страница светлая в любой теме) */
+.mk-bar { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 0 10px 0 0; flex: 0 0 auto; font-weight: 400; letter-spacing: 0; text-transform: none; }
+.mk-bar button { font: inherit; font-size: 12px; font-weight: 600; color: #1d232b; background: #fff; border: 1px solid #2e7d4f; border-radius: 6px; padding: 2px 10px; cursor: pointer; }
+.mk-bar button[aria-pressed="true"] { background: #2e7d4f; color: #fff; }
+.mk-bar input { font: inherit; font-size: 12px; width: 170px; color: #1d232b; background: #fff; border: 1px solid #b5ae9f; border-radius: 6px; padding: 2px 6px; }
+.mk-bar .mk-stat { color: #2e7d4f; font-weight: 700; }
+.mk-sel { outline: 2px solid #2e7d4f; outline-offset: 3px; border-radius: 6px; }
+.mk-flash { animation: mk-flash 1.4s ease-out; }
+@keyframes mk-flash { 0%, 40% { background: rgba(46, 125, 79, .28); } 100% { background: transparent; } }
+.mk-target { outline: 2px dashed #b3261e !important; outline-offset: 2px; }
+
+.mk-pin {
+  position: absolute; z-index: 2147482000; width: 20px; height: 20px; padding: 0; border-radius: 50%;
+  background: #b3261e; color: #fff; border: 2px solid #fff; font-size: 11px; font-weight: 700; line-height: 16px;
+  text-align: center; cursor: pointer; box-shadow: 0 1px 4px rgba(0, 0, 0, .4);
+}
+.mk-pop {
+  position: fixed; z-index: 2147483100; width: 300px; padding: 8px; background: var(--mk-bg); color: var(--mk-ink);
+  border: 1px solid var(--mk-line); border-radius: 8px; box-shadow: 0 6px 24px rgba(0, 0, 0, .3);
+  display: flex; flex-direction: column; gap: 6px;
+}
+.mk-pop small { color: var(--mk-mut); }
+.mk-pop textarea { height: 84px; }
+.mk-pop .mk-row { justify-content: flex-end; }
+.mk-toast { position: fixed; left: 50%; bottom: 20px; transform: translateX(-50%); z-index: 2147483200; background: #1d232b; color: #fff; padding: 6px 14px; border-radius: 6px; }
+</style>
+<script>
+/* mockup-kit: ответы и заметки в макете. Вставляется скриптом scripts/mockup-kit.mjs; описание — design/mockups/README.md. */
+(function () {
+  "use strict";
+  var doc = document;
+  var FILE = decodeURIComponent(location.pathname.split("/").pop() || "mockup");
+  var KEY = "mockup-kit:" + FILE;
+  var TOGGLE_CODE = "Backquote"; // клавиша ` (на русской раскладке — ё); в макетах 0.8.0 не занята
+  var RU_BY_CODE = { KeyF: "А", Comma: "Б", KeyD: "В", KeyU: "Г" }; // буквы А/Б/В/Г при латинской раскладке
+
+  function $(s, r) { return (r || doc).querySelector(s); }
+  function $$(s, r) { return Array.prototype.slice.call((r || doc).querySelectorAll(s)); }
+  function h(tag, attrs, text) {
+    var e = doc.createElement(tag);
+    e.setAttribute("data-mk", "");
+    for (var k in attrs || {}) e.setAttribute(k, attrs[k]);
+    if (text != null) e.textContent = text;
+    return e;
+  }
+  function oneLine(s) { return String(s || "").replace(/\s+/g, " ").trim(); }
+  function typing(t) { return !!t && (/^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName) || t.isContentEditable); }
+  function inLive(t) { return !!(t && t.closest && !t.closest("[data-mk]") && t.closest(".stage, [tabindex]")); }
+
+  // ---------- состояние ----------
+  var PANEL_W = 372, NARROW = 1100; // уже NARROW панель лежит поверх страницы и по умолчанию свёрнута
+  var S = { a: {}, n: [], open: innerWidth >= NARROW };
+  var mem = null;
+  function load() {
+    var raw = null;
+    try { raw = localStorage.getItem(KEY); } catch (e) { raw = mem; }
+    if (!raw) return;
+    try {
+      var d = JSON.parse(raw);
+      if (d && typeof d.a === "object" && Array.isArray(d.n)) { S.a = d.a; S.n = d.n; if (typeof d.open === "boolean") S.open = d.open; }
+    } catch (e) { /* битые данные игнорируем */ }
+  }
+  function save() {
+    var raw = JSON.stringify({ kit: 1, mockup: FILE, open: S.open, a: S.a, n: S.n });
+    try { localStorage.setItem(KEY, raw); } catch (e) { mem = raw; }
+  }
+  function ans(id) { return S.a[id] || (S.a[id] = { v: [], own: "", c: "" }); }
+  function answered(id) { var a = S.a[id]; return !!a && (a.v.length > 0 || oneLine(a.own) !== ""); }
+
+  // ---------- разбор разметки ----------
+  var Q = [], QM = {};
+  function collect() {
+    $$("[data-q]").forEach(function (el) {
+      var id = el.getAttribute("data-q");
+      var q = QM[id];
+      if (!q) { q = QM[id] = { id: id, title: "", rec: "", vars: [], els: [], vels: [], rows: [], closed: false, btns: [], inputs: [], stats: [] }; Q.push(q); }
+      if (el.hasAttribute("data-q-title") && !q.title) q.title = el.getAttribute("data-q-title");
+      if (el.hasAttribute("data-recommended") && !q.rec) q.rec = el.getAttribute("data-recommended");
+      if (el.hasAttribute("data-q-closed")) q.closed = true;
+      (el.getAttribute("data-variants") || "").split(",").forEach(function (v) { v = v.trim(); if (v && q.vars.indexOf(v) < 0) q.vars.push(v); });
+      var v = el.getAttribute("data-variant");
+      if (v) { if (q.vars.indexOf(v) < 0) q.vars.push(v); q.vels.push({ v: v, el: el }); }
+      else if (el.tagName === "TR") q.rows.push(el);
+      else q.els.push(el);
+    });
+    Q.sort(function (a, b) { return a.id.localeCompare(b.id, "ru", { numeric: true }); });
+  }
+  function recList(q) {
+    return q.rec.split(/[+,\s]+/).filter(function (v) { return q.vars.indexOf(v) >= 0; });
+  }
+  function target(q, v) {
+    if (v) for (var i = 0; i < q.vels.length; i++) if (q.vels[i].v === v) return q.vels[i].el;
+    return q.els[0] || (q.vels[0] && q.vels[0].el) || q.rows[0] || null;
+  }
+
+  // ---------- действия над ответами ----------
+  function pick(q, v, multi) {
+    var a = ans(q.id), i = a.v.indexOf(v);
+    if (multi) { if (i >= 0) a.v.splice(i, 1); else a.v.push(v); }
+    else a.v = i >= 0 && a.v.length === 1 ? [] : [v];
+    a.v.sort(function (x, y) { return q.vars.indexOf(x) - q.vars.indexOf(y); });
+    changed();
+  }
+  function clearAnswer(q) { S.a[q.id] = { v: [], own: "", c: (S.a[q.id] || {}).c || "" }; ownOpen[q.id] = false; changed(); }
+  var ownOpen = {};
+
+  function statText(q) {
+    var a = S.a[q.id], p = [];
+    if (a && a.v.length) p.push(a.v.join("+"));
+    if (a && oneLine(a.own)) p.push("свой");
+    return p.length ? p.join(" + ") : "—";
+  }
+
+  function summary() {
+    var out = ["Макет: " + FILE], miss = [];
+    Q.forEach(function (q) {
+      if (q.closed) return;
+      var a = S.a[q.id], c = a ? oneLine(a.c) : "", parts = [];
+      if (!answered(q.id)) {
+        miss.push(q.id);
+        if (c) out.push(q.id + " (без выбора) — " + c);
+        return;
+      }
+      if (a.v.length) parts.push(a.v.join("+"));
+      if (oneLine(a.own)) parts.push("свой: " + oneLine(a.own));
+      out.push(q.id + " " + parts.join(", ") + (c ? " — " + c : ""));
+    });
+    if (miss.length) out.push("Без ответа: " + miss.join(", "));
+    var notes = S.n.filter(function (n) { return oneLine(n.text); });
+    if (notes.length) {
+      out.push("Заметки:");
+      notes.forEach(function (n) { out.push("- [" + noteCtx(n) + "] " + oneLine(n.text)); });
+    }
+    return out.join("\n");
+  }
+  function noteCtx(n) {
+    var tail = [n.ref, n.quote ? "«" + n.quote + "»" : ""].filter(Boolean).join(" ");
+    return [n.screen, tail].filter(Boolean).join(", ");
+  }
+
+  // ---------- интерфейс на самом макете ----------
+  function mkBar(q, v) {
+    var bar = h("span", { class: "mk-bar" });
+    if (v) {
+      var b = h("button", { type: "button", "aria-pressed": "false", title: "Выбрать вариант; Shift+щелчок — несколько вариантов" }, "Выбрать " + q.id + " " + v);
+      b.addEventListener("click", function (e) { pick(q, v, e.shiftKey || e.ctrlKey); });
+      q.btns.push({ el: b, v: v });
+      bar.appendChild(b);
+    } else {
+      var st = h("span", { class: "mk-stat" });
+      q.stats.push(st);
+      bar.appendChild(st);
+    }
+    var inp = h("input", { type: "text", placeholder: "Комментарий к " + q.id + "…", "aria-label": "Комментарий к вопросу " + q.id });
+    inp.addEventListener("input", function () { ans(q.id).c = inp.value; changed(inp); });
+    q.inputs.push(inp);
+    bar.appendChild(inp);
+    return bar;
+  }
+  function injectBars() {
+    Q.forEach(function (q) {
+      q.vels.forEach(function (x) {
+        var bar = mkBar(q, x.v);
+        x.el.insertBefore(bar, x.el.firstChild);
+      });
+      q.els.forEach(function (el) {
+        var bar = mkBar(q, null);
+        el.insertBefore(bar, el.firstChild);
+      });
+    });
+  }
+
+  // ---------- панель ----------
+  var panel, tab, listEl, notesEl, countEl, sumEl, rec, lastItem = null;
+  function chip(label, extra) { return h("button", Object.assign({ type: "button", "aria-pressed": "false" }, extra || {}), label); }
+  function buildItem(q) {
+    var it = h("div", { class: "mk-item", tabindex: "-1", "data-id": q.id });
+    var line = h("div", { class: "mk-line" });
+    var num = h("a", { class: "mk-num", title: "Перейти к вопросу" }, q.id);
+    num.addEventListener("click", function () { go(target(q)); });
+    var ttl = h("span", { class: "mk-ttl" }, (q.closed ? "снят · " : "") + (q.title || ""));
+    var st = h("span", { class: "mk-stat" });
+    q.itemStat = st;
+    line.appendChild(num); line.appendChild(ttl); line.appendChild(st);
+    it.appendChild(line);
+    var vs = h("div", { class: "mk-vs" });
+    q.pbtns = [];
+    q.vars.forEach(function (v) {
+      var isRec = recList(q).indexOf(v) >= 0;
+      var b = chip(v + (isRec ? " ★" : ""), { title: (isRec ? "Рекомендую. " : "") + "Shift+щелчок — несколько вариантов; Alt+щелчок — перейти к варианту" });
+      b.addEventListener("click", function (e) {
+        if (e.altKey) { go(target(q, v)); return; }
+        pick(q, v, e.shiftKey || e.ctrlKey);
+      });
+      q.pbtns.push({ el: b, v: v });
+      vs.appendChild(b);
+    });
+    q.ownBtn = chip("свой", { title: "Ответить своим вариантом текстом" });
+    q.ownBtn.addEventListener("click", function () {
+      ownOpen[q.id] = !ownOpen[q.id] && !oneLine(ans(q.id).own);
+      if (!ownOpen[q.id]) ans(q.id).own = "";
+      changed();
+      if (ownOpen[q.id]) q.ownIn.focus();
+    });
+    vs.appendChild(q.ownBtn);
+    it.appendChild(vs);
+    q.ownIn = h("input", { type: "text", placeholder: "Свой вариант…", "aria-label": "Свой вариант " + q.id });
+    q.ownIn.addEventListener("input", function () { ans(q.id).own = q.ownIn.value; changed(q.ownIn); });
+    it.appendChild(q.ownIn);
+    q.ta = h("textarea", { rows: "1", placeholder: "Комментарий (Enter — сюда, Esc — назад)", "aria-label": "Комментарий " + q.id });
+    q.ta.addEventListener("input", function () { ans(q.id).c = q.ta.value; changed(q.ta); });
+    it.appendChild(q.ta);
+    q.item = it;
+    it.addEventListener("focus", function () { lastItem = it; });
+    return it;
+  }
+  function buildPanel() {
+    panel = h("aside", { class: "mk-panel", "aria-label": "Ответы" });
+    var head = h("div", { class: "mk-head" });
+    head.appendChild(h("b", {}, "Ответы"));
+    head.appendChild(h("span", { class: "mk-file" }, FILE));
+    var pinBtn = h("button", { type: "button", title: "Поставить заметку: следующий щелчок по макету (клавиша N)" }, "📌 Заметка");
+    pinBtn.addEventListener("click", function () { setNoting(!noting); });
+    noteBtn = pinBtn;
+    head.appendChild(pinBtn);
+    var close = h("button", { type: "button", title: "Свернуть (клавиша `)" }, "Свернуть");
+    close.addEventListener("click", function () { setOpen(false); });
+    head.appendChild(close);
+    panel.appendChild(head);
+    var hint = h("div", { class: "mk-hint" });
+    hint.innerHTML = "<kbd>`</kbd> панель · <kbd>↑</kbd><kbd>↓</kbd> вопросы · <kbd>А</kbd><kbd>Б</kbd><kbd>В</kbd> или <kbd>1</kbd><kbd>2</kbd> вариант (с Shift — несколько) · <kbd>Enter</kbd> комментарий · <kbd>Del</kbd> очистить · <kbd>N</kbd> или «📌 Заметка», затем щелчок по макету (или <kbd>Alt</kbd>+щелчок) — заметка";
+    panel.appendChild(hint);
+    var sc = h("div", { class: "mk-scroll" });
+    listEl = h("div", { class: "mk-list" });
+    Q.forEach(function (q) { listEl.appendChild(buildItem(q)); });
+    sc.appendChild(listEl);
+    sc.appendChild(h("div", { class: "mk-sec" }, "Заметки"));
+    notesEl = h("div", { class: "mk-notes" });
+    sc.appendChild(notesEl);
+    panel.appendChild(sc);
+    var foot = h("div", { class: "mk-foot" });
+    countEl = h("div", { class: "mk-count" });
+    foot.appendChild(countEl);
+    rec = h("button", { type: "button" }, "Взять рекомендации для неотвеченных");
+    rec.addEventListener("click", takeRecs);
+    foot.appendChild(rec);
+    sumEl = h("textarea", { class: "mk-sum", readonly: "", "aria-label": "Сводка" });
+    foot.appendChild(sumEl);
+    var row = h("div", { class: "mk-row" });
+    var copy = h("button", { type: "button", "aria-pressed": "false" }, "Скопировать");
+    copy.addEventListener("click", function () { copyText(sumEl.value, copy); });
+    var exp = h("button", { type: "button" }, "Экспорт JSON");
+    exp.addEventListener("click", exportJson);
+    var imp = h("button", { type: "button" }, "Импорт JSON");
+    var file = h("input", { type: "file", accept: "application/json,.json", hidden: "" });
+    imp.addEventListener("click", function () { file.click(); });
+    file.addEventListener("change", function () { importJson(file); });
+    var rst = h("button", { type: "button" }, "Сбросить");
+    rst.addEventListener("click", resetAll);
+    [copy, exp, imp, rst, file].forEach(function (b) { row.appendChild(b); });
+    foot.appendChild(row);
+    panel.appendChild(foot);
+    doc.body.appendChild(panel);
+
+    tab = h("button", { type: "button", class: "mk-tab", title: "Открыть панель (клавиша `)" });
+    tab.addEventListener("click", function () { setOpen(true); });
+    doc.body.appendChild(tab);
+    panel.addEventListener("keydown", panelKeys);
+  }
+  function setOpen(v, focus) {
+    S.open = v;
+    panel.hidden = !v;
+    tab.hidden = v;
+    doc.documentElement.classList.toggle("mk-open", v);
+    shiftFixed();
+    save();
+    layout();
+    if (v && focus !== false) {
+      var it = lastItem || (Q[0] && Q[0].item);
+      if (it) it.focus({ preventScroll: false });
+    } else if (!v && panel.contains(doc.activeElement)) doc.activeElement.blur();
+  }
+  // Элементы макета с position:fixed и right в px (верхние панели переключателей) сдвигаются вместе со страницей.
+  // Макеты шире свободного места (.doc: 1180 и 1400 px): содержимое масштабируется (zoom у детей body), чтобы правый край не уходил под панель.
+  var shifted = [], zoomed = [];
+  function shiftFixed() {
+    var on = S.open && innerWidth >= NARROW, z = 1;
+    shifted.forEach(function (s) { s.el.style.right = s.orig; });
+    shifted = [];
+    zoomed.forEach(function (el) { el.style.zoom = ""; });
+    zoomed = [];
+    if (!on) return;
+    var free = innerWidth - PANEL_W, need = doc.documentElement.scrollWidth;
+    if (need > free) {
+      z = Math.max(0.5, free / need);
+      Array.prototype.slice.call(doc.body.children).forEach(function (el) {
+        if (el.hasAttribute("data-mk") || /^(SCRIPT|STYLE)$/.test(el.tagName)) return;
+        el.style.zoom = String(z); zoomed.push(el);
+      });
+      layout();
+    }
+    $$("body *").forEach(function (el) {
+      if (el.closest("[data-mk]")) return;
+      var cs = getComputedStyle(el);
+      if (cs.position !== "fixed") return;
+      var r = parseFloat(cs.right);
+      if (isNaN(r) || r > 100) return; // только прижатые к правому краю
+      shifted.push({ el: el, orig: el.style.right });
+      el.style.right = (r + PANEL_W / z) + "px";
+    });
+  }
+  function go(el) {
+    if (!el) return;
+    el.scrollIntoView({ block: "center", behavior: "smooth" });
+    el.classList.remove("mk-flash"); void el.offsetWidth; el.classList.add("mk-flash");
+    setTimeout(function () { el.classList.remove("mk-flash"); }, 1500);
+  }
+  function takeRecs() {
+    var n = 0;
+    Q.forEach(function (q) {
+      if (q.closed || answered(q.id)) return;
+      var r = recList(q);
+      if (r.length) { ans(q.id).v = r; n++; }
+    });
+    changed();
+    toast(n ? "Рекомендации взяты: " + n : "Нечего брать: все отвечены или рекомендаций нет");
+  }
+
+  // ---------- клавиши ----------
+  function variantFor(q, e) {
+    var k = e.key, i;
+    for (i = 0; i < q.vars.length; i++) if (q.vars[i].toLowerCase() === k.toLowerCase()) return q.vars[i];
+    if (/^[A-Za-z]$/.test(k) && RU_BY_CODE[e.code] && q.vars.indexOf(RU_BY_CODE[e.code]) >= 0) return RU_BY_CODE[e.code];
+    if (/^[1-9]$/.test(k) && q.vars[+k - 1]) return q.vars[+k - 1];
+    return null;
+  }
+  function panelKeys(e) {
+    var t = e.target;
+    if (typing(t)) {
+      if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); var it0 = t.closest(".mk-item"); if (it0) it0.focus(); }
+      return;
+    }
+    if (!e.ctrlKey && !e.altKey && !e.metaKey && (e.code === "KeyN" || e.key === "n" || e.key === "т")) {
+      e.preventDefault(); setNoting(!noting); return;
+    }
+    if (e.key === "Escape" && noting) { e.preventDefault(); setNoting(false); return; }
+    var it = t.closest && t.closest(".mk-item");
+    if (!it) return;
+    var q = QM[it.getAttribute("data-id")], idx = Q.indexOf(q);
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      e.preventDefault();
+      var n = Q[Math.max(0, Math.min(Q.length - 1, idx + (e.key === "ArrowDown" ? 1 : -1)))];
+      n.item.focus();
+    } else if (e.key === "Enter") {
+      e.preventDefault(); q.ta.focus();
+    } else if (e.key === "Delete" || e.key === "Backspace") {
+      e.preventDefault(); clearAnswer(q);
+    } else if (e.key === "Escape") {
+      e.preventDefault(); setOpen(false);
+    } else if (!e.ctrlKey && !e.altKey && !e.metaKey && e.key.length === 1) {
+      var v = variantFor(q, e);
+      if (v) { e.preventDefault(); pick(q, v, e.shiftKey); }
+    }
+  }
+  doc.addEventListener("keydown", function (e) {
+    if (!panel || e.code !== TOGGLE_CODE || e.ctrlKey || e.altKey || e.metaKey) return;
+    if (typing(e.target) || inLive(e.target)) return;
+    e.preventDefault();
+    setOpen(!S.open);
+  });
+
+  // ---------- заметки Alt+щелчок ----------
+  var layer, pop = null;
+  function pathOf(el) {
+    var parts = [];
+    while (el && el !== doc.body) {
+      var sibs = Array.prototype.filter.call(el.parentNode.children, function (c) { return !c.hasAttribute("data-mk"); });
+      parts.unshift(sibs.indexOf(el));
+      el = el.parentNode;
+    }
+    return parts.join("/");
+  }
+  function resolve(path) {
+    var el = doc.body, ix = path === "" ? [] : path.split("/");
+    for (var i = 0; i < ix.length; i++) {
+      var sibs = Array.prototype.filter.call(el.children, function (c) { return !c.hasAttribute("data-mk"); });
+      el = sibs[+ix[i]];
+      if (!el) return null;
+    }
+    return el;
+  }
+  function before(a, b) { return !!(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING); }
+  function lastBefore(list, el) {
+    var r = null;
+    for (var i = 0; i < list.length; i++) { if (list[i] === el || before(list[i], el)) r = list[i]; else break; }
+    return r;
+  }
+  function describe(el) {
+    var h2s = $$("h2").filter(function (x) { return !x.closest("[data-mk]") && !x.closest(".qs"); });
+    var h2 = lastBefore(h2s, el), screen = "";
+    if (h2) {
+      var tx = oneLine(h2.textContent), m = /^Экран\s+(\d+)/i.exec(tx);
+      screen = m ? "экран " + m[1] : tx.slice(0, 40);
+    }
+    var ref = "", own = el.closest("[data-variant],[data-q]:not(tr)");
+    if (!own) {
+      var all = $$("[data-q]:not(tr)").filter(function (x) { return !x.closest("[data-mk]"); });
+      own = lastBefore(all, el);
+      if (own && h2 && !before(h2, own) && own !== h2) own = null; // вопрос из предыдущего экрана не подходит
+    }
+    if (own) ref = own.getAttribute("data-q") + (own.getAttribute("data-variant") ? " " + own.getAttribute("data-variant") : "");
+    var clone = el.cloneNode(true);
+    $$("[data-mk]", clone).forEach(function (x) { x.remove(); });
+    var quote = oneLine(clone.textContent);
+    if (quote.length > 40) quote = quote.slice(0, 40).trim() + "…";
+    return { screen: screen, ref: ref, quote: quote };
+  }
+  function closePop(keep) {
+    if (!pop) return;
+    var t = pop.targetEl;
+    if (t) t.classList.remove("mk-target");
+    pop.remove(); pop = null;
+    if (!keep) layout();
+  }
+  function openPop(note, isNew, el) {
+    closePop(true);
+    pop = h("div", { class: "mk-pop", role: "dialog", "aria-label": "Заметка" });
+    pop.targetEl = el;
+    if (el) el.classList.add("mk-target");
+    pop.appendChild(h("small", {}, noteCtx(note) || "заметка"));
+    var ta = h("textarea", { "aria-label": "Текст заметки", placeholder: "Что здесь не так или что поправить" });
+    ta.value = note.text || "";
+    pop.appendChild(ta);
+    var row = h("div", { class: "mk-row" });
+    var del = h("button", { type: "button" }, "Удалить");
+    var cancel = h("button", { type: "button" }, "Закрыть");
+    var ok = h("button", { type: "button", class: "mk-main" }, "Сохранить");
+    function commit() {
+      var text = ta.value.trim();
+      var i = S.n.indexOf(note);
+      if (text) { note.text = text; if (i < 0) S.n.push(note); }
+      else if (i >= 0) S.n.splice(i, 1);
+      closePop(true); notesChanged();
+    }
+    ok.addEventListener("click", commit);
+    cancel.addEventListener("click", function () { closePop(); });
+    del.addEventListener("click", function () {
+      var i = S.n.indexOf(note); if (i >= 0) S.n.splice(i, 1);
+      closePop(true); notesChanged();
+    });
+    ta.addEventListener("keydown", function (e) {
+      e.stopPropagation();
+      if (e.key === "Escape") { e.preventDefault(); closePop(); }
+      else if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); commit(); }
+    });
+    [del, cancel, ok].forEach(function (b) { row.appendChild(b); });
+    pop.appendChild(row);
+    doc.body.appendChild(pop);
+    var r = el ? el.getBoundingClientRect() : { left: 100, bottom: 100, top: 100 };
+    var x = Math.max(8, Math.min(r.left, innerWidth - (S.open ? 372 : 0) - 320));
+    var y = r.bottom + 8 > innerHeight - 190 ? Math.max(8, r.top - 190) : r.bottom + 8;
+    pop.style.left = x + "px"; pop.style.top = y + "px";
+    ta.focus();
+  }
+  var noting = false, noteBtn = null;
+  function setNoting(v) {
+    noting = v;
+    doc.documentElement.classList.toggle("mk-noting", v);
+    if (noteBtn) noteBtn.setAttribute("aria-pressed", v ? "true" : "false");
+    if (v) toast("Щелкните по макету, чтобы поставить заметку · Esc — отмена");
+  }
+  doc.addEventListener("keydown", function (e) {
+    if (noting && e.key === "Escape" && !(pop && pop.contains(e.target))) { e.preventDefault(); e.stopPropagation(); setNoting(false); }
+  }, true);
+  doc.addEventListener("click", function (e) {
+    if ((!e.altKey && !noting) || !e.target.closest || e.target.closest("[data-mk]")) return;
+    setNoting(false);
+    e.preventDefault(); e.stopPropagation();
+    var el = e.target, d = describe(el);
+    openPop({ path: pathOf(el), tag: el.tagName, screen: d.screen, ref: d.ref, quote: d.quote, text: "" }, true, el);
+  }, true);
+
+  function notesChanged() { save(); renderNotes(); layout(); refresh(); }
+  function renderNotes() {
+    notesEl.textContent = "";
+    var pins = $$(".mk-pin");
+    pins.forEach(function (p) { p.remove(); });
+    if (!S.n.length) { notesEl.appendChild(h("div", { class: "mk-note" }, "Нет. Кнопка «📌 Заметка» или N, затем щелчок по макету (или Alt+щелчок).")); }
+    S.n.forEach(function (n, i) {
+      var row = h("div", { class: "mk-note" });
+      var num = h("a", { title: "Показать на макете" }, String(i + 1));
+      num.addEventListener("click", function () { var t = resolve(n.path); if (t) go(t); else openPop(n, false, null); });
+      var sp = h("span", {}, oneLine(n.text));
+      var sm = h("small", {}, " " + noteCtx(n));
+      sp.appendChild(sm);
+      var edit = h("button", { type: "button", title: "Изменить" }, "✎");
+      edit.addEventListener("click", function () { openPop(n, false, resolve(n.path)); });
+      row.appendChild(num); row.appendChild(sp); row.appendChild(edit);
+      notesEl.appendChild(row);
+      var pin = h("button", { type: "button", class: "mk-pin", title: oneLine(n.text), "aria-label": "Заметка " + (i + 1) }, String(i + 1));
+      pin.addEventListener("click", function () { openPop(n, false, resolve(n.path)); });
+      pin.noteRef = n;
+      layer.appendChild(pin);
+    });
+    layout();
+  }
+  function layout() {
+    if (!layer) return;
+    $$(".mk-pin", layer).forEach(function (pin) {
+      var el = resolve(pin.noteRef.path);
+      if (!el) { pin.style.display = "none"; return; }
+      var r = el.getBoundingClientRect();
+      if (!r.width && !r.height) { pin.style.display = "none"; return; }
+      pin.style.display = "";
+      pin.style.left = Math.max(2, r.left + scrollX - 8) + "px";
+      pin.style.top = (r.top + scrollY - 8) + "px";
+    });
+  }
+
+  // ---------- обновление ----------
+  function changed(skip) { save(); refresh(skip); }
+  function setVal(inp, val, skip) { if (inp !== skip && inp !== doc.activeElement && inp.value !== val) inp.value = val; }
+  function refresh(skip) {
+    var done = 0, total = 0;
+    Q.forEach(function (q) {
+      var a = S.a[q.id] || { v: [], own: "", c: "" };
+      q.btns.forEach(function (b) { b.el.setAttribute("aria-pressed", a.v.indexOf(b.v) >= 0 ? "true" : "false"); });
+      q.pbtns.forEach(function (b) { b.el.setAttribute("aria-pressed", a.v.indexOf(b.v) >= 0 ? "true" : "false"); });
+      q.vels.forEach(function (x) { x.el.classList.toggle("mk-sel", a.v.indexOf(x.v) >= 0); });
+      var st = statText(q);
+      q.stats.forEach(function (s) { s.textContent = st === "—" ? "" : "ответ: " + st; });
+      q.itemStat.textContent = st;
+      var ok = answered(q.id);
+      q.item.classList.toggle("mk-done", ok);
+      q.item.classList.toggle("mk-closed", q.closed);
+      q.ownBtn.setAttribute("aria-pressed", oneLine(a.own) ? "true" : "false");
+      q.ownIn.style.display = ownOpen[q.id] || oneLine(a.own) ? "" : "none";
+      setVal(q.ownIn, a.own, skip);
+      setVal(q.ta, a.c, skip);
+      q.inputs.forEach(function (i) { setVal(i, a.c, skip); });
+      if (!q.closed) { total++; if (ok) done++; }
+    });
+    countEl.textContent = "отвечено " + done + " из " + total;
+    tab.textContent = "Ответы · " + done + "/" + total;
+    sumEl.value = summary();
+  }
+
+  // ---------- копирование, экспорт, импорт, сброс ----------
+  var toastEl = null;
+  function toast(msg) {
+    if (toastEl) toastEl.remove();
+    toastEl = h("div", { class: "mk-toast", role: "status" }, msg);
+    doc.body.appendChild(toastEl);
+    var t = toastEl;
+    setTimeout(function () { if (t.parentNode) t.remove(); }, 2200);
+  }
+  function copyText(text, btn) {
+    function fallback() {
+      sumEl.focus(); sumEl.select();
+      var ok = false;
+      try { ok = doc.execCommand("copy"); } catch (e) { ok = false; }
+      toast(ok ? "Сводка скопирована" : "Не удалось скопировать — выделено, нажмите Ctrl+C");
+    }
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(function () { toast("Сводка скопирована"); }, fallback);
+    } else fallback();
+  }
+  function exportJson() {
+    var blob = new Blob([JSON.stringify({ kit: 1, mockup: FILE, a: S.a, n: S.n }, null, 2)], { type: "application/json" });
+    var a = doc.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = FILE.replace(/\.html?$/, "") + "-answers.json";
+    a.setAttribute("data-mk", "");
+    doc.body.appendChild(a); a.click(); a.remove();
+    setTimeout(function () { URL.revokeObjectURL(a.href); }, 1000);
+  }
+  function importJson(input) {
+    var f = input.files && input.files[0];
+    input.value = "";
+    if (!f) return;
+    var r = new FileReader();
+    r.onload = function () {
+      try {
+        var d = JSON.parse(String(r.result));
+        if (!d || typeof d.a !== "object" || !Array.isArray(d.n)) throw new Error("формат");
+        if ((Object.keys(S.a).length || S.n.length) && !confirm("Заменить текущие ответы и заметки импортированными?")) return;
+        S.a = d.a; S.n = d.n;
+        save(); renderNotes(); refresh(); toast("Импортировано");
+      } catch (e) { toast("Не удалось прочитать файл ответов"); }
+    };
+    r.readAsText(f);
+  }
+  function resetAll() {
+    if (!confirm("Сбросить все ответы и заметки в этом макете?")) return;
+    S.a = {}; S.n = []; ownOpen = {};
+    save(); renderNotes(); refresh();
+  }
+
+  // ---------- запуск ----------
+  function init() {
+    load();
+    collect();
+    if (!Q.length) return;
+    layer = h("div", { class: "mk-layer" });
+    layer.style.cssText = "position:absolute;left:0;top:0;width:0;height:0;overflow:visible";
+    doc.body.appendChild(layer);
+    injectBars();
+    buildPanel();
+    renderNotes();
+    refresh();
+    setOpen(S.open, false);
+    addEventListener("resize", function () { layout(); shiftFixed(); });
+    addEventListener("load", layout);
+    doc.addEventListener("click", function () { setTimeout(function () { layout(); shiftFixed(); }, 200); });
+  }
+  if (doc.readyState === "loading") doc.addEventListener("DOMContentLoaded", init); else init();
+})();
+</script>
+<!-- mockup-kit:end -->
+</body>
+</html>
