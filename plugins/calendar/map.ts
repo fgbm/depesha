@@ -56,15 +56,11 @@ const safeColor = (c: string) => (/^#[0-9a-f]{3,8}$/i.test(c) ? c : "var(--accen
 
 // Towards black and white in turn, then further (decision 4.1 А); the cycle starts again past the fifth.
 const SHADES = [-0.35, 0.35, -0.55, 0.55];
+// On a dark paper a colour mixed towards black merges with the paper and with the other shades.
+const DARK_SHADES = [0.3, 0.5, 0.65, 0.8];
 
-// The colour of a mailbox's calendar `index` in the server's order: the first keeps the mailbox's
-// colour, the others are mixed towards black or white in sRGB. Anything but a hex of 3 or 6 digits
-// is left as it is.
-export function shade(color: string, index: number): string {
-  const hex = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.exec(color)?.[1];
-  if (index < 1 || !hex) return color;
-  const full = hex.length === 3 ? [...hex].map((d) => d + d).join("") : hex;
-  const mix = SHADES[(index - 1) % SHADES.length];
+// `full` is six hex digits; `mix` below 0 goes towards black, above 0 towards white, in sRGB.
+function mixed(full: string, mix: number): string {
   const to = mix < 0 ? 0 : 255;
   const channels = [0, 2, 4].map((i) => {
     const c = parseInt(full.slice(i, i + 2), 16);
@@ -73,6 +69,18 @@ export function shade(color: string, index: number): string {
       .padStart(2, "0");
   });
   return `#${channels.join("")}`;
+}
+
+// The colour of a mailbox's calendar `index` in the server's order: the first keeps the mailbox's
+// colour, the others are a `light-dark()` pair, which follows the theme's `color-scheme`
+// (src/app.css). Anything but a hex of 3 or 6 digits is left as it is, so the output is built from a
+// checked hex only.
+export function shade(color: string, index: number): string {
+  const hex = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.exec(color)?.[1];
+  if (index < 1 || !hex) return color;
+  const full = hex.length === 3 ? [...hex].map((d) => d + d).join("") : hex;
+  const nth = (mixes: number[]) => mixes[(index - 1) % mixes.length];
+  return `light-dark(${mixed(full, nth(SHADES))}, ${mixed(full, nth(DARK_SHADES))})`;
 }
 
 // The local midnights an all-day meeting runs between, `end` the first after it: the ones nearest
@@ -146,7 +154,7 @@ export function shown(events: Event[], colorOf: (accountId: string) => string, l
     const time = e.all_day ? "" : short ? clock.format(t.start) : hours(clock, lang, t.start, t.end);
     const classNames = e.cancelled ? ["pale"] : e.mine === "unanswered" ? ["ask"] : [];
     if (short) classNames.push("short");
-    const styles = [`--c: ${safeColor(shade(colorOf(e.account_id), nth(e)))}`];
+    const styles = [`--c: ${shade(safeColor(colorOf(e.account_id)), nth(e))}`];
     const on = layer.get(t);
     const level = Math.min(on?.level ?? 0, LAST_LEVEL);
     if (on?.level === 0) classNames.push("under");

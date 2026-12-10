@@ -223,30 +223,58 @@ describe("the pill of a letter", () => {
   });
 });
 
+// The two shades of `shade("#4a9a6a", index)`, for the light paper and for the dark one.
+const pair = (index: number) => /^light-dark\((#[0-9a-f]{6}), (#[0-9a-f]{6})\)$/.exec(shade("#4a9a6a", index))?.slice(1) ?? [];
+const light = (index: number) => pair(index)[0];
+const dark = (index: number) => pair(index)[1];
+const brightness = (hex: string) => [1, 3, 5].reduce((sum, i) => sum + parseInt(hex.slice(i, i + 2), 16), 0);
+
+describe("the shades of a mailbox's calendars on dark paper", () => {
+  it("only lighten, by 30, 50, 65 and 80 %: a colour mixed towards black merges with the dark paper", () => {
+    expect([1, 2, 3, 4].map(dark)).toEqual(["#80b897", "#a5cdb5", "#c0dccb", "#dbebe1"]);
+    for (const i of [1, 2, 3, 4]) expect(brightness(dark(i))).toBeGreaterThan(brightness("#4a9a6a"));
+  });
+
+  it("start the cycle again past the fourth", () => {
+    expect(dark(5)).toBe("#80b897");
+    expect(dark(8)).toBe(dark(4));
+  });
+
+  it("paint a meeting of a mailbox whose colour is not a hex in the accent, whatever its calendar", () => {
+    const calendars: CalendarOf[] = [
+      { account_id: "a", href: "/a/main/", name: "Основной" },
+      { account_id: "a", href: "/a/family/", name: "Семья" },
+    ];
+    const [family] = shown([event("2026-12-11T07:00Z", "2026-12-11T08:00Z", { calendar: "/a/family/" })], () => "red; background: url(x)", "ru", calendars);
+    expect(family.styles).toEqual(["--c: var(--accent)"]);
+  });
+});
+
 describe("the shades of a mailbox's calendars (decision 4.1 А)", () => {
   it("keeps the mailbox's colour for the first calendar", () => {
     expect(shade("#4a9a6a", 0)).toBe("#4a9a6a");
   });
 
-  it("goes darker by 35 % for the second, lighter by 35 % for the third", () => {
-    expect(shade("#4a9a6a", 1)).toBe("#306445");
-    expect(shade("#4a9a6a", 2)).toBe("#89bd9e");
+  it("goes darker by 35 % for the second, lighter by 35 % for the third, on light paper", () => {
+    expect(light(1)).toBe("#306445");
+    expect(light(2)).toBe("#89bd9e");
   });
 
   it("goes darker and lighter by 55 % next, then starts the cycle again", () => {
-    expect(shade("#4a9a6a", 3)).toBe("#214530");
-    expect(shade("#4a9a6a", 4)).toBe("#aed2bc");
+    expect(light(3)).toBe("#214530");
+    expect(light(4)).toBe("#aed2bc");
     expect(shade("#4a9a6a", 5)).toBe(shade("#4a9a6a", 1));
     expect(shade("#4a9a6a", 8)).toBe(shade("#4a9a6a", 4));
   });
 
   it("reads a colour of three digits and answers with six", () => {
-    expect(shade("#fff", 1)).toBe("#a6a6a6");
+    expect(shade("#fff", 1)).toBe("light-dark(#a6a6a6, #ffffff)");
     expect(shade("#fff", 0)).toBe("#fff");
   });
 
   it("leaves what is not a colour as it is", () => {
     expect(shade("red; background: url(x)", 1)).toBe("red; background: url(x)");
+    expect(shade("var(--accent)", 2)).toBe("var(--accent)");
   });
 
   it("paints a meeting of a mailbox's second calendar in the first shade, by the server's order of the mailbox's own calendars", () => {
