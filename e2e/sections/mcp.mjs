@@ -2,8 +2,8 @@
 //
 // The run plays the agent program: it speaks MCP over HTTP to the app, as Claude Code does, and
 // looks at what the person sees of it.
-import { spawn } from "node:child_process";
-import { app, d, env, helper, screenshot, step, invoke, press, textOf, openFolder, composeClosed, closeSettings, section, stamp } from "../kit.mjs";
+import { execFileSync, spawn } from "node:child_process";
+import { app, d, env, helper, profile, screenshot, step, invoke, press, textOf, openFolder, openBySubject, composeClosed, closeSettings, section, stamp } from "../kit.mjs";
 import { exited, killGroup } from "../procs.mjs";
 
 // Not the app's own port: the developer's Depesha may hold it.
@@ -133,6 +133,7 @@ export async function run() {
     await d.click(await d.find(`${page} button[role='switch'][value='send']`));
     await d.click(await d.find(`${page} button[role='switch'][value='delete_forever']`));
     await d.click(await d.find(`${page} button[role='switch'][value='settings']`));
+    await d.click(await d.find(`${page} button[role='switch'][value='mailboxes']`));
     await d.click(await d.find(`${page} input[name='mcp-box']`));
     await screenshot("mcp-connect");
     await d.click(await d.find(`${page} button[type=submit]`));
@@ -526,6 +527,197 @@ export async function run() {
     const row = () => d.exec("return [...document.querySelectorAll(arguments[0])].find((r) => r.innerText.includes(arguments[1]))?.innerText ?? ''", `${page} table tr`, line);
     await d.until("rule taken back", async () => (await format()) === "" && (await row()).includes("отменено"), 30000);
     await closeSettings();
+  });
+
+  await step("10.10.5.7", "агент читает свой ящик без пароля, меняет название и цвет; «Отменить» в тосте их возвращает", async () => {
+    const [box] = JSON.parse(await tool(token, "list_mailboxes"));
+    // An empty label or colour is left out of the account.
+    const own = async () => {
+      const a = (await invoke("accounts")).find((x) => x.id === box.id);
+      return [a.label ?? "", a.color ?? ""];
+    };
+    const [label, color] = await own();
+    const read = await tool(token, "read_mailbox");
+    if (!read.startsWith(`Mailbox ${box.email}.\n`) || !/^password: (saved|not saved)$/m.test(read)) throw new Error(`ящик для агента: ${read}`);
+    if (read.includes("secret")) throw new Error(`агент видит пароль ящика: ${read}`);
+
+    const changed = await tool(token, "change_mailbox", { label: "Работа", color: "#3f7cc4" });
+    if (!changed.startsWith(`Changed ${box.email}: label, color. To take it back, call undo with action `)) throw new Error(`ответ агенту: ${changed}`);
+    const undo = await toastButton(`Claude Code изменил ящик ${box.email}: «Название ящика», «Цвет»`);
+    // By the mailbox's own row: «Работа» is also the name of one of its folders.
+    const shown = () =>
+      d.exec(
+        "const b = document.querySelector(arguments[0]); return b ? [b.querySelector('.name').innerText.trim(), b.querySelector('.dot').style.getPropertyValue('--dot').trim()] : null",
+        `nav.side .account-name[title='${box.email}']`,
+      );
+    const seen = await d.until("the new name in the sidebar", async () => {
+      const now = await shown();
+      return now?.[0] === "Работа" ? now : null;
+    });
+    if (seen[1] !== "#3f7cc4") throw new Error(`цвет ящика в панели: ${seen[1]}`);
+    const after = await own();
+    if (after.join(" ") !== "Работа #3f7cc4") throw new Error(`ящик после агента: ${JSON.stringify(after)}`);
+    await screenshot("mcp-mailbox", { toasts: true });
+    await d.click(undo);
+    await d.until("name and colour taken back", async () => {
+      const [l, c] = await own();
+      return l === label && c === color && (await shown())?.[0] === (label.trim() || box.email);
+    }, 30000);
+  });
+
+  await step("10.10.5.8", "агент меняет клавишу команды: занятая отклоняется, свободная сразу работает в списке, отмена её возвращает", async () => {
+    const theme = `Клавиша агента ${stamp.replaceAll(":", "")}`;
+    const custom = async () => (await invoke("settings_get")).keybindings.custom;
+    try {
+      const keys = await tool(token, "read_keys");
+      if (!/^core\.archive — Готово: убрать в архив: e \(default: e\)$/m.test(keys)) throw new Error(`клавиши для агента: ${keys}`);
+      const taken = await call(token, "change_keys", { command: "core.archive", keys: ["r"] });
+      if (!taken.refused || taken.text !== "r is the key of Ответить (core.reply). Take it off that command first, or choose another key. Nothing was changed.") {
+        throw new Error(`занятая клавиша: ${JSON.stringify(taken)}`);
+      }
+      if ((await custom())["core.archive"]) throw new Error("отказ изменил клавиши");
+
+      const changed = await tool(token, "change_keys", { command: "core.archive", keys: ["Shift+e"] });
+      const action = /^Готово: убрать в архив \(core\.archive\) now has Shift\+e\. To take it back, call undo with action (\d+)\.$/.exec(changed)?.[1];
+      if (!action) throw new Error(`ответ агенту: ${changed}`);
+      await toastButton("Claude Code изменил клавиши «Готово: убрать в архив»: Shift+E/У");
+      await screenshot("mcp-keys", { toasts: true });
+      const saved = (await custom())["core.archive"];
+      if (JSON.stringify(saved) !== JSON.stringify(["Shift+e"])) throw new Error(`сохранено: ${JSON.stringify(saved)}`);
+
+      helper("deliver", theme);
+      await d.until("letter found", async () => (await find(theme))[0], 60000, 1000);
+      await openFolder("Входящие");
+      await openBySubject(theme);
+      await press("E", { shiftKey: true, code: "KeyE" });
+      await d.until("archived by the new key", async () => helper("count", "Архив", theme) === "1", 30000, 1000);
+
+      await tool(token, "undo", { action: Number(action) });
+      await d.until("keys taken back", async () => !(await custom())["core.archive"], 30000);
+    } finally {
+      // A key left by a failure would change what the keys of later sections do.
+      const s = await invoke("settings_get");
+      if (s.keybindings.custom["core.archive"]) {
+        const rest = { ...s.keybindings.custom };
+        delete rest["core.archive"];
+        await invoke("settings_set", { settings: { ...s, keybindings: { ...s.keybindings, custom: rest } } });
+      }
+      for (const folder of ["INBOX", "Архив"]) helper("delete", folder, theme);
+      await invoke("sync_now", {});
+      const left = async () => {
+        const rows = [...(await invoke("messages", { query: { role: "inbox", limit: 2000 } })), ...(await invoke("messages", { query: { role: "archive", limit: 2000 } }))];
+        return !rows.some((r) => r.subject === theme);
+      };
+      await d.until("letter gone from the cache", left, 30000, 1000);
+    }
+  });
+
+  await step("10.10.5.9", "агент добавляет ящик только с шифрованием; удаление ящика — после ответа в окне, ящик уходит из доступа агента", async () => {
+    const bob = "bob@local.test";
+    const [box] = JSON.parse(await tool(token, "list_mailboxes"));
+    const accounts = () => invoke("accounts");
+    const inSidebar = async () => (await d.findAll(`nav.side .account-name[title='${bob}']`)).length === 1;
+    const server = (host, port, security) => ({ host, port, security });
+    let second = null;
+    try {
+      const had = await accounts();
+      if (had.some((a) => a.email === bob)) throw new Error(`${bob} в Депеше до шага`);
+      const plain = await call(token, "add_mailbox", { email: bob, password: "secret", username: "bob", imap: server("127.0.0.1", 3143, "plain"), smtp: server("127.0.0.1", 3025, "plain") });
+      if (!plain.refused || plain.text !== "Depesha connects without encryption only when the person allows it in the window.") throw new Error(`ящик без шифрования: ${JSON.stringify(plain)}`);
+      // GreenMail's TLS ports carry a self-signed certificate: only the person can trust it, in the window.
+      const tls = await call(token, "add_mailbox", { email: bob, password: "secret", username: "bob", imap: server("localhost", 3993, "tls"), smtp: server("localhost", 3465, "tls") });
+      const untrusted = "The server's certificate is not trusted. Nothing was added. The person can add the mailbox in Depesha and decide whether to trust it.";
+      if (!tls.refused || tls.text !== untrusted) throw new Error(`ящик с недоверенным сертификатом: ${JSON.stringify(tls)}`);
+      if ((await accounts()).length !== had.length) throw new Error("после отказов агенту в Депеше новый ящик");
+
+      // No server of the stand lets the agent add a mailbox: the person adds the second one, as the setup does.
+      const added = await invoke("account_save", {
+        account: { id: "", display_name: "Боб", email: bob, username: "bob", imap: server("127.0.0.1", 3143, "plain"), smtp: server("127.0.0.1", 3025, "plain") },
+        password: "secret",
+        grant: null,
+      });
+      // The mailbox page reloads the lists after `account_save` itself; the call above went around it.
+      await invoke("plugin:event|emit", { event: "accounts-changed", payload: {} });
+      await d.until("second mailbox in the sidebar", inSidebar, 20000);
+      second = await invoke("mcp_connect", { name: "Codex", rights: ["mailboxes"], accounts: [box.id, added.id] });
+      const listed = async () => JSON.parse(await tool(second.token, "list_mailboxes")).map((m) => m.email).sort().join(", ");
+      if ((await listed()) !== [box.email, bob].sort().join(", ")) throw new Error(`ящики второго агента: ${await listed()}`);
+
+      const declining = call(second.token, "remove_mailbox", { mailbox: bob });
+      declining.catch(() => {});
+      await d.until("question", asked, 15000);
+      const title = (await textOf(`${ask} h3`)).trim();
+      if (title !== `Codex хочет удалить ящик ${bob} из Депеши`) throw new Error(`вопрос: «${title}»`);
+      const note = (await textOf(`${ask} .note`)).trim();
+      if (note !== "Письма на сервере останутся. Codex ждёт ответа.") throw new Error(`строка под вопросом: «${note}»`);
+      const yes = (await textOf(`${ask} .btn.primary`)).trim();
+      if (yes !== "Удалить ящик") throw new Error(`главная кнопка: «${yes}»`);
+      await ready();
+      await screenshot("mcp-remove-question");
+      await d.pressKey("\uE007");
+      const declined = await declining;
+      if (!declined.refused || declined.text !== `The user did not allow removing ${bob}. Nothing was removed.`) throw new Error(`ответ агенту после отказа: ${JSON.stringify(declined)}`);
+      await d.until("question closed", async () => !(await asked()), 5000);
+      if (!(await accounts()).some((a) => a.email === bob) || !(await inSidebar())) throw new Error("отклонённое удаление убрало ящик");
+
+      const allowing = call(second.token, "remove_mailbox", { mailbox: bob });
+      allowing.catch(() => {});
+      await d.until("question again", asked, 15000);
+      await ready();
+      await d.click(await d.until("«Удалить ящик»", () => d.xpath("//div[@role='alertdialog']//button[normalize-space(.)='Удалить ящик']")));
+      const allowed = await allowing;
+      const removed = `Removed ${bob} from Depesha. The mail on its server stays. It cannot be undone with undo; add_mailbox can add it again.`;
+      if (allowed.refused || allowed.text !== removed) throw new Error(`ответ агенту после «Удалить ящик»: ${allowed.text}`);
+      await d.until(`toast «Codex удалил ящик ${bob}»`, async () => (await textOf(".toasts")).includes(`Codex удалил ящик ${bob}`), 15000);
+      await d.until("mailbox gone from the sidebar", async () => !(await inSidebar()), 15000);
+      if ((await accounts()).some((a) => a.email === bob)) throw new Error("ящик остался в Депеше");
+      if ((await listed()) !== box.email) throw new Error(`удалённый ящик остался в доступе агента: ${await listed()}`);
+
+      await openPage();
+      await d.click(await d.find(`${page} summary`));
+      const rows = await d.until("removal in the journal", async () => {
+        const all = await d.exec("return [...document.querySelectorAll(arguments[0])].map((r) => r.innerText)", `${page} table tr`);
+        return all.some((r) => r.includes(`удалил ящик ${bob}`) && r.includes("вы разрешили")) ? all : null;
+      });
+      if (!rows.some((r) => r.includes("хотел удалить ящик") && r.includes("вы отклонили"))) throw new Error(`в журнале нет отклонённого удаления: ${JSON.stringify(rows)}`);
+      await closeSettings();
+    } finally {
+      // Section «second» adds this mailbox through the wizard, and 10.10.6 expects one agent.
+      const left = (await accounts()).find((a) => a.email === bob);
+      if (left) await invoke("account_remove", { id: left.id });
+      if (second) await invoke("mcp_revoke", { id: second.id });
+    }
+  });
+
+  await step("10.10.5.10", "агент меняет сервер ящика: без пароля и с недоверенным сертификатом — отказ до вопроса, вход прежний", async () => {
+    const [box] = JSON.parse(await tool(token, "list_mailboxes"));
+    const signIn = async () => {
+      const a = (await invoke("accounts")).find((x) => x.id === box.id);
+      return JSON.stringify([a.username, a.imap, a.smtp]);
+    };
+    const before = await signIn();
+    // GreenMail's IMAPS: a server the mailbox has never used, with a certificate nobody trusted.
+    const imap = { host: "localhost", port: 3993, security: "tls" };
+    const bare = await call(token, "change_mailbox_sign_in", { imap });
+    if (!bare.refused || bare.text !== "Give password: a new server gets the password from you, not the saved one. Nothing was changed.") throw new Error(`новый сервер без пароля: ${JSON.stringify(bare)}`);
+
+    // Not awaited at once: a question would hold the call until the 90 s timeout.
+    let settled = false;
+    const changing = call(token, "change_mailbox_sign_in", { imap, password: "secret" });
+    changing.then(() => (settled = true), () => (settled = true));
+    await d.until("answer or question", async () => settled || (await asked()), 30000);
+    if (!settled) throw new Error("Депеша спросила о сервере, вход на который не прошёл проверку");
+    const checked = await changing;
+    const untrusted = "The server's certificate is not trusted. Nothing was changed. The person can open the mailbox in Depesha and decide whether to trust it.";
+    if (!checked.refused || checked.text !== untrusted) throw new Error(`новый сервер с недоверенным сертификатом: ${JSON.stringify(checked)}`);
+    if ((await signIn()) !== before) throw new Error(`вход ящика изменился: ${await signIn()}`);
+
+    let found = "";
+    try {
+      // grep exits 1 when nothing matches: that is the good outcome.
+      found = execFileSync("grep", ["-rlaF", "--", "secret", profile], { encoding: "utf-8" });
+    } catch {}
+    if (found.trim()) throw new Error(`пароль, который вводил агент, найден в файлах: ${found}`);
   });
 
   await step("10.10.6", "отозванный агент получает отказ, выключенный плагин закрывает порт", async () => {
