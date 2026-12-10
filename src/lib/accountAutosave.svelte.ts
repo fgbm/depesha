@@ -5,6 +5,7 @@
 // reaches the server (the server, the ports, the login, the password, the sign-in) waits for
 // «Check and save»: it cannot be reconnected with every letter typed.
 
+import { untrack } from "svelte";
 import { api, asError } from "./api";
 import type { AccountForm } from "./accountForm.svelte";
 import { t, type Key } from "./i18n.svelte";
@@ -93,6 +94,11 @@ export class AccountAutosave {
    * in its own shape is not saved again and again.
    */
   private baseline: Record<string, unknown>;
+  /**
+   * The saved mailbox as the page last took it in, the shape the backend gave its own writes
+   * included: a saved value that differs from it came from outside the page.
+   */
+  private known: Record<string, unknown>;
   /** What the backend refused, by key: not sent again until the field says something else. */
   private refused: Record<string, unknown> = {};
 
@@ -116,9 +122,15 @@ export class AccountAutosave {
       },
     });
     this.baseline = ownOf(form.account());
+    this.known = ownOf(this.saved());
     form.settle = () => this.settled();
     form.afterConnection = () => this.flush(true);
     form.resume = () => this.touch();
+    // The page is made while its component starts, so this effect ends with it.
+    $effect(() => {
+      void JSON.stringify(ownOf(this.saved()));
+      untrack(() => this.follow());
+    });
   }
 
   /** The mailbox as it is saved. */
@@ -146,6 +158,26 @@ export class AccountAutosave {
       if (!same(mine[key], this.baseline[key]) && !same(mine[key], saved[key])) out[key] = mine[key];
     }
     return Object.keys(out).length ? out : null;
+  }
+
+  /** The mailbox was saved from outside the page (an agent): a field the user has not touched shows what is saved now, a touched one keeps what is typed. */
+  follow() {
+    // The page's own write reloads the mailboxes before it is done; the end of the write looks again.
+    if (this.inflight) return;
+    const saved = ownOf(this.saved());
+    const mine = ownOf(this.form.account());
+    const keys: string[] = [];
+    for (const key of Object.keys(OWN)) {
+      // A limit that is not a number is typed, even when the last good one still says the old limit.
+      if (key === "quota_limit_mb" && this.form.limitError) continue;
+      if (same(saved[key], this.known[key])) continue;
+      this.known[key] = saved[key];
+      if (same(mine[key], this.baseline[key])) keys.push(key);
+    }
+    if (!keys.length) return;
+    this.form.adopt(this.saved(), keys);
+    const now = ownOf(this.form.account());
+    for (const key of keys) this.baseline[key] = now[key];
   }
 
   /** A text is typed in a field of the page and not yet left. */
@@ -206,7 +238,9 @@ export class AccountAutosave {
         for (const part of split(patch, groups)) await this.save(part);
       })
       .catch((e) => app.ui.fail(e))
-      .finally(() => this.inflight--);
+      .finally(() => {
+        if (--this.inflight === 0) this.follow();
+      });
     return this.chain;
   }
 
@@ -214,11 +248,14 @@ export class AccountAutosave {
   private async save(patch: Record<string, unknown>) {
     const names = (keys: string[]) => [...new Set(keys.map((k) => t(OWN[k])))].join(", ");
     await this.auto.commitWords("account", patch, (keys) => t("account.autosaved", { names: names(keys) }), names);
+    const saved = ownOf(this.saved());
     for (const key of Object.keys(patch)) {
       if (key in this.refused) continue;
       // Written, or turned into something else by the backend (a name left empty is the address):
-      // the field still says what it said, which is not a change to send again at every focusout.
+      // the field still says what it said, which is not a change to send again at every focusout,
+      // nor one to take in from outside.
       this.baseline[key] = patch[key];
+      this.known[key] = saved[key];
     }
   }
 

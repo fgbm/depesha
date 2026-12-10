@@ -415,3 +415,87 @@ describe("a key changed again during a check (#120, ревью 5)", () => {
     await saving;
   });
 });
+
+const agentSig = { id: "s1", name: "Agent", html: "<p>A</p>", text: "A" };
+
+/**
+ * A write from outside the page (an agent): the backend stores it and the window reloads the mailboxes.
+ * Vitest builds Svelte for the server, where the effect that calls `follow` does not run.
+ */
+async function outside(own: AccountAutosave, patch: Record<string, unknown>) {
+  await api.accountPatchOwn.getMockImplementation()!("a", patch);
+  await app.mailboxes.loadAccounts();
+  own.follow();
+}
+
+describe("a mailbox changed from outside while its page is open (#57)", () => {
+  it("shows a signature added and made the default, and the next edit does not send the old list", async () => {
+    const { form, own, stored } = open();
+    await outside(own, { signatures: [agentSig], default_signature: "s1" });
+    expect(form.signatures).toEqual([agentSig]);
+    expect(form.defaultSignature).toBe("s1");
+    form.name = "Jane D";
+    own.typed();
+    own.commit();
+    await vi.advanceTimersByTimeAsync(100);
+    expect(api.accountPatchOwn.mock.calls).toEqual([["a", { display_name: "Jane D" }]]);
+    // «Проверить и сохранить» sends the whole mailbox.
+    await form.checkAndSave();
+    expect(stored().signatures).toEqual([agentSig]);
+    expect(stored().default_signature).toBe("s1");
+  });
+
+  it("keeps the signatures the user is editing, while a field the user left alone follows", async () => {
+    const { form, own, stored } = open();
+    const mine = { id: "u", name: "Mine", html: "<p>M</p>", text: "M" };
+    form.signatures = [mine];
+    own.typed();
+    own.touch();
+    await outside(own, { signatures: [agentSig], label: "Agent" });
+    expect(form.signatures).toEqual([mine]);
+    expect(form.label).toBe("Agent");
+    own.commit();
+    await vi.advanceTimersByTimeAsync(100);
+    expect(stored().signatures).toEqual([mine]);
+    expect(stored().label).toBe("Agent");
+  });
+});
+
+describe("the page's own write is not a change from outside (#57)", () => {
+  it("leaves a name the backend turned into the address as typed, and writes it once", async () => {
+    const { form, own, stored } = open();
+    const write = api.accountPatchOwn.getMockImplementation()!;
+    api.accountPatchOwn.mockImplementation(async (id: string, patch: Record<string, unknown>) =>
+      write(id, patch.display_name === "" ? { ...patch, display_name: base.email } : patch),
+    );
+    form.name = "";
+    own.typed();
+    own.commit();
+    await vi.advanceTimersByTimeAsync(100);
+    expect(stored().display_name).toBe(base.email);
+    own.follow();
+    expect(form.name).toBe("");
+    own.commit();
+    await vi.advanceTimersByTimeAsync(100);
+    expect(api.accountPatchOwn).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not put back a pick changed again while its write is under way", async () => {
+    const { form, own, stored } = open();
+    const reload = deferred<AccountView[]>();
+    api.accounts.mockReturnValueOnce(reload.promise);
+    form.composeFormat = "markdown";
+    own.touch();
+    await vi.advanceTimersByTimeAsync(100);
+    expect(stored().compose_format).toBe("markdown");
+    // The reload of the write lands, and the page's effect runs before the write is done.
+    form.composeFormat = "";
+    app.mailboxes.accounts = [{ ...stored(), status: null } as AccountView];
+    own.follow();
+    expect(form.composeFormat).toBe("");
+    reload.resolve([{ ...stored(), status: null } as AccountView]);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(form.composeFormat).toBe("");
+    expect(api.accountPatchOwn).toHaveBeenCalledTimes(1);
+  });
+});
