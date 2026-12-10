@@ -1,16 +1,18 @@
 // The pictures of the calendar page: a week of an Exchange mailbox, one day in a narrow window, the
 // card of an invitation not answered yet, the letters in the grid and the list of a pill of several,
-// the line of an overlap in an invitation in the reader, the reminders' settings and a mailbox that
-// does not answer, in the light and the dark «Чернила». The stand has no Exchange: the meetings come
-// from e2e/fake-ews.mjs. The stand's mailbox is added by the wizard, the Exchange one by the app's
-// command in the first session.
+// the line of an overlap in an invitation in the reader, the reminders' settings, a mailbox that
+// does not answer, the connecting of Yandex and Google calendars, the shades of one mailbox's
+// calendars and the answers to an invitation from the grid, in the light and the dark «Чернила».
+// The stand has no Exchange: the meetings come from e2e/fake-ews.mjs. The stand's mailbox is added
+// by the wizard, the Exchange one by the app's command in the first session.
 //
 //   SHOTS_OUT=… SHOTS_HTML=… DEPESHA_APP=… e2e/keyring.sh node e2e/calendar-shots.mjs
 //
 // Needs the stand seeded with `imap_helper.py demo-seed 0.8.0`, Xvfb and a debug build with
 // `--features e2e` (e2e/README.md). SHOTS_HTML is one page with every frame inside and its caption
-// under it (default <SHOTS_OUT>/calendar-frames.html). The letters and the invitation stand on
-// Thursday and Friday of the week: run it before Thursday 09:10.
+// under it (default <SHOTS_OUT>/calendar-frames.html). The letters stand on Thursday and Friday of
+// the week, and after Thursday 09:10 their frames are left out. The invitation's meeting is on
+// Friday at 16:00: run it before then.
 
 import { execFileSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
@@ -32,6 +34,7 @@ const IRINA = { name: "Ирина Соколова", email: "i.sokolova@corp.exa
 const PETR = { name: "Пётр Волков", email: "p.volkov@corp.example" };
 const HR = { name: "Отдел кадров", email: "hr@corp.example" };
 const ASKED = "AAMkRetro";
+const ASKED_UID = "retro-sprint@corp.example";
 
 // The meetings of this week, Monday to Friday, in local time. One of each kind the grid draws
 // apart: all day, an overlap, unanswered, declined (not drawn), cancelled, one's own.
@@ -48,7 +51,7 @@ const MEETINGS = [
   { subject: "Согласование бюджета", start: at(1, 11, 30), end: at(1, 12, 30), location: "Переговорная 4", organizer: PETR, response: "Tentative" },
   { subject: "Планёрка отдела", start: at(2, 10), end: at(2, 10, 30), location: "Переговорная 3", organizer: IRINA, response: "Accept" },
   { subject: "Обед с партнёрами", start: at(2, 13), end: at(2, 14), location: "Ресторан «Север»", organizer: PETR, response: "Decline" },
-  { id: ASKED, subject: "Ретроспектива спринта", start: at(2, 15), end: at(2, 16), location: "Переговорная 2", organizer: IRINA, response: "NoResponseReceived" },
+  { id: ASKED, uid: ASKED_UID, subject: "Ретроспектива спринта", start: at(2, 15), end: at(2, 16), location: "Переговорная 2", organizer: IRINA, response: "NoResponseReceived" },
   { subject: "Выездная конференция", start: at(3, 0), end: at(4, 0), allDay: true, location: "Технопарк", organizer: PETR, response: "Accept" },
   { subject: "Собеседование: фронтенд", start: at(3, 16), end: at(3, 17), location: "Переговорная 1", organizer: HR, response: "Accept", cancelled: true },
   { subject: "Итоги недели", start: at(4, 10), end: at(4, 11, 30), location: "Переговорная 3", organizer: ME, response: "Organizer" },
@@ -196,6 +199,21 @@ async function openGroup() {
   await sleep(600);
 }
 
+async function lettersFrames() {
+  await lettersInTheWeek();
+  for (const scheme of ["light", "dark"]) {
+    const dark = scheme === "dark";
+    await theme(scheme);
+    await take(
+      `calendar-letters-${scheme}`,
+      `письма в сетке, ${dark ? "тёмные «Чернила»" : "светлая тема"}: в четверг в 9:10 три отложенных письма одной пилюлей «3 письма», в 13:00 — срок ответа «Ответ нужен: ${WAIT}»; в пятницу в 10:15 «Вернётся: ${SINGLE}» стоит сбоку от встречи «Итоги недели».`,
+    );
+    await openGroup();
+    await take(`calendar-group-${scheme}`, `Enter на пилюле «3 письма»: карточка со списком её писем, у каждого своё время; ${dark ? "тёмные «Чернила»" : "светлая тема"}.`);
+    await closeCard();
+  }
+}
+
 const settingsOf = async (calendar) => {
   const settings = await invoke("settings_get");
   await invoke("settings_set", { settings: { ...settings, plugin_settings: { ...settings.plugin_settings, calendar } } });
@@ -214,6 +232,188 @@ async function reminderSettings() {
   await sleep(500);
 }
 
+// The connecting of the calendars. Two more mailboxes of the stand stand for Yandex and Google, and
+// the stand's own one, named «Дом», for a Yandex mailbox connected, with three calendars. The stand
+// has no Yandex, Google or CalDAV, and the fake Exchange has no letters: the page's asks of
+// `calendar_status`, `calendar_list`, `calendar_events` and `meeting_letter` are answered by
+// `answerHere`, every other command goes to the backend.
+const YANDEX = { id: "krylova@example.com-1", label: "Яндекс", email: "krylova@example.com", username: "alice" };
+const GMAIL = { id: "anna.krylova@example.com-1", label: "Gmail", email: "anna.krylova@example.com", username: "bob" };
+const HOME = "Дом";
+const CALENDARS = [
+  { href: "/calendars/anna/events-default/", name: "Мои события" },
+  { href: "/calendars/anna/family/", name: "Семья" },
+  { href: "/calendars/anna/holidays/", name: "Праздники" },
+];
+// In the hours the Exchange mailbox leaves free, of the first two calendars: the third is unticked.
+const OWN = [
+  { title: "Тренировка", start: at(0, 12), end: at(0, 13), location: "Фитнес-клуб", calendar: 0 },
+  { title: "Стоматолог", start: at(1, 15), end: at(1, 16), location: "Клиника на Садовой", calendar: 0 },
+  { title: "Родительское собрание", start: at(2, 17), end: at(2, 18), location: "Школа № 12", calendar: 1 },
+  { title: "Обед с мамой", start: at(3, 12, 30), end: at(3, 13, 30), location: null, calendar: 1 },
+  { title: "Йога", start: at(4, 12), end: at(4, 13), location: "Студия на Лесной", calendar: 0 },
+];
+
+// A floating time, read by the reader's clock, as a CalDAV event without a zone is.
+const wall = (t) => ({ year: t.getFullYear(), month: t.getMonth() + 1, day: t.getDate(), hour: t.getHours(), minute: t.getMinutes(), all_day: false, zone: null, offset: null });
+
+function connectPlan(home) {
+  const calendars = CALENDARS.map((c) => ({ account_id: home, ...c }));
+  return {
+    status: [
+      { account_id: home, kind: "yandex", state: "ready" },
+      { account_id: YANDEX.id, kind: "yandex", state: "needs_password" },
+      { account_id: GMAIL.id, kind: "google", state: "needs_access" },
+    ],
+    lists: { [home]: calendars },
+    calendars,
+    events: OWN.map((m, i) => ({
+      from: unix(m.start),
+      to: unix(m.end),
+      event: {
+        account_id: home,
+        id: `own-${i + 1}`,
+        change_key: null,
+        uid: `own-${i + 1}@example.org`,
+        title: m.title,
+        start: wall(m.start),
+        end: wall(m.end),
+        all_day: false,
+        location: m.location,
+        organizer: null,
+        mine: "organizer",
+        cancelled: false,
+        calendar: CALENDARS[m.calendar].href,
+      },
+    })),
+    letter: { uid: ASKED_UID, answer: { message_id: "invite-retro-sprint@corp.example", answerable: true, answer: null } },
+  };
+}
+
+// Tauri's `invoke` cannot be replaced (kit.mjs `pickFolder`): the request is caught under it, at
+// `fetch("ipc://localhost/<command>")`. A list and the meetings are added to the backend's own
+// answer, and an error of the backend goes as it is.
+const answerHere = (plan) =>
+  d.exec(
+    `const plan = arguments[0];
+    const fetch = window.fetch;
+    const ok = (v) => new Response(JSON.stringify(v), { headers: { "Content-Type": "application/json", "Tauri-Response": "ok" } });
+    const plus = async (url, init, add) => {
+      const r = await fetch(url, init);
+      return r.headers.get("Tauri-Response") === "ok" ? ok(add(await r.json())) : r;
+    };
+    window.fetch = (url, init) => {
+      const cmd = decodeURIComponent(String(url)).split("/").pop();
+      const args = typeof init?.body === "string" ? JSON.parse(init.body) : {};
+      if (cmd === "calendar_status") return plus(url, init, (all) => [...all, ...plan.status]);
+      if (cmd === "calendar_list" && plan.lists[args.accountId]) return Promise.resolve(ok(plan.lists[args.accountId]));
+      if (cmd === "calendar_events") {
+        const own = plan.events.filter((e) => e.from < args.to && e.to > args.from).map((e) => e.event);
+        return plus(url, init, (span) => ({ ...span, events: [...span.events, ...own], calendars: [...span.calendars, ...plan.calendars] }));
+      }
+      if (cmd === "meeting_letter" && args.uid === plan.letter.uid) return Promise.resolve(ok(plan.letter.answer));
+      return fetch(url, init);
+    };`,
+    plan,
+  );
+
+async function addStandBox({ id, label, email, username }) {
+  const server = (port) => ({ host: "127.0.0.1", port, security: "plain" });
+  const account = { id, label, display_name: ME.name, email, username, imap: server(3143), smtp: server(3025), save_sent_copy: true };
+  await invoke("account_save", { account, password: "secret" });
+}
+
+// The page reads the mailboxes at its start: the ones added come with a new session, as in kit.boot.
+async function restart() {
+  await d.quit();
+  await sleep(1500);
+  await d.start(process.env.DEPESHA_APP ?? join(root, "target/debug/depesha"));
+  await d.until("the new mailboxes", async () => (await sidebarText().catch(() => "")).includes(GMAIL.label), 60000);
+  await d.button("Входящие");
+  await d.setRect(1280, 860);
+  await sleep(1500);
+}
+
+// The fake Exchange above is stopped by now: this one has the same meetings under another port.
+async function connectFrames() {
+  const exchange = await startFakeEws({ meetings: MEETINGS });
+  try {
+    await addExchange(exchange.url);
+    for (const box of [YANDEX, GMAIL]) await addStandBox(box);
+    const home = (await invoke("accounts")).find((a) => ![EXCHANGE, YANDEX.id, GMAIL.id].includes(a.id)).id;
+    await invoke("account_patch_own", { id: home, patch: { label: HOME } });
+    const settings = await invoke("settings_get");
+    const calendar = { ...settings.plugin_settings.calendar, hidden: { [home]: [CALENDARS[2].href] } };
+    await invoke("settings_set", { settings: { ...settings, plugin_settings: { ...settings.plugin_settings, calendar } } });
+    await restart();
+    await theme("light");
+    await answerHere(connectPlan(home));
+    // The plugin asked for the calendars at its start, before the answers above; it asks again on this word of the backend.
+    await invoke("plugin:event|emit", { event: "calendar-changed", payload: {} });
+    await openCalendar();
+    await d.until("the quiet line and the meetings of «Дом»", async () => (await d.findAll(".week .quiet")).length === 1 && (await d.findAll(`.week .ec-event[data-id^="${home}:"]`)).length > 0, 20000);
+    await sleep(800);
+    await connectShots();
+  } finally {
+    await exchange.stop();
+  }
+}
+
+const scripted = "подставляет сценарий: у стенда нет Яндекса, Google и CalDAV";
+
+async function connectShots() {
+  for (const scheme of ["light", "dark"]) {
+    const look = scheme === "dark" ? "тёмные «Чернила»" : "светлая тема";
+    await theme(scheme);
+    await take(
+      `calendar-connect-quiet-${scheme}`,
+      `страница календаря, пока календари двух ящиков не подключены: тихая строка над сеткой с «Подключить» и «×»; ${look}. Ящики «Яндекс» и «Gmail» — ящики стенда, их состояния (calendar_status) ${scripted}; встречи ящика «Дом» (calendar_events) — тоже.`,
+    );
+    await d.click(await d.find(".week .quiet .connect"));
+    await d.until("the mailboxes' rows", () => d.exec("return document.querySelectorAll('.prefs .boxes .rw').length === 4 && document.querySelectorAll('.prefs .boxes .tick').length === 3"), 10000);
+    await sleep(1500);
+    await take(
+      `calendar-connect-settings-${scheme}`,
+      `«Подключить» в тихой строке открыл Настройки → Плагины → Календарь, «Календари ящиков»: «Работа» (Exchange) подключён; «Дом» (Яндекс) подключён, три календаря, «Праздники» без галочки; «Яндекс» ждёт пароль приложения; «Gmail» ждёт доступ к календарю; «Напоминать о встречах» выключено, как во всём профиле кадров; ${look}. Состояния ящиков (calendar_status) и список календарей «Дом» (calendar_list) ${scripted}.`,
+    );
+    await closeSettings();
+  }
+
+  await d.click(await d.find(".week .quiet .hide"));
+  await d.until("the quiet line hidden", async () => (await d.findAll(".week .quiet")).length === 0, 5000);
+  for (const scheme of ["light", "dark"]) {
+    await theme(scheme);
+    await take(
+      `calendar-week-shades-${scheme}`,
+      `неделя после «×» в тихой строке: встречи Exchange и ящика «Дом»; у «Дом» два календаря двумя оттенками его цвета — «Мои события» (Тренировка, Стоматолог, Йога) цветом ящика, «Семья» (Родительское собрание, Обед с мамой) темнее; ${scheme === "dark" ? "тёмные «Чернила»" : "светлая тема"}. Встречи «Дом» (calendar_events) ${scripted}; встречи Exchange — от поддельного сервера.`,
+    );
+  }
+
+  for (const scheme of ["light", "dark"]) {
+    const look = scheme === "dark" ? "тёмные «Чернила»" : "светлая тема";
+    await theme(scheme);
+    await openCard();
+    await d.until("the answers", () => d.exec("return [...document.querySelectorAll('.week .card button')].some((b) => b.innerText.includes('Принять'))"), 10000);
+    await sleep(600);
+    await take(
+      `calendar-grid-answers-${scheme}`,
+      `карточка приглашения без ответа («Ретроспектива спринта»), открыта щелчком в сетке: «Принять», «Под вопросом», «Отклонить»; ${look}. Письмо-приглашение этой встречи (meeting_letter) подставлено сценарием: у поддельного Exchange нет писем.`,
+    );
+    // A real Esc, not closeCard(): the focus goes back to the meeting as it does for the keyboard.
+    await d.pressKey("\uE00C");
+    await d.until("the focus on the meeting", () => d.exec("return !document.querySelector('.week .card') && document.activeElement?.dataset.id === arguments[0]", `${EXCHANGE}:${ASKED}`), 5000);
+    await d.pressKey("y");
+    await d.until("the answers' menu", async () => (await d.findAll(".pop .mi")).length === 3, 10000);
+    await sleep(600);
+    await take(
+      `calendar-grid-key-menu-${scheme}`,
+      `Esc закрыл карточку, фокус вернулся на «Ретроспективу спринта» в сетке, нажата «y»: меню ответов ядра под встречей, «Принять» 1, «Под вопросом» 2, «Отклонить» 3; ${look}. Письмо-приглашение (meeting_letter) подставлено сценарием.`,
+    );
+    await d.pressKey("\uE00C");
+    await d.until("the menu closed", async () => (await d.findAll(".pop .mi")).length === 0, 5000);
+  }
+}
+
 const escHtml = (s) => s.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
 
 function writeHtml() {
@@ -227,12 +427,13 @@ function writeHtml() {
     "body{font:15px/1.45 system-ui,sans-serif;max-width:1320px;margin:24px auto;padding:0 16px;background:#f3f1ec;color:#222}" +
     "figure{margin:0 0 40px}img{max-width:100%;border:1px solid #c9c5bd;border-radius:6px}figcaption{margin-top:8px}";
   const head = `<!doctype html><html lang="ru"><head><meta charset="utf-8"><title>Календарь: кадры</title><style>${style}</style></head><body>`;
-  const intro = `<h1>Календарь: кадры из настоящего приложения</h1><p>Ящик «Работа» — поддельный Exchange (e2e/fake-ews.mjs), неделя с ${monday.toLocaleDateString("ru-RU")}. Второй ящик — стенд GreenMail: письма в сетке отложены и отправлены командами приложения, приглашение — письмо стенда deliver-invite с датой этой недели. Напоминания о встречах в профиле кадров выключены, кроме кадров настроек.</p>`;
+  const intro = `<h1>Календарь: кадры из настоящего приложения</h1><p>Ящик «Работа» — поддельный Exchange (e2e/fake-ews.mjs), неделя с ${monday.toLocaleDateString("ru-RU")}. Второй ящик — стенд GreenMail: письма в сетке отложены и отправлены командами приложения, приглашение — письмо стенда deliver-invite с датой этой недели. Напоминания о встречах в профиле кадров выключены, кроме кадров настроек. В кадрах подключения ящики «Дом» (первый ящик стенда, переименованный командой приложения), «Яндекс» и «Gmail» — ящики стенда; что за них ответил сценарий, сказано под каждым кадром.</p>`;
   writeFileSync(htmlPath, `${head}${intro}\n${figures}\n</body></html>\n`);
   console.log(`HTML: ${htmlPath}`);
 }
 
-if (Date.now() >= BACK_GROUP.getTime()) throw new Error("письма и приглашение стоят в четверг и пятницу этой недели: снимать до четверга 09:10");
+// Snoozed past their time, the letters would be back in the inbox at once, and the grid would have none.
+const lettersFit = Date.now() < BACK_GROUP.getTime();
 const ews = await startFakeEws({ meetings: MEETINGS });
 try {
   deliverInvite();
@@ -263,18 +464,8 @@ try {
   }
 
   await theme("light");
-  await lettersInTheWeek();
-  for (const scheme of ["light", "dark"]) {
-    const dark = scheme === "dark";
-    await theme(scheme);
-    await take(
-      `calendar-letters-${scheme}`,
-      `письма в сетке, ${dark ? "тёмные «Чернила»" : "светлая тема"}: в четверг в 9:10 три отложенных письма одной пилюлей «3 письма», в 13:00 — срок ответа «Ответ нужен: ${WAIT}»; в пятницу в 10:15 «Вернётся: ${SINGLE}» стоит сбоку от встречи «Итоги недели».`,
-    );
-    await openGroup();
-    await take(`calendar-group-${scheme}`, `Enter на пилюле «3 письма»: карточка со списком её писем, у каждого своё время; ${dark ? "тёмные «Чернила»" : "светлая тема"}.`);
-    await closeCard();
-  }
+  if (lettersFit) await lettersFrames();
+  else console.log("Письма в сетке не сняты: четверг 09:10 этой недели прошёл.");
 
   // The page under 700 px shows one day: today.
   await d.setRect(600, 860);
@@ -327,8 +518,10 @@ try {
   await sleep(1500);
   for (const scheme of ["light", "dark"]) {
     await theme(scheme);
-    await take(`calendar-failed-${scheme}`, `ящик Exchange не отвечает (поддельный сервер остановлен), страница открыта заново: строка об ошибке над сеткой, письма в сетке остались; ${scheme === "dark" ? "тёмные «Чернила»" : "светлая тема"}.`);
+    await take(`calendar-failed-${scheme}`, `ящик Exchange не отвечает (поддельный сервер остановлен), страница открыта заново: строка об ошибке над сеткой${lettersFit ? ", письма в сетке остались" : ""}; ${scheme === "dark" ? "тёмные «Чернила»" : "светлая тема"}.`);
   }
+
+  await connectFrames();
 } finally {
   if (frames.length) writeHtml();
   console.log(`EWS: ${[...new Set(ews.ops)].join(", ")}`);
