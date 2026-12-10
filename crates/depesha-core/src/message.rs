@@ -703,7 +703,7 @@ fn is_scheme(s: &str) -> bool {
 
 // The value of an attribute in a tag as a mail program wrote it (`href="…"`, `href='…'`,
 // `href=…`). The case stays: a path in an address may be case-sensitive.
-fn tag_attribute(tag: &str, name: &str) -> Option<String> {
+pub(crate) fn tag_attribute(tag: &str, name: &str) -> Option<String> {
     let lower = tag.to_ascii_lowercase();
     let skip = |mut i: usize| {
         while matches!(lower.as_bytes().get(i), Some(b' ' | b'\t' | b'\n' | b'\r')) {

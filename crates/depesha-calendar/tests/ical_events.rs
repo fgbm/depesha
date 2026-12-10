@@ -1140,3 +1140,26 @@ fn a_meeting_keeps_its_description_and_the_link_into_its_call() {
         Some("Повестка\nВики: https://wiki.corp.example/x")
     );
 }
+
+#[test]
+fn a_description_google_wrote_as_html_reads_as_text() {
+    let text = object(
+        "",
+        &[&[
+            "UID:u1",
+            "SUMMARY:Созвон",
+            "DTSTART:20261102T090000Z",
+            "DTEND:20261102T100000Z",
+            r#"DESCRIPTION:Повестка<br>Ссылка: <a href="https://meet.google.com/abc-defg-hij">Google Meet</a>"#,
+        ]],
+    );
+    let found = events(&text, utc(2026, 11, 1), utc(2026, 11, 3));
+    let [one] = found.as_slice() else {
+        panic!("one meeting expected, got {found:?}");
+    };
+    assert_eq!(
+        one.description.as_deref(),
+        Some("Повестка\nСсылка: Google Meet (https://meet.google.com/abc-defg-hij)")
+    );
+    assert_eq!(one.link.as_deref(), Some("https://meet.google.com/abc-defg-hij"));
+}

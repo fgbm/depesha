@@ -7,9 +7,14 @@
 //! `windows_zones` translates) is turned into the reader's local time without a time zone
 //! database in the core.
 
+use std::borrow::Cow;
+
 use chrono::{Datelike, NaiveDate, NaiveDateTime, NaiveTime, TimeDelta};
 use mail_parser::{Message, MessageParser, MessagePart, MimeHeaders};
 use serde::{Deserialize, Serialize};
+
+use crate::markup::plain_text;
+use crate::message::tag_attribute;
 
 mod windows_zones;
 
@@ -564,31 +569,49 @@ fn unescape(value: &str) -> String {
     out
 }
 
-/// The name of the meeting without the words the sender's client wrote in front of it, in any
-/// case: Exchange puts «Canceled:» and «Updated:» into `SUMMARY` and into the subject of the
-/// meeting and of the letter, and a Russian Outlook writes «Отменено:» and «Обновлено:».
+// The words a client writes before the name of a cancelled meeting, in English and in Russian.
+const CANCELLED_WORDS: [&str; 3] = ["canceled:", "cancelled:", "отменено:"];
+
+// The other words a client writes before the name in a letter and in `SUMMARY`.
+const LETTER_WORDS: [&str; 11] = [
+    "updated:",
+    "accepted:",
+    "declined:",
+    "tentative:",
+    "re:",
+    "fw:",
+    "fwd:",
+    "обновлено:",
+    "принято:",
+    "отклонено:",
+    "под вопросом:",
+];
+
+/// The name of the meeting of a letter or a calendar file, without the words the sender's client
+/// wrote in front of it, in any case: Exchange puts «Canceled:» and «Updated:» into `SUMMARY` and
+/// into the letter's subject, and a Russian Outlook writes «Отменено:» and «Обновлено:». A name
+/// of such words alone stays as written.
 pub fn title(value: &str) -> String {
-    const WORDS: [&str; 14] = [
-        "canceled:",
-        "cancelled:",
-        "updated:",
-        "accepted:",
-        "declined:",
-        "tentative:",
-        "re:",
-        "fw:",
-        "fwd:",
-        "отменено:",
-        "обновлено:",
-        "принято:",
-        "отклонено:",
-        "под вопросом:",
-    ];
-    let mut text = value.trim();
-    while let Some(rest) = WORDS.iter().find_map(|word| after_word(text, word)) {
+    without_words(value, &[&CANCELLED_WORDS, &LETTER_WORDS])
+}
+
+/// The name of an Exchange calendar item. Exchange writes only a cancellation into the item's own
+/// subject, so any other word there is the organizer's and stays.
+pub fn item_title(subject: &str) -> String {
+    without_words(subject, &[&CANCELLED_WORDS])
+}
+
+fn without_words(value: &str, lists: &[&[&str]]) -> String {
+    let whole = value.trim();
+    let mut text = whole;
+    while let Some(rest) = lists
+        .iter()
+        .flat_map(|words| words.iter())
+        .find_map(|word| after_word(text, word))
+    {
         text = rest.trim_start();
     }
-    text.to_owned()
+    if text.is_empty() { whole } else { text }.to_owned()
 }
 
 // The text after `word` when it starts with it, compared letter by letter in lower case: a
@@ -916,7 +939,8 @@ fn meeting_of(props: &[Line<'_>], zones: &[Zone]) -> Option<Meeting> {
     let end = get("DTEND").and_then(|line| wall(line, zones));
     let all_day = start.all_day
         || get("X-MICROSOFT-CDO-ALLDAYEVENT").is_some_and(|line| line.value.trim().eq_ignore_ascii_case("TRUE"));
-    let description = get("DESCRIPTION").map(text).filter(|t| !t.is_empty());
+    // Whole: a link may stand past what the card keeps.
+    let notes = get("DESCRIPTION").map(|line| plain(&unescape(line.value)).into_owned());
     let location = get("LOCATION").map(text).filter(|place| !place.is_empty());
     // `URL` is often the event's page, not its call, so it counts only as a text does.
     let online: Vec<String> = [
@@ -932,7 +956,7 @@ fn meeting_of(props: &[Line<'_>], zones: &[Zone]) -> Option<Meeting> {
     let url = get("URL").map(text);
     let link = meeting_link(
         online.iter().map(String::as_str),
-        [location.as_deref(), url.as_deref(), description.as_deref()]
+        [location.as_deref(), url.as_deref(), notes.as_deref()]
             .into_iter()
             .flatten(),
     );
@@ -965,7 +989,7 @@ fn meeting_of(props: &[Line<'_>], zones: &[Zone]) -> Option<Meeting> {
             })
             .collect(),
         repeat: get("RRULE").and_then(|line| repeat(line.value)),
-        description,
+        description: notes.as_deref().and_then(description),
     })
 }
 
@@ -1050,20 +1074,119 @@ fn participation(value: &str) -> Participation {
 // The video services whose links «Подключиться» opens. A link in a meeting's place or text counts
 // only on one of these hosts: the agenda may link a wiki page or a document first. `*.` stands
 // for any subdomain, and the name itself is then not one: `ktalk.ru` is the service's own site.
-const VIDEO_SERVICES: [&str; 12] = [
+const VIDEO_SERVICES: [&str; 17] = [
     "teams.microsoft.com",
     "teams.live.com",
+    "teams.cloud.microsoft",
     "zoom.us",
     "*.zoom.us",
+    "*.zoomgov.com",
     "meet.google.com",
     "telemost.yandex.ru",
     "telemost.360.yandex.ru",
     "*.ktalk.ru",
     "meet.jit.si",
     "jazz.sber.ru",
+    // SberJazz under its newer name.
+    "salutejazz.ru",
+    "*.mts-link.ru",
+    "dion.vc",
     "*.webex.com",
     "join.skype.com",
 ];
+
+// A Teams link may lead to a channel or a chat; only these paths lead to a meeting.
+const TEAMS_HOSTS: [&str; 3] = ["teams.microsoft.com", "teams.live.com", "teams.cloud.microsoft"];
+const TEAMS_MEETINGS: [&str; 2] = ["/l/meetup-join/", "/meet/"];
+
+// Characters of a description kept: a body may be a whole letter pasted into the meeting.
+const DESCRIPTION_CHARS: usize = 16_000;
+
+/// The notes of a meeting as a card shows them: trimmed, lines ended by `\n`, none when empty,
+/// and cut with `…` after 16 000 characters.
+pub fn description(text: &str) -> Option<String> {
+    let text = text.trim().replace("\r\n", "\n");
+    if text.is_empty() {
+        return None;
+    }
+    Some(match text.char_indices().nth(DESCRIPTION_CHARS) {
+        Some((at, _)) => format!("{}…", text.get(..at).unwrap_or_default()),
+        None => text,
+    })
+}
+
+// Google writes a description as HTML. A text with `<br>` or a closing tag is taken for it: a
+// plain one may hold `<https://…>` or `<name@host>`, but hardly `</b>`.
+fn is_html(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    lower.match_indices('<').any(|(at, _)| {
+        let tag = lower.get(at + 1..).unwrap_or_default();
+        let br = tag
+            .strip_prefix("br")
+            .is_some_and(|rest| rest.starts_with(['>', '/', ' ']));
+        let closing = tag
+            .strip_prefix('/')
+            .is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_alphabetic()));
+        br || closing
+    })
+}
+
+// The text of a description written as HTML: a block or `<br>` ends a line, and a link keeps its
+// address, which may be the way into the call.
+fn plain(text: &str) -> Cow<'_, str> {
+    if is_html(text) {
+        Cow::Owned(plain_text(&anchors(text)))
+    } else {
+        Cow::Borrowed(text)
+    }
+}
+
+// `<a href="X">T</a>` as `T (X)`, or as `X` when `T` says the same.
+fn anchors(html: &str) -> String {
+    // ASCII lower case keeps every byte where it was, so an offset in it is one in `html`.
+    let lower = html.to_ascii_lowercase();
+    let mut out = String::with_capacity(html.len());
+    let mut at = 0;
+    while let Some(open) = anchor_at(&lower, at) {
+        let Some(head_end) = lower.get(open..).and_then(|rest| rest.find('>')).map(|i| open + i) else {
+            break;
+        };
+        let Some(close) = lower
+            .get(head_end..)
+            .and_then(|rest| rest.find("</a>"))
+            .map(|i| head_end + i)
+        else {
+            break;
+        };
+        let inner = html.get(head_end + 1..close).unwrap_or_default();
+        out.push_str(html.get(at..open).unwrap_or_default());
+        match html.get(open..head_end).and_then(|tag| tag_attribute(tag, "href")) {
+            Some(href) if plain_text(inner).trim() == plain_text(&href).trim() => out.push_str(&href),
+            Some(href) => {
+                out.push_str(inner);
+                out.push_str(" (");
+                out.push_str(&href);
+                out.push(')');
+            }
+            None => out.push_str(inner),
+        }
+        at = close + "</a>".len();
+    }
+    out.push_str(html.get(at..).unwrap_or_default());
+    out
+}
+
+// Where the next `<a` tag starts: `<abbr>` and `<area>` are other tags.
+fn anchor_at(lower: &str, mut from: usize) -> Option<usize> {
+    loop {
+        let open = from + lower.get(from..)?.find("<a")?;
+        let next = lower.get(open + 2..)?;
+        if next.starts_with(|c: char| c.is_ascii_whitespace() || c == '>') {
+            return Some(open);
+        }
+        from = open + 2;
+    }
+}
 
 /// The way into the meeting's call, which «Подключиться» opens. `online` are the values of the
 /// properties that name it, and the first web address there is taken whatever its host. Else
@@ -1111,27 +1234,35 @@ fn links(text: &str) -> impl Iterator<Item = &str> {
             from = at + end;
             return tail
                 .get(..end)
-                .map(|link| link.trim_end_matches(['.', ',', ';', ':', '!', '?']));
+                .map(|link| link.trim_end_matches(['.', ',', ';', ':', '!', '?', ']', '}', '*', '\'']));
         }
     })
 }
 
-// Whether the link's host is one of `VIDEO_SERVICES`. The user and the port before and after the
-// host are not part of it.
+// Whether the link's host is one of `VIDEO_SERVICES`, on a Teams host with the path of a meeting.
+// The user and the port before and after the host are not part of it.
 fn video(link: &str) -> bool {
     let Some(after) = scheme_end(link).and_then(|end| link.get(end..)) else {
         return false;
     };
     let authority = after.split(['/', '?', '#', '\\']).next().unwrap_or_default();
+    let path = after.get(authority.len()..).unwrap_or_default();
     let host = authority.rsplit('@').next().unwrap_or_default();
     let host = host.split(':').next().unwrap_or_default().trim_end_matches('.');
     let host = host.to_ascii_lowercase();
-    VIDEO_SERVICES.iter().any(|known| match known.strip_prefix("*.") {
+    let known = VIDEO_SERVICES.iter().any(|known| match known.strip_prefix("*.") {
         Some(domain) => host
             .strip_suffix(domain)
             .is_some_and(|sub| sub.len() > 1 && sub.ends_with('.')),
         None => host == *known,
-    })
+    });
+    let meeting = || {
+        TEAMS_MEETINGS.iter().any(|prefix| {
+            path.get(..prefix.len())
+                .is_some_and(|head| head.eq_ignore_ascii_case(prefix))
+        })
+    };
+    known && (!TEAMS_HOSTS.contains(&host.as_str()) || meeting())
 }
 
 #[cfg(test)]
@@ -1957,5 +2088,135 @@ mod tests {
             meeting_link(["tel:+70000000000"], ["https://zoom.us/j/2"]).as_deref(),
             Some("https://zoom.us/j/2")
         );
+    }
+
+    #[test]
+    fn exchange_writes_only_a_cancellation_into_a_calendar_item_s_subject() {
+        assert_eq!(item_title("Под вопросом: релиз"), "Под вопросом: релиз");
+        assert_eq!(item_title("Updated: Обзор"), "Updated: Обзор");
+        assert_eq!(item_title("Отменено: Обзор"), "Обзор");
+        assert_eq!(item_title("CANCELLED: Обзор"), "Обзор");
+        assert_eq!(item_title("Canceled: Re: Обзор"), "Re: Обзор");
+    }
+
+    #[test]
+    fn a_name_of_the_words_alone_stays_as_written() {
+        assert_eq!(item_title("Canceled:"), "Canceled:");
+        assert_eq!(title("Canceled:"), "Canceled:");
+        assert_eq!(title(" Отменено: Re: "), "Отменено: Re:");
+    }
+
+    /// The one meeting of a calendar of these lines.
+    fn meeting_of_lines(lines: &[&str]) -> Meeting {
+        let mut body = vec!["UID:one"];
+        body.extend(WHEN);
+        body.extend(lines);
+        let notice = read(&calendar("REQUEST", &body), None);
+        let [meeting] = notice.events.as_slice() else {
+            panic!("one meeting expected, got {:?}", notice.events);
+        };
+        meeting.clone()
+    }
+
+    #[test]
+    fn the_newer_names_of_the_services_are_known_too() {
+        let link = |text: &str| meeting_link([], [text]);
+        for known in [
+            "https://teams.cloud.microsoft/meet/123?p=abc",
+            "https://salutejazz.ru/calls/abc",
+            "https://my.mts-link.ru/j/123",
+            "https://agency.zoomgov.com/j/123",
+            "https://dion.vc/event/abc",
+        ] {
+            assert_eq!(link(&format!("Ссылка: {known}")).as_deref(), Some(known), "{known}");
+        }
+        for unknown in ["https://mts-link.ru/", "https://zoomgov.com.corp.example/j/1"] {
+            assert_eq!(link(unknown), None, "{unknown}");
+        }
+    }
+
+    #[test]
+    fn a_teams_link_counts_only_when_it_leads_to_a_meeting() {
+        let channel = "https://teams.microsoft.com/l/channel/19%3aabc%40thread.tacv2/General?groupId=1";
+        let chat = "https://teams.microsoft.com/l/chat/0/0?users=anna@corp.example";
+        let agenda = format!("Канал: {channel}\nЧат: {chat}\nВстреча: {TEAMS}");
+        assert_eq!(meeting_link([], [agenda.as_str()]).as_deref(), Some(TEAMS));
+        assert_eq!(meeting_link([], [channel]), None);
+        for meeting in [
+            "https://teams.live.com/meet/9876543210",
+            "https://teams.microsoft.com/meet/123456?p=abc",
+        ] {
+            assert_eq!(meeting_link([], [meeting]).as_deref(), Some(meeting), "{meeting}");
+        }
+        // A property naming the online link is taken whatever its path.
+        assert_eq!(meeting_link([channel], []).as_deref(), Some(channel));
+    }
+
+    #[test]
+    fn brackets_and_marks_after_a_link_are_not_part_of_it() {
+        for text in [
+            "[https://zoom.us/j/1]",
+            "{https://zoom.us/j/1}",
+            "**https://zoom.us/j/1**",
+            "'https://zoom.us/j/1'",
+            "[Zoom](https://zoom.us/j/1)",
+            "https://zoom.us/j/1].",
+        ] {
+            assert_eq!(
+                meeting_link([], [text]).as_deref(),
+                Some("https://zoom.us/j/1"),
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_description_is_trimmed_and_cut_past_its_length() {
+        assert_eq!(description(" \r\n "), None);
+        assert_eq!(
+            description(" Повестка\r\nВторая строка \r\n").as_deref(),
+            Some("Повестка\nВторая строка")
+        );
+        let whole = "ж".repeat(16_000);
+        assert_eq!(description(&whole).as_deref(), Some(whole.as_str()));
+        let cut = description(&"ж".repeat(20_000)).unwrap_or_default();
+        assert_eq!(cut.chars().count(), 16_001);
+        assert!(cut.ends_with("ж…"), "{}", &cut[cut.len() - 10..]);
+    }
+
+    #[test]
+    fn a_long_description_is_cut_but_its_link_is_found() {
+        let long = format!("DESCRIPTION:{} https://zoom.us/j/1", "ж".repeat(20_000));
+        let meeting = meeting_of_lines(&[&long]);
+        let text = meeting.description.unwrap_or_default();
+        assert_eq!(text.chars().count(), 16_001);
+        assert!(text.ends_with('…'));
+        assert_eq!(meeting.link.as_deref(), Some("https://zoom.us/j/1"));
+    }
+
+    #[test]
+    fn a_description_written_as_html_reads_as_text() {
+        let html = concat!(
+            "DESCRIPTION:Повестка:<br>итоги &amp; планы<ul><li>Первое</li><li>Второе</li></ul>",
+            r#"<a href="https://meet.google.com/abc-defg-hij">Google Meet</a><br>"#,
+            r#"<A HREF='https://wiki.corp.example/q?a=1&amp;b=2'>https://wiki.corp.example/q?a=1&amp;b=2</A>"#,
+            "<p>Конец</p>",
+        );
+        let meeting = meeting_of_lines(&[html]);
+        assert_eq!(
+            meeting.description.as_deref(),
+            Some(
+                "Повестка:\nитоги & планы\nПервое\nВторое\nGoogle Meet (https://meet.google.com/abc-defg-hij)\nhttps://wiki.corp.example/q?a=1&b=2\nКонец"
+            )
+        );
+        assert_eq!(meeting.link.as_deref(), Some("https://meet.google.com/abc-defg-hij"));
+        // Angle brackets around an address are no HTML.
+        let plain = "DESCRIPTION:Zoom: <https://zoom.us/j/1>\\nАнна <anna@corp.example>";
+        let meeting = meeting_of_lines(&[plain]);
+        assert_eq!(
+            meeting.description.as_deref(),
+            Some("Zoom: <https://zoom.us/j/1>\nАнна <anna@corp.example>")
+        );
+        assert_eq!(meeting.link.as_deref(), Some("https://zoom.us/j/1"));
     }
 }

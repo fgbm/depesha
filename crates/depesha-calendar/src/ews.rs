@@ -1,9 +1,9 @@
 //! The calendar folders of an Exchange mailbox and their meetings, through EWS.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
-use chrono::{DateTime, Datelike, Timelike, Utc};
-use depesha_core::calendar::{Party, Wall, meeting_link, title};
+use chrono::{DateTime, Datelike, TimeDelta, TimeZone, Timelike, Utc};
+use depesha_core::calendar::{Party, Wall, description, item_title, meeting_link};
 use depesha_core::ews::{
     RawFolder, Session, child, distinguished, escape, folder_tree, parse, responses, single, text,
 };
@@ -36,6 +36,13 @@ const SEQUENCE_ID: u32 = 0x8201;
 
 // Items per `GetItem` of bodies: a body may be long, and fewer items keep one answer small.
 const BODIES_PER_ASK: usize = 100;
+
+// The named property (`PS_PUBLIC_STRINGS`) Teams writes its meeting's link into. Safe Links
+// rewrites the links of the body, not this one.
+const TEAMS_URL: &str = "SkypeTeamsMeetingUrl";
+
+// Bodies kept for a mailbox, its calendars together: a busy week is a few hundred meetings.
+const KEPT: usize = 2_000;
 
 // The cancelled bit of `AppointmentState`, a bit set (MS-OXOCAL `asfCanceled`). Exchange may set
 // it on a meeting whose `IsCancelled` stays false.
@@ -101,21 +108,72 @@ fn whole_root<'a, 'i>(resp: Node<'a, 'i>, op: &str) -> Result<Node<'a, 'i>> {
 }
 
 /// What the bodies of a mailbox's meetings gave, by calendar folder, kept between reads so that a
-/// read asks `GetItem` only for the meetings new or changed since the last read of their calendar.
+/// read asks `GetItem` only for the meetings new or changed since. The grid, the reminders and
+/// other readers read windows of their own, so a read forgets only the meetings of its window it
+/// did not give, besides those long over and, past a bound, those that end first.
 #[derive(Debug, Default)]
 pub struct Bodies(HashMap<String, HashMap<String, Body>>);
 
-// What one version of a meeting's body gave.
+// What one version of a meeting's body gave, and when the meeting was.
 #[derive(Debug, Clone)]
 struct Body {
     change_key: String,
+    start: DateTime<Utc>,
+    end: DateTime<Utc>,
     link: Option<String>,
     description: Option<String>,
 }
 
+impl Bodies {
+    // After a read of `calendar` between `from` and `to` gave `events`, forgets in that calendar
+    // the meetings of the window the read did not give: deleted or moved. In every calendar it
+    // forgets the meetings that ended a day before `now`, unless this read gave them. Past `KEPT`,
+    // the meetings that end first go first.
+    fn forget(
+        &mut self,
+        calendar: &str,
+        events: &[Event],
+        (from, to): (DateTime<Utc>, DateTime<Utc>),
+        now: DateTime<Utc>,
+    ) {
+        let given: HashSet<&str> = events.iter().map(|e| e.id.as_str()).collect();
+        let old = now
+            .checked_sub_signed(TimeDelta::days(1))
+            .unwrap_or(DateTime::<Utc>::MIN_UTC);
+        for (folder, known) in &mut self.0 {
+            let read = folder == calendar;
+            known.retain(|id, body| {
+                if read && given.contains(id.as_str()) {
+                    return true;
+                }
+                // A meeting of no length is in the window when it starts there.
+                let in_window = body.start < to && (body.end > from || body.start >= from);
+                !(read && in_window) && body.end >= old
+            });
+        }
+        self.0.retain(|_, known| !known.is_empty());
+        let count: usize = self.0.values().map(HashMap::len).sum();
+        if count <= KEPT {
+            return;
+        }
+        let mut ends: Vec<(DateTime<Utc>, String, String)> = self
+            .0
+            .iter()
+            .flat_map(|(folder, known)| known.iter().map(|(id, body)| (body.end, folder.clone(), id.clone())))
+            .collect();
+        ends.sort_unstable();
+        for (_, folder, id) in ends.into_iter().take(count - KEPT) {
+            if let Some(known) = self.0.get_mut(&folder) {
+                known.remove(&id);
+            }
+        }
+    }
+}
+
 /// The meetings of the calendar folder `calendar` (its EWS id) between `from` and `to`, with the
 /// link and the description their bodies give. Exchange expands a repeated meeting in a
-/// `CalendarView` itself: each occurrence comes as an item of its own.
+/// `CalendarView` itself: each occurrence comes as an item of its own. `now` tells `bodies`
+/// which meetings are over.
 pub async fn events(
     s: &mut Session,
     bodies: &mut Bodies,
@@ -123,25 +181,26 @@ pub async fn events(
     calendar: &str,
     from: DateTime<Utc>,
     to: DateTime<Utc>,
+    now: DateTime<Utc>,
 ) -> Result<Vec<Event>> {
     let text_ = s.call(&find_body(calendar, from, to)).await?;
     let mut events = found(&text_, account_id, calendar)?;
-    // A failed read forgets what the calendar's bodies gave: the next one asks them all again.
-    let known = bodies.0.remove(calendar).unwrap_or_default();
-    let kept = read_bodies(s, &known, &mut events).await?;
-    bodies.0.insert(calendar.to_owned(), kept);
+    // A failed read keeps what it learned: a body is kept by the meeting's version, so it is
+    // never wrong, and the next read forgets what it must.
+    let known = bodies.0.entry(calendar.to_owned()).or_default();
+    read_bodies(s, account_id, known, &mut events).await?;
+    bodies.forget(calendar, &events, (from, to), now);
     Ok(events)
 }
 
 // Fills in the link and the description of each meeting: from `known` when it holds the meeting's
-// version, else from its body. Gives what the bodies gave for the meetings of this read only, so
-// a meeting gone from the calendar is forgotten.
+// version, else from its body, which `known` then keeps.
 async fn read_bodies(
     s: &mut Session,
-    known: &HashMap<String, Body>,
+    account_id: &str,
+    known: &mut HashMap<String, Body>,
     events: &mut [Event],
-) -> Result<HashMap<String, Body>> {
-    let mut kept = HashMap::new();
+) -> Result<()> {
     let mut unread = Vec::new();
     for (n, event) in events.iter_mut().enumerate() {
         let same = event
@@ -152,11 +211,11 @@ async fn read_bodies(
             Some(body) => {
                 event.link.clone_from(&body.link);
                 event.description.clone_from(&body.description);
-                kept.insert(event.id.clone(), body.clone());
             }
             None => unread.push(n),
         }
     }
+    let mut refused = Vec::new();
     for chunk in unread.chunks(BODIES_PER_ASK) {
         let ids: Vec<&str> = chunk
             .iter()
@@ -164,32 +223,57 @@ async fn read_bodies(
             .map(|e| e.id.as_str())
             .collect();
         let text_ = s.call(&get_body(&ids)).await?;
-        let read = texts(&text_, ids.len())?;
-        for (&n, body) in chunk.iter().zip(read) {
+        let answers = answers(&text_, ids.len())?;
+        for (&n, answer) in chunk.iter().zip(answers) {
             let Some(event) = events.get_mut(n) else {
                 continue;
             };
-            let description = body
-                .as_deref()
-                .map(|text| text.trim().replace("\r\n", "\n"))
-                .filter(|text| !text.is_empty());
-            let texts = [event.location.as_deref(), description.as_deref()];
-            event.link = meeting_link([], texts.into_iter().flatten());
-            event.description = description;
-            // A meeting gone since the view, or one without a version, is asked again next time.
-            if body.is_some()
-                && let Some(change_key) = &event.change_key
+            let (body, teams) = match answer {
+                Got::Item { body, teams } => (body, teams),
+                // The meeting is as the view gave it; only its notes are missing, and they are
+                // asked again next time.
+                Got::Refused(code) => {
+                    refused.push(code);
+                    event.link = meeting_link([], event.location.as_deref());
+                    event.description = None;
+                    continue;
+                }
+            };
+            let texts = [event.location.as_deref(), Some(body.as_str())];
+            event.link = meeting_link(teams.as_deref(), texts.into_iter().flatten());
+            event.description = description(&body);
+            // A meeting without a version is asked again next time.
+            if let Some(change_key) = &event.change_key
+                && let (Some(start), Some(end)) = (instant(&event.start), instant(&event.end))
             {
                 let body = Body {
                     change_key: change_key.clone(),
+                    start,
+                    end,
                     link: event.link.clone(),
                     description: event.description.clone(),
                 };
-                kept.insert(event.id.clone(), body);
+                known.insert(event.id.clone(), body);
             }
         }
     }
-    Ok(kept)
+    if !refused.is_empty() {
+        let count = refused.len();
+        refused.sort_unstable();
+        refused.dedup();
+        tracing::debug!(
+            account = %mailbox_tag(account_id),
+            codes = ?refused,
+            "calendar: {count} meeting bodies left unread"
+        );
+    }
+    Ok(())
+}
+
+// In UTC and to the minute, as `wall` keeps a time.
+fn instant(w: &Wall) -> Option<DateTime<Utc>> {
+    Utc.with_ymd_and_hms(w.year, w.month, w.day, w.hour, w.minute, 0)
+        .single()
 }
 
 // The meetings of a `FindItem` answer, their bodies not read yet.
@@ -233,20 +317,28 @@ fn find_body(calendar: &str, from: DateTime<Utc>, to: DateTime<Utc>) -> String {
     )
 }
 
+// `JoinOnlineMeetingUrl` is not asked: what Exchange gives for it depends on its version.
 fn get_body(ids: &[&str]) -> String {
     let ids: String = ids
         .iter()
         .map(|id| format!(r#"<t:ItemId Id="{}"/>"#, escape(id)))
         .collect();
     format!(
-        r#"<m:GetItem><m:ItemShape><t:BaseShape>IdOnly</t:BaseShape><t:BodyType>Text</t:BodyType><t:AdditionalProperties><t:FieldURI FieldURI="item:Body"/></t:AdditionalProperties></m:ItemShape><m:ItemIds>{ids}</m:ItemIds></m:GetItem>"#
+        r#"<m:GetItem><m:ItemShape><t:BaseShape>IdOnly</t:BaseShape><t:BodyType>Text</t:BodyType><t:AdditionalProperties><t:FieldURI FieldURI="item:Body"/><t:ExtendedFieldURI DistinguishedPropertySetId="PublicStrings" PropertyName="{TEAMS_URL}" PropertyType="String"/></t:AdditionalProperties></m:ItemShape><m:ItemIds>{ids}</m:ItemIds></m:GetItem>"#
     )
 }
 
-// The text body of each of the `asked` items of a `GetItem` answer, in the order asked: EWS gives
-// one message for each item. None for an item deleted since the view; any other refusal fails
-// the read, as a refused view does.
-fn texts(text_: &str, asked: usize) -> Result<Vec<Option<String>>> {
+// What `GetItem` gave for one meeting.
+enum Got {
+    Item { body: String, teams: Option<String> },
+    // The code of a refusal of this item alone: deleted since the view, broken, and the like.
+    Refused(String),
+}
+
+// The answer for each of the `asked` items of a `GetItem`, in the order asked: EWS gives one
+// message for each item. An answer for another number of items fails the read, as a refused
+// view does.
+fn answers(text_: &str, asked: usize) -> Result<Vec<Got>> {
     let doc = parse(text_)?;
     let answers = responses(&doc);
     if answers.len() != asked {
@@ -255,20 +347,27 @@ fn texts(text_: &str, asked: usize) -> Result<Vec<Option<String>>> {
             answers.len()
         )));
     }
-    answers
+    Ok(answers
         .into_iter()
         .map(|answer| match answer {
-            Ok(message) => Ok(Some(
-                child(message, "Items")
-                    .and_then(|items| items.first_element_child())
-                    .and_then(|item| text(item, "Body"))
-                    .unwrap_or_default()
-                    .to_owned(),
-            )),
-            Err(Error::Ews { code, .. }) if code == "ErrorItemNotFound" => Ok(None),
-            Err(e) => Err(e),
+            Ok(message) => {
+                let item = child(message, "Items").and_then(|items| items.first_element_child());
+                Got::Item {
+                    body: item.and_then(|item| text(item, "Body")).unwrap_or_default().to_owned(),
+                    teams: item.and_then(teams_link),
+                }
+            }
+            Err(Error::Ews { code, .. }) => Got::Refused(code),
+            Err(e) => Got::Refused(e.tag().to_owned()),
         })
-        .collect()
+        .collect())
+}
+
+fn teams_link(item: Node<'_, '_>) -> Option<String> {
+    extended(item)
+        .find(|(uri, _)| uri.attribute("PropertyName") == Some(TEAMS_URL))
+        .and_then(|(_, value)| value)
+        .map(str::to_owned)
 }
 
 // An item without an id or its times is left out.
@@ -286,7 +385,7 @@ fn event(it: Node<'_, '_>, account_id: &str, calendar: &str) -> Option<Event> {
         id,
         change_key: item_id.attribute("ChangeKey").map(str::to_owned),
         uid: filled(it, "UID"),
-        title: title(text(it, "Subject").unwrap_or_default()),
+        title: item_title(text(it, "Subject").unwrap_or_default()),
         start,
         end,
         all_day,
@@ -304,16 +403,21 @@ fn event(it: Node<'_, '_>, account_id: &str, calendar: &str) -> Option<Event> {
     })
 }
 
-// Exchange gives an extended property back under the URI it was asked by.
 fn sequence(it: Node<'_, '_>) -> Option<u32> {
-    it.children()
-        .filter(|p| p.is_element() && p.tag_name().name() == "ExtendedProperty")
-        .find(|p| {
-            child(*p, "ExtendedFieldURI")
-                .and_then(|uri| uri.attribute("PropertyId"))
+    extended(it)
+        .find(|(uri, _)| {
+            uri.attribute("PropertyId")
                 .is_some_and(|id| id.trim().parse() == Ok(SEQUENCE_ID))
         })
-        .and_then(|p| text(p, "Value")?.trim().parse().ok())
+        .and_then(|(_, value)| value?.trim().parse().ok())
+}
+
+// The extended properties of an item, each as its URI and its value. Exchange gives a property
+// back under the URI it was asked by.
+fn extended<'a, 'i>(it: Node<'a, 'i>) -> impl Iterator<Item = (Node<'a, 'i>, Option<&'a str>)> {
+    it.children()
+        .filter(|p| p.is_element() && p.tag_name().name() == "ExtendedProperty")
+        .filter_map(|p| Some((child(p, "ExtendedFieldURI")?, text(p, "Value"))))
 }
 
 // `xs:boolean`.

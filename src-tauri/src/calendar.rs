@@ -801,7 +801,16 @@ impl Server for Ews {
         account_id: &str,
         _: &[String],
     ) -> depesha_core::Result<Vec<Event>> {
-        ews::events(&mut self.session, &mut self.bodies, account_id, calendar, from, to).await
+        ews::events(
+            &mut self.session,
+            &mut self.bodies,
+            account_id,
+            calendar,
+            from,
+            to,
+            Utc::now(),
+        )
+        .await
     }
 }
 

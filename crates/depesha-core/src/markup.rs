@@ -66,7 +66,7 @@ const BLOCKS: [&str; 23] = [
 ];
 
 // The letter's words a line to a block, found without a tree.
-fn plain_text(html: &str) -> String {
+pub(crate) fn plain_text(html: &str) -> String {
     let mut search = Search::new(html);
     let mut out = String::with_capacity(html.len());
     let (mut at, mut line_start, mut in_pre) = (0, true, false);
