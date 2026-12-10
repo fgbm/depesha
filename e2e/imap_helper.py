@@ -175,7 +175,7 @@ def invitation(sequence=0, hour=15, location="Переговорная 2", metho
         "ATTENDEE;ROLE=REQ-PARTICIPANT;PARTSTAT=ACCEPTED;RSVP=TRUE;CN=\"Иванов, Пётр\":MAILTO:petr@example.org\r\n"
         "ATTENDEE;ROLE=OPT-PARTICIPANT;PARTSTAT=NEEDS-ACTION;RSVP=TRUE;CN=Олег Тимофеев:MAILTO:oleg@example.org\r\n"
         "DESCRIPTION;LANGUAGE=ru-RU:Повестка:\\nРазбор заявок\\, сверка отчётности\\; итоги.\\n"
-        "Подключиться: https://meet.example.org/room-1\r\n"
+        "Подключиться: https://telemost.yandex.ru/j/12345678901234\r\n"
         "UID:%(uid)s\r\n"
         "SUMMARY;LANGUAGE=ru-RU:%(summary)sПланёрка по выпуску: сроки, заявки\r\n"
         "DTSTART;TZID=Russian Standard Time:20261106T%(hour)02d0000\r\n"
