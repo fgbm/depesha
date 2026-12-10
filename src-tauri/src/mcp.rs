@@ -10,10 +10,10 @@ use depesha_core::domain::FolderRole;
 use depesha_core::store::{MessageRow, Reader};
 use depesha_core::{Error, ErrorKind, message};
 use depesha_mcp::{
-    BoxFuture, Call, CancellationToken, Change, Changed, Client, Drafted, Grant, Host, Mailbox, MailboxAdded,
-    MailboxChange, MailboxDone, MailboxView, NewLetter, NewMailbox, NotDone, Outcome, PLUGIN, Right, RuleChange,
-    RuleDone, Sender, Sent, SentTo, Server, SetNote, SettingsChange, SettingsDone, SettingsView, SignInChange,
-    SignatureDone, SignatureWrite,
+    BoxFuture, Call, CancellationToken, Change, Changed, Client, Drafted, Grant, Host, KeyInfo, KeysChange, KeysDone,
+    KeysNotDone, Mailbox, MailboxAdded, MailboxChange, MailboxDone, MailboxView, NewLetter, NewMailbox, NotDone,
+    Outcome, PLUGIN, Right, RuleChange, RuleDone, Sender, Sent, SentTo, Server, SetNote, SettingsChange, SettingsDone,
+    SettingsView, SignInChange, SignatureDone, SignatureWrite,
 };
 use serde::Serialize;
 use tauri::{AppHandle, Manager};
@@ -27,6 +27,7 @@ use crate::worker::{Output, Work};
 mod changes;
 mod drafts;
 mod erasing;
+mod keys;
 mod mailboxes;
 mod questions;
 mod removing;
@@ -52,6 +53,7 @@ pub struct Service {
     undos: Mutex<changes::Undos>,
     written: Mutex<drafts::Written>,
     asks: drafts::Asks,
+    keys: keys::Asks,
     sends: sending::Sends,
     ask_last: std::sync::atomic::AtomicU64,
     questions: Mutex<questions::Questions>,
@@ -429,6 +431,14 @@ impl Host for AppHost {
         Box::pin(rules::change(self.app.clone(), client.clone(), rule))
     }
 
+    fn keys(&self, client: &Grant) -> BoxFuture<Result<Vec<KeyInfo>, String>> {
+        Box::pin(keys::list(self.app.clone(), client.clone()))
+    }
+
+    fn change_keys(&self, client: &Grant, change: KeysChange) -> BoxFuture<Result<KeysDone, KeysNotDone>> {
+        Box::pin(keys::change(self.app.clone(), client.clone(), change))
+    }
+
     fn read_mailbox(&self, client: &Grant, account_id: String) -> BoxFuture<Result<MailboxView, String>> {
         Box::pin(mailboxes::view(self.app.clone(), client.clone(), account_id))
     }
@@ -629,6 +639,11 @@ pub fn drafted(state: &AppState, ask: u64, saved: bool, copy: Option<DraftCopy>)
 /// not queued, and the addresses it was queued to.
 pub fn sent(state: &AppState, ask: u64, at: Option<i64>, to: Option<Vec<String>>) {
     sending::answered(&state.mcp.sends, &state.mcp.written, ask, at, to.unwrap_or_default());
+}
+
+/// The window's answer to an `mcp-keys` event: the list of commands, or what a check of keys found.
+pub fn keys_answered(state: &AppState, ask: u64, answer: serde_json::Value) {
+    keys::answered(&state.mcp.keys, ask, answer);
 }
 
 /// The user's answer to a question of `McpState::questions`; false when the question is already gone.

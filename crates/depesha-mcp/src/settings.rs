@@ -25,7 +25,8 @@ const NO_LIST: &str = "The list of built-in plugins could not be read.";
 const CLOSED_TO_AGENTS: &str = "Closed to agents: updates, start with the system, the closing of the window and the \
 tray icon, the attachments folder, sign-in keys, extensions and the plugin of agents.";
 
-// `keybindings` is refused like the others but left out of `CLOSED_TO_AGENTS`: keys are not offered at all.
+// `keybindings` is refused like the others but left out of `CLOSED_TO_AGENTS`: keys have their own tools, read_keys
+// and change_keys.
 const CLOSED: &[&str] = &[
     "updates",
     "autostart",

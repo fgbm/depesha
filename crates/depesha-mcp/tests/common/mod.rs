@@ -19,11 +19,11 @@ use depesha_core::{
     store::{LetterId, MessageRow, NewMessage, Reader, Store},
 };
 use depesha_mcp::{
-    BoxFuture, Call, CancellationToken, Change, Changed, Client, Drafted, Grant, Host, Mailbox, MailboxAdded,
-    MailboxChange, MailboxDone, MailboxLink, MailboxOwn, MailboxSignatures, MailboxState, MailboxView, NewLetter,
-    NewMailbox, NewServers, NotDone, Right, RuleChange, RuleDone, RuleView, Sender, Sent, Server, SettingsChange,
-    SettingsDone, SettingsView, SignInChange, SignatureChange, SignatureDone, SignatureView, SignatureWrite,
-    builtin_plugins, hash, no_signature,
+    BoxFuture, Call, CancellationToken, Change, Changed, Client, Drafted, Grant, Host, KeyGroup, KeyInfo, KeysChange,
+    KeysDone, KeysNotDone, Mailbox, MailboxAdded, MailboxChange, MailboxDone, MailboxLink, MailboxOwn,
+    MailboxSignatures, MailboxState, MailboxView, NewLetter, NewMailbox, NewServers, NotDone, Right, RuleChange,
+    RuleDone, RuleView, Sender, Sent, Server, SettingsChange, SettingsDone, SettingsView, SignInChange,
+    SignatureChange, SignatureDone, SignatureView, SignatureWrite, builtin_plugins, hash, no_signature,
 };
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
@@ -97,6 +97,12 @@ pub struct Fake {
     pub rule_changes: Mutex<Vec<(String, RuleChange)>>,
     /// The answer of `set_contact_rule`; `None`: changed as asked, as action 6.
     pub rule_done: Mutex<Option<Result<RuleDone, String>>>,
+    /// What `keys` answers: the commands of `key_list`, or the window's silence.
+    pub key_list: Mutex<Result<Vec<KeyInfo>, String>>,
+    /// What `change_keys` was asked: the client, the change.
+    pub key_changes: Mutex<Vec<(String, KeysChange)>>,
+    /// The answer of `change_keys`; `None`: the keys as written, as action 9.
+    pub keys_done: Mutex<Option<Result<KeysDone, KeysNotDone>>>,
     /// What `read_mailbox` was asked: the client, the mailbox.
     pub mailbox_reads: Mutex<Vec<(String, String)>>,
     /// What `change_mailbox` was asked: the client, the change.
@@ -219,6 +225,39 @@ fn settings_view() -> SettingsView {
     }
 }
 
+fn key(id: &str, title: &str, keys: &[&str], defaults: &[&str], group: KeyGroup) -> KeyInfo {
+    let owned = |list: &[&str]| list.iter().map(|k| (*k).to_owned()).collect::<Vec<_>>();
+    KeyInfo {
+        id: id.into(),
+        title: title.into(),
+        keys: owned(keys),
+        defaults: owned(defaults),
+        group,
+        locked: false,
+        changed: keys != defaults,
+    }
+}
+
+/// What the main window lists: the palette is locked, «Reply all» was changed, «Snooze» is a plugin's.
+pub fn key_list() -> Vec<KeyInfo> {
+    let mut palette = key(
+        "core.palette",
+        "Command palette",
+        &["Mod+k"],
+        &["Mod+k"],
+        KeyGroup::Everywhere,
+    );
+    palette.locked = true;
+    vec![
+        key("core.reply", "Reply", &["r"], &["r"], KeyGroup::List),
+        palette,
+        key("core.send", "Send", &["Mod+Enter"], &["Mod+Enter"], KeyGroup::Compose),
+        key("core.reply-all", "Reply all", &["Shift+r"], &["a"], KeyGroup::List),
+        key("snooze.open", "Snooze\u{202E}", &["h"], &["h"], KeyGroup::List),
+        key("core.print", "Print", &[], &[], KeyGroup::Other),
+    ]
+}
+
 /// The roles the fake answers a signature call with.
 pub fn roles() -> SignatureDone {
     SignatureDone {
@@ -338,6 +377,9 @@ impl Fake {
             signature_done: Mutex::new(None),
             rule_changes: Mutex::new(Vec::new()),
             rule_done: Mutex::new(None),
+            key_list: Mutex::new(Ok(key_list())),
+            key_changes: Mutex::new(Vec::new()),
+            keys_done: Mutex::new(None),
             mailbox_reads: Mutex::new(Vec::new()),
             mailbox_changes: Mutex::new(Vec::new()),
             mailbox_done: Mutex::new(None),
@@ -633,6 +675,23 @@ impl Host for Fake {
             })
         });
         self.rule_changes.lock().unwrap().push((client.client_id.clone(), rule));
+        Box::pin(async move { answer })
+    }
+    fn keys(&self, _client: &Grant) -> BoxFuture<Result<Vec<KeyInfo>, String>> {
+        let answer = self.key_list.lock().unwrap().clone();
+        Box::pin(async move { answer })
+    }
+    fn change_keys(&self, client: &Grant, change: KeysChange) -> BoxFuture<Result<KeysDone, KeysNotDone>> {
+        let answer = self.keys_done.lock().unwrap().clone().unwrap_or_else(|| {
+            Ok(KeysDone {
+                action: Some(9),
+                keys: change.keys.clone(),
+            })
+        });
+        self.key_changes
+            .lock()
+            .unwrap()
+            .push((client.client_id.clone(), change));
         Box::pin(async move { answer })
     }
     fn read_mailbox(&self, client: &Grant, account_id: String) -> BoxFuture<Result<MailboxView, String>> {

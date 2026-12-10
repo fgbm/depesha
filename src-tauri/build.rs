@@ -157,6 +157,7 @@ const COMMANDS: &[&str] = &[
     "mcp_undo",
     "mcp_drafted",
     "mcp_sent",
+    "mcp_keys",
     "mcp_answer",
 ];
 

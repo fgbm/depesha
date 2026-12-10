@@ -2566,6 +2566,11 @@ pub fn mcp_sent(state: St<'_>, ask: u64, at: Option<i64>, to: Option<Vec<String>
 }
 
 #[tauri::command]
+pub fn mcp_keys(state: St<'_>, ask: u64, answer: serde_json::Value) {
+    crate::mcp::keys_answered(&state, ask, answer);
+}
+
+#[tauri::command]
 pub fn mcp_answer(state: St<'_>, id: u64, allow: bool) -> bool {
     crate::mcp::answer(&state, id, allow)
 }

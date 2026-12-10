@@ -170,6 +170,7 @@
     "allow-mcp-undo",
     "allow-mcp-drafted",
     "allow-mcp-sent",
+    "allow-mcp-keys",
     "allow-mcp-answer"
   ]
 }

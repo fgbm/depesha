@@ -57,6 +57,12 @@ pub(super) enum Undoable {
         before: Rule,
         after: Rule,
     },
+    // The command's entry of `keybindings.custom`; `None` is no entry.
+    Keys {
+        command: String,
+        before: Option<Vec<String>>,
+        after: Option<Vec<String>>,
+    },
     // Only the own fields the agent changed.
     Mailbox {
         account_id: String,
@@ -559,6 +565,10 @@ async fn undo_now(app: &AppHandle, id: u64, client: Option<&str>) -> Result<(), 
         Undoable::Rule { email, before, after } => {
             let (state, email, before, after) = (state.clone(), email.clone(), before.clone(), after.clone());
             blocking(move || super::rules::restore(&state, &email, &before, &after)).await
+        }
+        Undoable::Keys { command, before, after } => {
+            let (state, command, before, after) = (state.clone(), command.clone(), before.clone(), after.clone());
+            blocking(move || super::keys::restore(&state, &command, &before, &after)).await
         }
         Undoable::Mailbox {
             account_id,

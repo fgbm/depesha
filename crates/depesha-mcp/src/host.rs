@@ -71,6 +71,10 @@ pub trait Host: Send + Sync + 'static {
     ) -> BoxFuture<Result<SignatureDone, String>>;
     /// Sets a rule the server has checked, making a record for an address without one, and answers the rule now.
     fn set_contact_rule(&self, client: &Grant, rule: RuleChange) -> BoxFuture<Result<RuleDone, String>>;
+    /// The commands of the «Keys» page as the main window lists them; the error is a phrase for the agent.
+    fn keys(&self, client: &Grant) -> BoxFuture<Result<Vec<KeyInfo>, String>>;
+    /// Gives a command exactly the keys asked once the main window finds them free, and answers what really changed.
+    fn change_keys(&self, client: &Grant, change: KeysChange) -> BoxFuture<Result<KeysDone, KeysNotDone>>;
     /// A mailbox of the client as it is now; the error is a phrase for the agent.
     fn read_mailbox(&self, client: &Grant, account_id: String) -> BoxFuture<Result<MailboxView, String>>;
     /// Sets the own fields of a mailbox the server has checked, all of them or none, and answers which really changed.
@@ -412,6 +416,92 @@ pub struct RuleDone {
     pub view: String,
 }
 
+/// A command of the «Keys» page as the main window lists it; keys are named as Depesha saves them (`Mod+k`).
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct KeyInfo {
+    pub id: String,
+    pub title: String,
+    /// In force now, best first; a default another command took is left out.
+    pub keys: Vec<String>,
+    pub defaults: Vec<String>,
+    pub group: KeyGroup,
+    /// Its keys are not changed: Ctrl+K of the palette.
+    pub locked: bool,
+    /// It has keys other than the defaults.
+    pub changed: bool,
+}
+
+/// The area of the «Keys» page a command is listed in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum KeyGroup {
+    Everywhere,
+    List,
+    Compose,
+    /// Run from the command palette in the main window.
+    Other,
+}
+
+/// Why a key that no other command has does not suit a command.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum KeyProblem {
+    /// Copy, paste and cut.
+    System,
+    /// Ctrl+K opens the command palette.
+    Palette,
+    /// In the letter window the key types text.
+    Letter,
+}
+
+/// The keys an agent gives a command, as it wrote them; an empty list takes all the command's keys off.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct KeysChange {
+    pub command: String,
+    /// As the main window lists it, for the window's toast.
+    pub title: String,
+    pub keys: Vec<String>,
+}
+
+/// What a change of keys did.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct KeysDone {
+    /// What `undo` takes back; `None` when the command already had these keys.
+    pub action: Option<u64>,
+    /// The command's keys after the call, as Depesha saves them.
+    pub keys: Vec<String>,
+}
+
+/// Why a command did not get the keys asked.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum KeysNotDone {
+    /// The main window knows no such command.
+    Unknown,
+    Locked,
+    /// A text that names no key, as the agent wrote it.
+    Bad {
+        key: String,
+    },
+    Problem {
+        key: String,
+        kind: KeyProblem,
+    },
+    /// The key of another command that works at the same time; it is never taken from it.
+    Conflict {
+        key: String,
+        other: String,
+        other_title: String,
+    },
+    /// Worded for the agent.
+    Refused(String),
+}
+
+impl From<String> for KeysNotDone {
+    fn from(why: String) -> Self {
+        Self::Refused(why)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct SettingsChange {
     /// Open keys with checked values, as `Settings` stores them.
@@ -447,6 +537,12 @@ pub enum SetNote {
     },
     Rule {
         email: String,
+    },
+    Keys {
+        command: String,
+        title: String,
+        /// The keys in force after the call.
+        keys: Vec<String>,
     },
     Mailbox {
         /// An email, not an id: the journal shows it as it is.
