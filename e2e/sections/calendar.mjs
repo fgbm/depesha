@@ -34,6 +34,12 @@ export async function run() {
     { id: "AAMkCalC", subject: "Звонок с поставщиком", start: at(2, 10), end: at(2, 11), location: "Teams" },
   ].map((m) => ({ ...m, organizer: PETR, response: "Accept" }));
   const [A, B, C] = week.map((m) => `${EXCHANGE}:${m.id}`);
+  // The mailbox's second calendar holds a meeting on Thursday, after the three above. A calendar in
+  // Deleted Items is not the user's any more: its meeting must never show.
+  const PROJECTS = "Проекты";
+  const project = { id: "AAMkCalP", subject: "Обзор проекта", start: at(3, 16), end: at(3, 17), location: "Переговорная 1", organizer: PETR, response: "Accept" };
+  const old = { id: "AAMkCalD", subject: "Старая планёрка", start: at(3, 12), end: at(3, 13), organizer: PETR, response: "Accept" };
+  const [P, D] = [project, old].map((m) => `${EXCHANGE}:${m.id}`);
   // The invitation is three weeks ahead, out of the weeks the grid shows, at 12:00 Moscow time
   // (imap_helper.py writes its `.ics` in +03:00). Its own UID keeps it apart from the stand's
   // invitations, and from the meeting it overlaps: the line takes a meeting of the same UID for
@@ -58,7 +64,7 @@ export async function run() {
   const pill = () => d.exec("return [...document.querySelectorAll('.week .mailp')].find((p) => p.innerText.includes(arguments[0]))?.innerText.trim() ?? null", letter);
   const activeView = () => d.exec("return document.querySelector('nav.side .item.active .name')?.innerText.trim() ?? ''");
   // Where the page lands (plugins/calendar/nav.ts, `upcoming`): the first meeting not over yet, else the first.
-  const landing = () => (week.find((m) => m.end.getTime() > Date.now()) ?? week[0]).id;
+  const landing = () => ([...week, project].find((m) => m.end.getTime() > Date.now()) ?? week[0]).id;
 
   async function openPage() {
     await openFolder("Календарь");
@@ -73,6 +79,13 @@ export async function run() {
   async function pressOn(key, id, what) {
     await d.pressKey(key);
     await d.until(what, async () => (await focused()) === id, 5000);
+  }
+
+  async function openCalendarSettings() {
+    await press(",", { ctrlKey: true });
+    await d.until("settings", async () => (await d.findAll(".prefs")).length === 1);
+    await d.click(await d.find(".prefs .tab[data-page='plugins']"));
+    await d.click(await d.until("the calendar's page", () => d.find(".prefs .tab[data-page='plugin:calendar']").catch(() => null)));
   }
 
   async function calendarSettings(calendar) {
@@ -93,9 +106,9 @@ export async function run() {
   }
 
   try {
-    await step("10.11", "«Календарь» есть только с ящиком Exchange; на поддельном Exchange неделя со встречами: названия и время", async () => {
+    await step("10.11", "«Календарь» есть только с ящиком Exchange; на поддельном Exchange неделя со встречами всех его календарей: названия и время; календаря из «Удалённых» нет", async () => {
       if (await entry()) throw new Error("запись «Календарь» есть без ящика Exchange");
-      ews = await startFakeEws({ meetings: [...week, overlap] });
+      ews = await startFakeEws({ meetings: [...week, overlap], calendars: [{ name: PROJECTS, meetings: [project] }], deleted: [{ name: "Старые встречи", meetings: [old] }] });
       found = (await invoke("settings_get")).plugin_settings?.calendar;
       // A toast of a meeting near the run's clock would cover the page; step 10.11.6 switches the reminders itself.
       await calendarSettings({ ...found, remind: false });
@@ -130,11 +143,13 @@ export async function run() {
       await reloadWindow();
       await d.until("calendar entry", entry, 15000);
       await openPage();
-      for (const [i, m] of week.entries()) {
-        const text = await d.until(`meeting «${m.subject}»`, () => meetingText([A, B, C][i]), 20000);
+      for (const [i, m] of [...week, project].entries()) {
+        const text = await d.until(`meeting «${m.subject}»`, () => meetingText([A, B, C, P][i]), 20000);
         const time = `${hhmm(m.start)}–${hhmm(m.end)}`;
         if (!text.includes(m.subject) || !text.includes(time)) throw new Error(`встреча «${m.subject}» ${time}: ${JSON.stringify(text)}`);
       }
+      // One answer brings the meetings of every calendar asked.
+      if ((await meetingText(D)) !== null) throw new Error(`в сетке встреча календаря из «Удалённых»: «${old.subject}»`);
       await screenshot("calendar-week");
     });
 
@@ -252,13 +267,11 @@ export async function run() {
     }, { retry: true });
 
     await step("10.11.6", "настройки календаря: «Напоминать о встречах» и «За сколько минут» пишутся в plugin_settings.calendar", async () => {
-      const page = ".prefs section[data-plugin='calendar']";
+      // The group with the list of minutes: the group of the mailboxes above it has ticks too.
+      const page = ".prefs section[data-plugin='calendar']:has(.select)";
       const saved = async () => (await invoke("settings_get")).plugin_settings?.calendar ?? {};
-      await press(",", { ctrlKey: true });
       try {
-        await d.until("settings", async () => (await d.findAll(".prefs")).length === 1);
-        await d.click(await d.find(".prefs .tab[data-page='plugins']"));
-        await d.click(await d.until("the calendar's page", () => d.find(".prefs .tab[data-page='plugin:calendar']").catch(() => null)));
+        await openCalendarSettings();
         const box = await d.until("the reminders' switch", () => d.find(`${page} input[type=checkbox]`).catch(() => null), 10000);
         if (await d.exec("return document.querySelector(arguments[0]).checked", `${page} input[type=checkbox]`)) throw new Error("напоминания включены, хотя раздел их выключил");
         await d.click(box);
@@ -275,7 +288,40 @@ export async function run() {
       }
     });
 
-    await step("10.11.7", "ящик Exchange убран: записи «Календарь» нет, настройки календаря такие, какими раздел их нашёл", async () => {
+    await step("10.11.7", "календари ящика Exchange в настройках: «Календарь» и «Проекты» с галочками, календаря из «Удалённых» нет; снятая галочка пишет id папки в hidden ящика и убирает её встречу из сетки, поставленная возвращает", async () => {
+      const ticks = `.prefs .boxes .rw[aria-label='${LABEL}'] .tick`;
+      const listed = () => d.exec("return [...document.querySelectorAll(arguments[0])].map((l) => `${l.innerText.trim()} ${l.querySelector('input').checked ? 'on' : 'off'}`).join(', ')", ticks);
+      const tick = () => d.xpath(`//div[@aria-label=${JSON.stringify(LABEL)}]//label[contains(@class,'tick') and normalize-space(.)=${JSON.stringify(PROJECTS)}]/input`);
+      const hiddenHere = async () => (await invoke("settings_get")).plugin_settings?.calendar?.hidden?.[EXCHANGE] ?? [];
+      // The page stays under the settings and follows a tick without a reload.
+      const projectShown = async (on) => ((await meetingText(P)) !== null) === on && (await meetingText(A)) !== null;
+      await openPage();
+      await d.until("the meeting of «Проекты»", () => meetingText(P), 20000);
+      try {
+        await openCalendarSettings();
+        const list = await d.until("the mailbox's calendars", listed, 15000);
+        if (list !== `Календарь on, ${PROJECTS} on`) throw new Error(`календари ящика: ${list}`);
+        await screenshot("calendar-settings-calendars");
+        await d.click(await tick());
+        await d.until("F-cal-1 in hidden", async () => (await hiddenHere()).includes("F-cal-1"), 10000).catch(async () => {
+          throw new Error(`hidden ящика: ${JSON.stringify(await hiddenHere())}`);
+        });
+        await d.until("the meeting of «Проекты» gone", () => projectShown(false), 20000);
+        if ((await listed()) !== `Календарь on, ${PROJECTS} off`) throw new Error(`после снятой галочки: ${await listed()}`);
+        await d.click(await tick());
+        await d.until("F-cal-1 out of hidden", async () => !(await hiddenHere()).includes("F-cal-1"), 10000);
+        await d.until("the meeting of «Проекты» back", () => projectShown(true), 20000);
+      } finally {
+        await closeSettings();
+      }
+      // `hidden` as the section found it: the tick given back leaves an empty list of the mailbox.
+      const now = { ...(await invoke("settings_get")).plugin_settings?.calendar };
+      if (found?.hidden === undefined) delete now.hidden;
+      else now.hidden = found.hidden;
+      await calendarSettings(now);
+    });
+
+    await step("10.11.8", "ящик Exchange убран: записи «Календарь» нет, настройки календаря такие, какими раздел их нашёл", async () => {
       await leavePage();
       await takeAway();
       cleaned = true;

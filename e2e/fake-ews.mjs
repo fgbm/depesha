@@ -1,11 +1,16 @@
 // A fake Exchange for the pictures and the e2e: EWS over plain http on 127.0.0.1, which the app
 // allows for a local server only. The mailbox has the usual folders and no letters; its calendar
-// holds `meetings`. Any Basic login is taken. An operation the fake does not know gets a SOAP fault
-// with its name and a line on stderr, so the one to add is seen at once.
+// holds `meetings`, `calendars` are more calendar folders under it, and `deleted` are calendar
+// folders in Deleted Items. Any Basic login is taken. An operation the fake does not know gets a
+// SOAP fault with its name and a line on stderr, so the one to add is seen at once.
 //
-//   const ews = await startFakeEws({ meetings: [{ subject, start, end, response: "Accept" }] });
+//   const ews = await startFakeEws({
+//     meetings: [{ subject, start, end, response: "Accept" }],
+//     calendars: [{ name: "Проекты", meetings: [...] }],   folders F-cal-1, F-cal-2, …
+//     deleted: [{ name: "Старый", meetings: [...] }],      folders F-del-1, F-del-2, …
+//   });
 //   …the account's `ews.url` is ews.url…
-//   ews.failCalendar();   the next calendar view gets an error of Exchange
+//   ews.failCalendar();   the next calendar view gets an error of Exchange, whatever the folder
 //   await ews.stop();
 //
 // A meeting: `subject`, `start` and `end` (a Date, ms or an ISO instant), `allDay` (its ends are
@@ -28,12 +33,17 @@ const FOLDERS = [
   { well: "calendar", id: "F-calendar", name: "Календарь", cls: "IPF.Appointment" },
   { well: "contacts", id: "F-contacts", name: "Контакты", cls: "IPF.Contact" },
 ];
-const TOP = { well: "msgfolderroot", id: "F-top", name: "Верхний уровень хранилища информации" };
+const TOP = { well: "msgfolderroot", id: "F-top", name: "Верхний уровень хранилища информации", parent: "F-store" };
 const STORE = { well: "root", id: "F-store", name: "" };
+const CALENDAR = "IPF.Appointment";
 
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&apos;" })[c]);
 const instant = (t) => new Date(t).toISOString().replace(/\.\d{3}Z$/, "Z");
 const all = (body, re) => [...body.matchAll(re)].map((m) => m[1]);
+// Exchange gives a calendar folder as `CalendarFolder`.
+const element = (f) => (f.cls === CALENDAR ? "t:CalendarFolder" : "t:Folder");
+const byRef = (known, kind, id) => known.find((x) => (kind === "FolderId" ? x.id : x.well) === id);
+const parentOf = (body) => body.match(/<m:ParentFolderIds>\s*<t:(DistinguishedFolderId|FolderId) Id="([^"]+)"/);
 
 const envelope = (inner) =>
   `<?xml version="1.0" encoding="utf-8"?><s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/"><s:Body>${inner}</s:Body></s:Envelope>`;
@@ -44,29 +54,60 @@ const err = (op, code) =>
 const fault = (op) =>
   envelope(`<s:Fault><faultcode>s:Client</faultcode><faultstring>the fake Exchange does not answer ${esc(op)}</faultstring></s:Fault>`);
 
-function getFolder(body) {
-  const known = [...FOLDERS, TOP, STORE];
+// The usual folders hang under the top of the mail, the `calendars` under the calendar and the
+// `deleted` in Deleted Items. A calendar folder holds its meetings; their ids run on across them.
+function mailbox(meetings, calendars, deleted) {
+  let n = 0;
+  const numbered = (list = []) =>
+    list.map((m) => {
+      n += 1;
+      return { id: `AAMkMeeting${n}`, uid: `040000008200E00074C5B7101A82E0080000000000000000000000000000000${n}`, ...m };
+    });
+  const usual = FOLDERS.map((f) => ({ ...f, parent: TOP.id, meetings: f.cls === CALENDAR ? numbered(meetings) : undefined }));
+  const more = (list, prefix, parent) => list.map((c, i) => ({ id: `${prefix}-${i + 1}`, name: c.name, cls: CALENDAR, parent, meetings: numbered(c.meetings) }));
+  return [...usual, ...more(calendars, "F-cal", "F-calendar"), ...more(deleted, "F-del", "F-deleted")];
+}
+
+function getFolder(body, folders) {
+  const known = [...folders, TOP, STORE];
   const asked = [...body.matchAll(/<t:(DistinguishedFolderId|FolderId) Id="([^"]+)"/g)];
   return asked
     .map(([, kind, id]) => {
-      const f = known.find((x) => (kind === "FolderId" ? x.id : x.well) === id);
+      const f = byRef(known, kind, id);
       if (!f) return err("GetFolder", "ErrorFolderNotFound");
-      return ok("GetFolder", `<m:Folders><t:Folder><t:FolderId Id="${f.id}" ChangeKey="AQ"/><t:DisplayName>${esc(f.name)}</t:DisplayName></t:Folder></m:Folders>`);
+      return ok("GetFolder", `<m:Folders><${element(f)}><t:FolderId Id="${f.id}" ChangeKey="AQ"/><t:DisplayName>${esc(f.name)}</t:DisplayName></${element(f)}></m:Folders>`);
     })
     .join("");
 }
 
 // Deep from the top of the mail or from the store's root: the same folders either way. The
 // mailbox's size walk reads `PR_MESSAGE_SIZE_EXTENDED` (0x0E08) of each, the list ignores it.
-function findFolder(body) {
+function findFolder(body, folders) {
+  if (body.includes("<m:Restriction>")) return findOfClass(body, folders);
   const offset = Number(body.match(/IndexedPageFolderView[^>]*Offset="(\d+)"/)?.[1] ?? 0);
-  const page = FOLDERS.slice(offset)
+  const page = folders
+    .slice(offset)
     .map(
       (f) =>
-        `<t:Folder><t:FolderId Id="${f.id}" ChangeKey="AQ"/><t:ParentFolderId Id="${TOP.id}"/><t:FolderClass>${f.cls}</t:FolderClass><t:DisplayName>${esc(f.name)}</t:DisplayName><t:ExtendedProperty><t:ExtendedFieldURI PropertyTag="0xe08" PropertyType="Long"/><t:Value>4096</t:Value></t:ExtendedProperty></t:Folder>`,
+        `<${element(f)}><t:FolderId Id="${f.id}" ChangeKey="AQ"/><t:ParentFolderId Id="${f.parent}"/><t:FolderClass>${f.cls}</t:FolderClass><t:DisplayName>${esc(f.name)}</t:DisplayName><t:ExtendedProperty><t:ExtendedFieldURI PropertyTag="0xe08" PropertyType="Long"/><t:Value>4096</t:Value></t:ExtendedProperty></${element(f)}>`,
     )
     .join("");
-  return ok("FindFolder", `<m:RootFolder IndexedPagingOffset="${FOLDERS.length}" TotalItemsInView="${FOLDERS.length}" IncludesLastItemInRange="true"><t:Folders>${page}</t:Folders></m:RootFolder>`);
+  return ok("FindFolder", `<m:RootFolder IndexedPagingOffset="${folders.length}" TotalItemsInView="${folders.length}" IncludesLastItemInRange="true"><t:Folders>${page}</t:Folders></m:RootFolder>`);
+}
+
+// The calendar's ask: the folders of one class at any depth under the parent, so from the top of
+// the mail those in Deleted Items too, as Exchange does. Another restriction is not known.
+function findOfClass(body, folders) {
+  const cls = body.match(/<t:IsEqualTo><t:FieldURI FieldURI="folder:FolderClass"\/><t:FieldURIOrConstant><t:Constant Value="([^"]+)"\/>/)?.[1];
+  const parent = parentOf(body);
+  if (!cls || !parent) return null;
+  const known = [...folders, TOP, STORE];
+  const from = byRef(known, parent[1], parent[2]);
+  if (!from) return err("FindFolder", "ErrorFolderNotFound");
+  const under = (id) => known.filter((f) => f.parent === id).flatMap((f) => [f, ...under(f.id)]);
+  const found = under(from.id).filter((f) => f.cls === cls);
+  const list = found.map((f) => `<${element(f)}><t:FolderId Id="${f.id}" ChangeKey="AQ"/><t:DisplayName>${esc(f.name)}</t:DisplayName></${element(f)}>`).join("");
+  return ok("FindFolder", `<m:RootFolder TotalItemsInView="${found.length}" IncludesLastItemInRange="true"><t:Folders>${list}</t:Folders></m:RootFolder>`);
 }
 
 function calendarItem(m) {
@@ -81,23 +122,29 @@ function calendarItem(m) {
   );
 }
 
-// A `CalendarView` holds every meeting that overlaps its window; the mail folders have no items.
-function findItem(body, meetings) {
+// A `CalendarView` holds every meeting of the folder asked that overlaps its window; the mail
+// folders have no items.
+function findItem(body, folders) {
   const view = body.match(/<m:CalendarView StartDate="([^"]+)" EndDate="([^"]+)"/);
   if (!view) return ok("FindItem", '<m:RootFolder IndexedPagingOffset="0" TotalItemsInView="0" IncludesLastItemInRange="true"><t:Items/></m:RootFolder>');
+  const parent = parentOf(body);
+  const folder = parent && byRef(folders, parent[1], parent[2]);
+  if (!folder) return err("FindItem", "ErrorFolderNotFound");
   const [from, to] = [Date.parse(view[1]), Date.parse(view[2])];
-  const inside = meetings.filter((m) => new Date(m.start).getTime() < to && new Date(m.end).getTime() > from);
+  const inside = (folder.meetings ?? []).filter((m) => new Date(m.start).getTime() < to && new Date(m.end).getTime() > from);
   return ok("FindItem", `<m:RootFolder TotalItemsInView="${inside.length}" IncludesLastItemInRange="true"><t:Items>${inside.map(calendarItem).join("")}</t:Items></m:RootFolder>`);
 }
 
-function answer(op, body, meetings) {
+function answer(op, body, folders) {
   switch (op) {
     case "GetFolder":
-      return wrap(op, getFolder(body));
-    case "FindFolder":
-      return wrap(op, findFolder(body));
+      return wrap(op, getFolder(body, folders));
+    case "FindFolder": {
+      const message = findFolder(body, folders);
+      return message && wrap(op, message);
+    }
     case "FindItem":
-      return wrap(op, findItem(body, meetings));
+      return wrap(op, findItem(body, folders));
     case "SyncFolderItems":
       return wrap(op, ok(op, "<m:SyncState>fake-1</m:SyncState><m:IncludesLastItemInRange>true</m:IncludesLastItemInRange><m:Changes/>"));
     case "GetItem":
@@ -117,8 +164,8 @@ function answer(op, body, meetings) {
 }
 
 /** Starts the fake on a free port of 127.0.0.1. `ops` lists the operations asked, in order. */
-export async function startFakeEws({ meetings = [] } = {}) {
-  const list = meetings.map((m, i) => ({ id: `AAMkMeeting${i + 1}`, uid: `040000008200E00074C5B7101A82E0080000000000000000000000000000000${i + 1}`, ...m }));
+export async function startFakeEws({ meetings = [], calendars = [], deleted = [] } = {}) {
+  const folders = mailbox(meetings, calendars, deleted);
   const ops = [];
   let refusals = 0;
   const server = createServer((req, res) => {
@@ -136,7 +183,7 @@ export async function startFakeEws({ meetings = [] } = {}) {
       ops.push(op);
       const refused = op === "FindItem" && refusals > 0 && body.includes("<m:CalendarView ");
       if (refused) refusals--;
-      const reply = refused ? wrap(op, err(op, "ErrorServerBusy")) : answer(op, body, list);
+      const reply = refused ? wrap(op, err(op, "ErrorServerBusy")) : answer(op, body, folders);
       if (reply) return send(200, reply);
       console.error(`fake EWS: no answer for ${op}`);
       send(500, fault(op));

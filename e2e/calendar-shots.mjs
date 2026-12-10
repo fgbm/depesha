@@ -370,11 +370,11 @@ async function connectShots() {
       `страница календаря, пока календари двух ящиков не подключены: тихая строка над сеткой с «Подключить» и «×»; ${look}. Ящики «Яндекс» и «Gmail» — ящики стенда, их состояния (calendar_status) ${scripted}; встречи ящика «Дом» (calendar_events) — тоже.`,
     );
     await d.click(await d.find(".week .quiet .connect"));
-    await d.until("the mailboxes' rows", () => d.exec("return document.querySelectorAll('.prefs .boxes .rw').length === 4 && document.querySelectorAll('.prefs .boxes .tick').length === 3"), 10000);
+    await d.until("the mailboxes' rows", () => d.exec("return document.querySelectorAll('.prefs .boxes .rw').length === 4 && document.querySelectorAll('.prefs .boxes .tick').length === 4"), 10000);
     await sleep(1500);
     await take(
       `calendar-connect-settings-${scheme}`,
-      `«Подключить» в тихой строке открыл Настройки → Плагины → Календарь, «Календари ящиков»: «Работа» (Exchange) подключён; «Дом» (Яндекс) подключён, три календаря, «Праздники» без галочки; «Яндекс» ждёт пароль приложения; «Gmail» ждёт доступ к календарю; «Напоминать о встречах» выключено, как во всём профиле кадров; ${look}. Состояния ящиков (calendar_status) и список календарей «Дом» (calendar_list) ${scripted}.`,
+      `«Подключить» в тихой строке открыл Настройки → Плагины → Календарь, «Календари ящиков»: «Работа» (Exchange) подключён, его календарь «Календарь» от поддельного сервера; «Дом» (Яндекс) подключён, три календаря, «Праздники» без галочки; «Яндекс» ждёт пароль приложения; «Gmail» ждёт доступ к календарю; «Напоминать о встречах» выключено, как во всём профиле кадров; ${look}. Состояния ящиков (calendar_status) и список календарей «Дом» (calendar_list) ${scripted}.`,
     );
     await closeSettings();
   }
