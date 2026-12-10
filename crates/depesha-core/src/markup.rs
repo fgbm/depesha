@@ -39,7 +39,7 @@ pub(crate) fn buildable(html: &str) -> Cow<'_, str> {
     Cow::Owned(shown + "</div>")
 }
 
-const BLOCKS: [&str; 23] = [
+pub(crate) const BLOCKS: [&str; 23] = [
     "p",
     "div",
     "table",

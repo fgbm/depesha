@@ -1284,9 +1284,9 @@ async fn the_past_days_of_the_week_keep_their_bodies_through_the_reminders() {
 
 #[tokio::test]
 async fn the_bodies_of_meetings_over_for_eight_days_are_forgotten() {
-    // Nine days and seven days before the reads.
-    let old = at("old", 2, 9, 10);
-    let recent = at("recent", 4, 9, 10);
+    // Over 8 days and 1 hour, and 7 days and 23 hours, before the reads.
+    let old = at("old", 3, 10, 11);
+    let recent = at("recent", 3, 12, 13);
     let both = [old, recent].concat();
     let days = (
         Utc.with_ymd_and_hms(2026, 12, 1, 0, 0, 0).unwrap(),

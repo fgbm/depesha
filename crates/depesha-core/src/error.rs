@@ -375,6 +375,7 @@ impl Error {
                     | "ErrorMailboxStoreUnavailable"
                     | "ErrorMailboxMoveInProgress"
                     | "ErrorBatchProcessingStopped"
+                    | "ErrorTooManyObjectsOpened"
             ),
             Self::Busy { .. } => true,
             Self::Said(s) => s.class() == Class::Transient,
@@ -1046,6 +1047,30 @@ mod tests {
         let refusal = Error::Imap(E::No("code: Some(NOPERM), info: Some(\"no rights\")".into()));
         assert!(!refusal.is_transient());
         assert!(backend.is_unavailable_no() && !refusal.is_unavailable_no());
+    }
+
+    #[test]
+    fn an_exchange_refusal_that_passes_on_a_retry_is_temporary() {
+        let ews = |code: &str| Error::Ews {
+            code: code.into(),
+            message: String::new(),
+            back_off: None,
+        };
+        for code in [
+            "ErrorServerBusy",
+            "ErrorTimeoutExpired",
+            "ErrorConnectionFailed",
+            "ErrorInternalServerTransientError",
+            "ErrorMailboxStoreUnavailable",
+            "ErrorMailboxMoveInProgress",
+            "ErrorBatchProcessingStopped",
+            "ErrorTooManyObjectsOpened",
+        ] {
+            assert!(ews(code).is_transient(), "{code}");
+        }
+        for code in ["ErrorAccessDenied", "ErrorItemNotFound", "ErrorInternalServerError"] {
+            assert!(!ews(code).is_transient(), "{code}");
+        }
     }
 
     #[test]

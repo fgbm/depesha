@@ -13,7 +13,7 @@ use chrono::{Datelike, NaiveDate, NaiveDateTime, NaiveTime, TimeDelta};
 use mail_parser::{Message, MessageParser, MessagePart, MimeHeaders};
 use serde::{Deserialize, Serialize};
 
-use crate::markup::plain_text;
+use crate::markup::{BLOCKS, plain_text};
 use crate::message::tag_attribute;
 
 mod windows_zones;
@@ -1145,8 +1145,10 @@ fn plain(text: &str) -> Cow<'_, str> {
     let words = plain_text(&text_lines(&anchors(&bracketed(text))));
     let mut lines = Vec::new();
     let mut empty = 0;
-    // A line end between two tags is a space to HTML, so a line may start with one.
-    for line in words.lines().map(str::trim) {
+    for line in words.lines() {
+        // A line end between two tags is a space to HTML, so a line may start with one. A
+        // no-break space indents the line, but one alone leaves it empty.
+        let line = if line.trim().is_empty() { "" } else { line.trim_ascii() };
         empty = if line.is_empty() { empty + 1 } else { 0 };
         if empty <= 2 {
             lines.push(line);
@@ -1155,28 +1157,20 @@ fn plain(text: &str) -> Cow<'_, str> {
     Cow::Owned(lines.join("\n"))
 }
 
-// `<https://…>` and `<name@host>` with their brackets as entities, so that the HTML pass keeps
-// them: no tag has `://` or `@` in its name.
+// Each `<` that opens no tag as `&lt;`, so that `<https://…>`, `<tel:…>` and `<name@host>` stay
+// text. A tag opens with `<!`, `<?`, or `<`, an optional `/` and a name of ASCII letters, digits
+// and `-` that starts with a letter and ends at white space, `/` or `>`. A `>` alone is text to
+// HTML already.
 fn bracketed(html: &str) -> Cow<'_, str> {
     let mut out = String::new();
-    let (mut at, mut from) = (0, 0);
-    while let Some(open) = html.get(from..).and_then(|rest| rest.find('<')).map(|i| from + i) {
-        from = open + 1;
-        let rest = html.get(from..).unwrap_or_default();
-        let end = rest
-            .find(|c: char| c.is_whitespace() || matches!(c, '<' | '>' | '"' | '\''))
-            .unwrap_or(rest.len());
-        let address = rest.get(..end).unwrap_or_default();
-        let closed = rest.get(end..).is_some_and(|tail| tail.starts_with('>'));
-        if !closed || (scheme_end(address).is_none() && !address.contains('@')) {
+    let mut at = 0;
+    for (open, _) in html.match_indices('<') {
+        if opens_tag(html.get(open + 1..).unwrap_or_default()) {
             continue;
         }
         out.push_str(html.get(at..open).unwrap_or_default());
         out.push_str("&lt;");
-        out.push_str(address);
-        out.push_str("&gt;");
-        at = from + end + 1;
-        from = at;
+        at = open + 1;
     }
     if out.is_empty() {
         return Cow::Borrowed(html);
@@ -1185,25 +1179,33 @@ fn bracketed(html: &str) -> Cow<'_, str> {
     Cow::Owned(out)
 }
 
-// Each line end among words as `<br>`. White space alone between two tags is the HTML's own. A
-// tag is what `plain_text` takes for one: `<` with a letter, `/`, `!` or `?`, up to `>`, or a
-// comment up to `-->`.
+// `after` is the text after the `<`.
+fn opens_tag(after: &str) -> bool {
+    if after.starts_with(['!', '?']) {
+        return true;
+    }
+    let named = after.strip_prefix('/').unwrap_or(after);
+    named.starts_with(|c: char| c.is_ascii_alphabetic())
+        && named
+            .trim_start_matches(|c: char| c.is_ascii_alphanumeric() || c == '-')
+            .starts_with(|c: char| c.is_ascii_whitespace() || matches!(c, '/' | '>'))
+}
+
+// Each line end among words as `<br>`. White space alone between two tags is the HTML's own,
+// and so is the first line end of words where `plain_text` has just ended a line. After
+// `bracketed` each `<` opens a tag, which runs up to `>`, or a comment up to `-->`.
 fn text_lines(html: &str) -> String {
-    let push_words = |out: &mut String, words: &str| match words.trim().is_empty() {
-        true => out.push_str(words),
-        false => out.push_str(&words.replace("\r\n", "<br>").replace('\n', "<br>")),
-    };
     let mut out = String::with_capacity(html.len());
     let (mut at, mut from) = (0, 0);
+    // As in `plain_text`, the text starts a line.
+    let mut line_start = true;
     // A mark not found once is not further on either.
     let (mut no_end, mut no_comment_end) = (false, false);
     while let Some(open) = html.get(from..).and_then(|rest| rest.find('<')).map(|i| from + i) {
         from = open + 1;
         let rest = html.get(from..).unwrap_or_default();
-        if !rest.starts_with(|c: char| c.is_ascii_alphabetic() || matches!(c, '/' | '!' | '?')) {
-            continue;
-        }
-        let (mark, missing) = match rest.starts_with("!--") {
+        let comment = rest.starts_with("!--");
+        let (mark, missing) = match comment {
             true => ("-->", &mut no_comment_end),
             false => (">", &mut no_end),
         };
@@ -1213,12 +1215,43 @@ fn text_lines(html: &str) -> String {
             continue;
         };
         let close = from + end + mark.len();
-        push_words(&mut out, html.get(at..open).unwrap_or_default());
+        line_start &= !push_words(&mut out, html.get(at..open).unwrap_or_default(), line_start);
         out.push_str(html.get(open..close).unwrap_or_default());
+        line_start |= !comment && ends_line(rest);
         (at, from) = (close, close);
     }
-    push_words(&mut out, html.get(at..).unwrap_or_default());
+    push_words(&mut out, html.get(at..).unwrap_or_default(), line_start);
     out
+}
+
+// `words` with their line ends as `<br>`. At the start of a line the first line end goes, with
+// the spaces before it. White space alone is pushed as it is and gives false.
+fn push_words(out: &mut String, words: &str, line_start: bool) -> bool {
+    if words.trim().is_empty() {
+        out.push_str(words);
+        return false;
+    }
+    let rest = words.trim_start_matches([' ', '\t']);
+    let words = match line_start {
+        true => rest
+            .strip_prefix("\r\n")
+            .or_else(|| rest.strip_prefix('\n'))
+            .unwrap_or(words),
+        false => words,
+    };
+    out.push_str(&words.replace("\r\n", "<br>").replace('\n', "<br>"));
+    true
+}
+
+// `plain_text` ends a line at `<br>` and at a block, opening or closing, and names a tag by its
+// ASCII letters and digits. `after` is the text after the `<`.
+fn ends_line(after: &str) -> bool {
+    let named = after.strip_prefix('/').unwrap_or(after);
+    let name = named
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .next()
+        .unwrap_or_default();
+    name.eq_ignore_ascii_case("br") || BLOCKS.iter().any(|block| block.eq_ignore_ascii_case(name))
 }
 
 // `<a href="X">T</a>` as `T (X)`, or as `X` when `T` says the same.
@@ -1240,12 +1273,12 @@ fn anchors(html: &str) -> String {
         };
         let inner = html.get(head_end + 1..close).unwrap_or_default();
         out.push_str(html.get(at..open).unwrap_or_default());
-        // A bracket of the address would open a tag in the HTML `plain_text` reads. Its `&` stays:
-        // the attribute is HTML already.
+        // A `<` of the address could open a tag in the HTML `plain_text` reads. Its `&` stays: the
+        // attribute is HTML already.
         let href = html
             .get(open..head_end)
             .and_then(|tag| tag_attribute(tag, "href"))
-            .map(|href| href.replace('<', "&lt;").replace('>', "&gt;"));
+            .map(|href| href.replace('<', "&lt;"));
         match href {
             Some(href) if plain_text(inner).trim() == plain_text(&href).trim() => out.push_str(&href),
             Some(href) => {
@@ -2354,5 +2387,49 @@ mod tests {
         assert_eq!(escaped.description.as_deref(), Some("Q&A: итоги\nВторая строка"));
         let plain = meeting_of_lines(&["DESCRIPTION:Q&A: итоги & планы"]);
         assert_eq!(plain.description.as_deref(), Some("Q&A: итоги & планы"));
+    }
+
+    #[test]
+    fn a_line_end_after_a_tag_that_ends_a_line_adds_no_empty_line() {
+        assert_eq!(
+            plain("Строка 1<br>\nСтрока 2<br>\nСтрока 3"),
+            "Строка 1\nСтрока 2\nСтрока 3"
+        );
+        assert_eq!(plain("a<br>\r\nb"), "a\nb");
+        assert_eq!(plain("a<BR/> \nb"), "a\nb");
+        assert_eq!(plain("<p>a</p>\n\nb"), "a\n\nb");
+        assert_eq!(plain("<p>\nтекст</p>"), "текст");
+        assert_eq!(plain("a<br><span>\nb</span>"), "a\nb");
+        // After an inline tag the line end is the text's own.
+        assert_eq!(plain("<b>Итоги</b>\nСтрока"), "Итоги\nСтрока");
+        assert_eq!(plain("<p>Итоги</p><b>a</b>\nb"), "Итоги\na\nb");
+    }
+
+    #[test]
+    fn a_bracket_that_opens_no_tag_is_text() {
+        for text in [
+            "<tel:+74950000000>",
+            "<www.zoom.us/j/1>",
+            "<https://zoom.us/j/1 >",
+            "<name@host>",
+            "<ftp://x>",
+            "1 < 2 > 0",
+            "<>",
+        ] {
+            assert_eq!(
+                plain(&format!("<p>Итоги</p>{text}")),
+                format!("Итоги\n{text}"),
+                "{text}"
+            );
+        }
+        assert_eq!(plain("<p>Итоги</p><!--x@y-->Конец"), "Итоги\nКонец");
+    }
+
+    #[test]
+    fn a_no_break_space_at_the_start_of_a_line_indents_it() {
+        assert_eq!(plain("Список:<br>&nbsp;&nbsp;пункт"), "Список:\n\u{a0}\u{a0}пункт");
+        // A line of no-break spaces alone is empty, and at most two empty lines are kept.
+        let blank = "<p>&nbsp;</p>".repeat(4);
+        assert_eq!(plain(&format!("а{blank}б")), "а\n\n\nб");
     }
 }
