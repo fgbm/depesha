@@ -286,6 +286,30 @@ describe("the fold of the description", () => {
   });
 });
 
+describe("the fold of the description of another meeting in the same card", () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  it("starts folded and is measured anew, as the grid gives its card another meeting", () => {
+    app.settingsCtl.settings = settings();
+    heights(90);
+    const t = document.body.appendChild(document.createElement("div"));
+    const props = $state({ notice: notice(), row: letter });
+    view = mount(MeetingCard, { target: t, props });
+    flushSync();
+    more(t)!.click();
+    flushSync();
+    expect([folded(t), more(t)?.textContent?.trim()]).toEqual([false, "Свернуть"]);
+    heights(54);
+    props.notice = notice({ events: [meeting({ description: "Коротко." })] });
+    flushSync();
+    expect([folded(t), more(t)]).toEqual([true, null]);
+    heights(90);
+    props.notice = notice({ events: [meeting({ description: "Длинно.\nВторое.\nТретье.\nЧетвёртое." })] });
+    flushSync();
+    expect([folded(t), more(t)?.textContent?.trim()]).toEqual([true, "Ещё"]);
+  });
+});
+
 describe("a cancelled meeting", () => {
   it("is framed in red with the time struck through, and offers no visit to the calendar", () => {
     const cancelled = meeting({ cancelled: true });

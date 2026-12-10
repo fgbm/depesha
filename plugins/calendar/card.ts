@@ -1,5 +1,5 @@
 import { placeMenu, placeSide, type Answer, type Meeting, type Notice, type Wall } from "@depesha/plugin-api";
-import type { Event, Mine, Wall as EventWall } from "./events";
+import { gridEvent, shownId, type Event, type Mine, type Wall as EventWall } from "./events";
 import { allDaySpan } from "./map";
 
 // A wall in UTC loses the zone's name: the card would show the organizer's time in UTC, and neither
@@ -35,6 +35,7 @@ export function noticeOf(e: Event): Notice {
     repeat: null,
     description: e.description,
   };
+  gridEvent.set(meeting, shownId(e));
   return {
     // `publish` is a meeting put in a calendar, not sent to be answered: one's own.
     method: e.mine === "organizer" || e.mine === "unknown" ? "publish" : "request",

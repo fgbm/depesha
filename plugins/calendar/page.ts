@@ -21,17 +21,15 @@ export function gridShown(grid: Shown): () => void {
   };
 }
 
-// Settings, the other windows of the app and its questions stand over the page in these.
-const OVERLAY = ".modal-backdrop, [aria-modal=true]";
+// Settings, the other windows of the app and its questions stand over the page in these, and an
+// open menu of the core or of the page in `.pop` (Popover.svelte).
+const OVERLAY = ".modal-backdrop, [aria-modal=true], .pop";
 
-// The page's keys act only on the page in front: the focus is in it, or on the body or the page's
-// area around it with nothing over the page. Behind Settings they would change it unseen.
+// The page's keys act only on the page in front: shown, with nothing over it. Behind Settings they
+// would change it unseen. The focus may be anywhere in the window: WebKitGTK leaves it on the
+// sidebar's button that opened the page. The core keeps a text field's letters from the keys.
 export function pageInFront(): boolean {
-  const root = grids.at(-1)?.root;
-  if (!root) return false;
-  const at = document.activeElement;
-  if (at && root.contains(at)) return true;
-  return (!at || at.contains(root)) && !document.querySelector(OVERLAY);
+  return grids.length > 0 && !document.querySelector(OVERLAY);
 }
 
 export const CALENDARS_KEY = "calendar.calendars";

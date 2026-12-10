@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 // The plugin follows the calendars in an effect: only the browser build of Svelte runs it.
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { flushSync } from "svelte";
 import type { KeyBinding, Meeting, MeetingAt, MeetingCardAt, Notice, Page, PluginContext, PluginManifest, Rendered } from "@depesha/plugin-api";
 import plugin from "./index";
@@ -33,7 +33,7 @@ function fakeContext(ui: Record<string, unknown>, first: Status[] = []) {
     t: (text: { ru: string }) => text.ru,
     ui: { page: () => {}, meetingNote: () => {}, meetingAction: () => {}, settingsSection: () => {}, keybinding: () => {}, ...ui },
     onBackend: (event: string, run: (payload: unknown) => void) => heard.set(event, run),
-    backend: async () => statuses,
+    backend: vi.fn(async () => statuses),
     fail: () => {},
     mail: { accounts: () => [{ id: "y" }] },
   } as unknown as PluginContext;
@@ -42,7 +42,7 @@ function fakeContext(ui: Record<string, unknown>, first: Status[] = []) {
     heard.get("calendar-changed")?.({});
     await settled();
   };
-  return { ctx, heard, changed };
+  return { ctx, heard, changed, backend: ctx.backend as ReturnType<typeof vi.fn> };
 }
 
 async function activate(ctx: PluginContext) {
@@ -101,11 +101,13 @@ describe("the calendar plugin", () => {
 describe("the button of a cancelled meeting's card", () => {
   it("is added once, and asks nothing while no mailbox can remove a meeting", async () => {
     const actions: ((card: MeetingCardAt) => Rendered | null)[] = [];
-    const { ctx } = fakeContext({ meetingAction: (a: (card: MeetingCardAt) => Rendered | null) => actions.push(a) }, [yandex("needs_password")]);
+    const { ctx, backend } = fakeContext({ meetingAction: (a: (card: MeetingCardAt) => Rendered | null) => actions.push(a) }, [yandex("needs_password")]);
     await activate(ctx);
     expect(actions).toHaveLength(1);
     const notice = { cancelled: true, events: [{ uid: "u", cancelled: true } as Meeting] } as Notice;
     expect(actions[0]({ notice, row: { account_id: "y", message_id: "" } })).toBeNull();
+    await settled();
+    expect(backend.mock.calls.map(([command]) => command)).not.toContain("calendar_events");
   });
 });
 

@@ -6,6 +6,7 @@ import { MeetingCard, type Meeting, type MeetingCardAt, type Notice, type Plugin
 import { i18n } from "../../src/lib/i18n.svelte";
 import { meetingAction } from "../../src/lib/testing";
 import type { Event, Status } from "./events";
+import { noticeOf } from "./card";
 import { removeAction } from "./removable";
 import RemoveShell from "./RemoveShell.svelte";
 import { followStatus } from "./status.svelte";
@@ -39,7 +40,7 @@ const box = (kind: Status["kind"], state: Status["state"] = "ready", account_id 
 interface Offer {
   text: string;
   run: () => Promise<void>;
-  done?: () => void;
+  done?: () => void | Promise<void>;
 }
 
 let stops: (() => void)[] = [];
@@ -61,12 +62,14 @@ async function settled() {
   flushSync();
 }
 
-// The mailboxes' calendars as `statuses` tell them, and the meetings the calendar holds.
-async function given(statuses: Status[], events: Event[]) {
+// The mailboxes' calendars as `statuses` tell them, and the meetings the calendar holds: `events`
+// is read at each lookup, so a test can change the calendar. A removal is what `remove` answers.
+async function given(statuses: Status[], events: Event[], remove: () => Promise<void> = async () => {}) {
   const offers: Offer[] = [];
   const backend = vi.fn(async (command: string, _args?: Record<string, unknown>) => {
     if (command === "calendar_status") return statuses;
-    if (command === "calendar_events") return { events, failed: [], calendars: [] };
+    if (command === "calendar_events") return { events: [...events], failed: [], calendars: [] };
+    if (command === "calendar_remove") return remove();
     return undefined;
   });
   const ctx = {
@@ -75,7 +78,7 @@ async function given(statuses: Status[], events: Event[]) {
     backend,
     onBackend: () => {},
     fail: vi.fn(),
-    mail: { accounts: () => statuses.map((s) => ({ id: s.account_id })), offerUndo: (text: string, run: () => Promise<void>, done?: () => void) => offers.push({ text, run, done }) },
+    mail: { accounts: () => statuses.map((s) => ({ id: s.account_id })), offerUndo: (text: string, run: () => Promise<void>, done?: () => void | Promise<void>) => offers.push({ text, run, done }) },
   } as unknown as PluginContext;
   stops.push(followStatus(ctx));
   await settled();
@@ -191,5 +194,131 @@ describe("the button in the card of the cancellation letter", () => {
     await settled();
     expect(removals(backend)).toEqual([{ accountId: "a", id: "AAMkLetter", changeKey: "ck-letter" }]);
     expect(row()).toBe("Удалена из календаря");
+  });
+});
+
+describe("the button of a cancelled meeting's card: which copy it removes", () => {
+  it("takes, of the meetings with the card's UID, the one that starts when the card's meeting does", async () => {
+    const uid = "series@corp.example";
+    const first = item({ uid, id: "AAMkFirst" });
+    const { ctx } = await given([box("exchange")], [item({ uid, id: "AAMkLater", start: wall(12, 30), end: wall(13, 30) }), first]);
+    const provide = removeAction(ctx);
+    const card = letterCard(notice({ uid }));
+    provide(card);
+    await settled();
+    expect(provide(card)?.props).toEqual({ ctx, event: first });
+  });
+
+  it("offers nothing when the meeting with the card's UID starts at another time", async () => {
+    const uid = "moved@corp.example";
+    const { ctx, backend } = await given([box("exchange")], [item({ uid, id: "AAMkMoved", start: wall(12, 30), end: wall(13, 30) })]);
+    const provide = removeAction(ctx);
+    const card = letterCard(notice({ uid }));
+    provide(card);
+    await settled();
+    expect(lookups(backend)).toHaveLength(1);
+    expect(provide(card)).toBeNull();
+  });
+
+  it("removes from the grid's card the meeting the card shows, not another copy with its UID and time", async () => {
+    const uid = "twice@corp.example";
+    const shownHere = item({ uid, id: "AAMkSecond", calendar: "second" });
+    const { ctx } = await given([box("exchange")], [item({ uid, id: "AAMkFirstCopy", calendar: "first" }), shownHere]);
+    const provide = removeAction(ctx);
+    const card: MeetingCardAt = { notice: noticeOf(shownHere), row: { account_id: "a", message_id: "" } };
+    provide(card);
+    await settled();
+    expect(provide(card)?.props).toEqual({ ctx, event: shownHere });
+  });
+});
+
+// The letter of the cancellation, its card drawn as the reader draws it, with the calendar's button.
+async function letterCardShown(ctx: PluginContext, uid: string) {
+  stops.push(await meetingAction(removeAction(ctx)));
+  const target = document.createElement("div");
+  document.body.append(target);
+  shown = mount(MeetingCard, { target, props: letterCard(notice({ uid })) });
+  await settled();
+  return {
+    button: () => [...target.querySelectorAll<HTMLButtonElement>(".cal-a button")].find((b) => b.textContent?.trim() === "Удалить из календаря"),
+    line: () => target.querySelector<HTMLElement>(".cal-a .gone"),
+  };
+}
+
+describe("the button in the card of the cancellation letter: the server's answer", () => {
+  it("looks the meeting up again after a refusal, and the next press sends the version the server has now", async () => {
+    i18n.lang = "ru";
+    const uid = "changed@corp.example";
+    const events = [item({ uid, id: "AAMkChanged", change_key: "ck-old" })];
+    const refusal = { kind: "conflict", message: "встреча изменилась на сервере" };
+    const remove = vi.fn<() => Promise<void>>().mockRejectedValueOnce(refusal).mockResolvedValue(undefined);
+    const { ctx, backend, offers } = await given([box("exchange")], events, remove);
+    const { button } = await letterCardShown(ctx, uid);
+    button()!.click();
+    flushSync();
+    events[0] = item({ uid, id: "AAMkChanged", change_key: "ck-new" });
+    await offers[0].done?.();
+    await settled();
+    expect(ctx.fail).toHaveBeenCalledWith(refusal);
+    expect(lookups(backend)).toHaveLength(2);
+    button()!.click();
+    flushSync();
+    await offers[1].done?.();
+    await settled();
+    expect(removals(backend).map((r) => r?.changeKey)).toEqual(["ck-old", "ck-new"]);
+  });
+
+  it("keeps the line in the card it was removed from, and a card opened again asks anew and shows nothing meanwhile", async () => {
+    i18n.lang = "ru";
+    const uid = "removed@corp.example";
+    const events = [item({ uid, id: "AAMkRemoved" })];
+    const { ctx, backend, offers } = await given([box("exchange")], events);
+    const { button, line } = await letterCardShown(ctx, uid);
+    button()!.click();
+    flushSync();
+    events.length = 0;
+    await offers[0].done?.();
+    await settled();
+    expect(removals(backend)).toHaveLength(1);
+    expect(line()?.textContent).toBe("Удалена из календаря");
+    const asked = lookups(backend).length;
+    const provide = removeAction(ctx);
+    const again = letterCard(notice({ uid }));
+    expect(provide(again)).toBeNull();
+    expect(lookups(backend)).toHaveLength(asked + 1);
+    await settled();
+    expect(provide(again)).toBeNull();
+  });
+});
+
+describe("the button in the card of the cancellation letter: the focus", () => {
+  it("passes to the line «Удалена из календаря» when the pressed button goes, and back to the button on undo", async () => {
+    i18n.lang = "ru";
+    const uid = "focus@corp.example";
+    const { ctx, offers } = await given([box("exchange")], [item({ uid, id: "AAMkFocus" })]);
+    const { button, line } = await letterCardShown(ctx, uid);
+    button()!.focus();
+    button()!.click();
+    await settled();
+    expect(document.activeElement).toBe(line());
+    expect(line()?.tabIndex).toBe(-1);
+    await offers[0].run();
+    await settled();
+    expect(document.activeElement).toBe(button());
+  });
+
+  it("leaves the focus where it is when the button did not have it", async () => {
+    i18n.lang = "ru";
+    const uid = "nofocus@corp.example";
+    const { ctx, offers } = await given([box("exchange")], [item({ uid, id: "AAMkNoFocus" })]);
+    const { button } = await letterCardShown(ctx, uid);
+    const elsewhere = document.body.appendChild(document.createElement("button"));
+    elsewhere.focus();
+    button()!.click();
+    await settled();
+    expect(document.activeElement).toBe(elsewhere);
+    await offers[0].run();
+    await settled();
+    expect(document.activeElement).toBe(elsewhere);
   });
 });

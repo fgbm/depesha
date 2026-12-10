@@ -1,6 +1,6 @@
 import { instant, type Meeting, type MeetingCardAt, type Notice, type PluginContext, type Rendered } from "@depesha/plugin-api";
 import { SvelteMap, SvelteSet } from "svelte/reactivity";
-import { eventsBetween, same, shownId, type Event } from "./events";
+import { eventsBetween, gridEvent, same, shownId, type Event } from "./events";
 import RemoveShell from "./RemoveShell.svelte";
 import { ready } from "./status.svelte";
 
@@ -19,22 +19,43 @@ const seconds = (ms: number | null) => Math.floor((ms ?? 0) / 1000);
 // The calendar's meeting of a card, by what the card's meeting is matched on; null when the calendar
 // has none. A card opened again shows what was found last until its own answer comes.
 const found = new SvelteMap<string, Event | null>();
-const asked = new WeakSet<Notice>();
+// A card asks once in each round of its key. The server's answer to a removal starts a new round:
+// what was found is stale, and every card of the meeting asks again.
+const rounds = new SvelteMap<string, number>();
+const asked = new WeakMap<Notice, number>();
+// What a card showed last: the card a meeting was removed from keeps its line until it closes.
+const shown = new WeakMap<Notice, Event>();
 
 // The time as the core's card reads it (`meetingSpan`). A meeting without an end is looked for in
-// its first minute: the backend refuses an empty range.
-function look(ctx: PluginContext, key: string, accountId: string, meeting: Meeting) {
+// its first minute: the backend refuses an empty range. Of the meetings `same()` matches, the one
+// that starts with the card's, as a series has one at each time; a grid's card takes its own event.
+function look(ctx: PluginContext, key: string, round: number, accountId: string, meeting: Meeting, own: string | undefined) {
   const start = seconds(instant(meeting.start));
   const end = meeting.end ? seconds(instant(meeting.end)) : meeting.all_day ? start + 86400 : start;
   const at = { meeting, start, end };
+  const mine = (e: Event) => {
+    if (own) return shownId(e) === own;
+    const from = seconds(instant(e.start));
+    return from === start && same({ event: e, start: from, end: seconds(instant(e.end)) }, at);
+  };
   eventsBetween(ctx, start, Math.max(end, start + 60)).then(
     (span) => {
-      const event = span.events.find((e) => e.account_id === accountId && e.cancelled && same({ event: e, start: seconds(instant(e.start)), end: seconds(instant(e.end)) }, at));
-      found.set(key, event ?? null);
+      if ((rounds.get(key) ?? 0) !== round) return;
+      found.set(key, span.events.find((e) => e.account_id === accountId && e.cancelled && mine(e)) ?? null);
     },
     // A calendar that did not answer leaves the card without the button: the grid tells about it.
     () => {},
   );
+}
+
+// The server answered the removal of `e`: it took the meeting off, or refused as the meeting changed.
+export function forget(e: Event) {
+  const id = shownId(e);
+  for (const [key, event] of found) {
+    if (!event || shownId(event) !== id) continue;
+    found.delete(key);
+    rounds.set(key, (rounds.get(key) ?? 0) + 1);
+  }
 }
 
 // «Удалить из календаря» in the card of a cancelled meeting, in the grid and in the letter of the
@@ -44,12 +65,16 @@ export function removeAction(ctx: PluginContext): (card: MeetingCardAt) => Rende
   return ({ notice, row }) => {
     const meeting = notice.events[0];
     if (!meeting || !(notice.cancelled || meeting.cancelled) || !removable(row.account_id)) return null;
-    const key = JSON.stringify([row.account_id, meeting.uid, meeting.title.trim(), instant(meeting.start), instant(meeting.end)]);
-    if (!asked.has(notice)) {
-      asked.add(notice);
-      look(ctx, key, row.account_id, meeting);
+    const own = gridEvent.get(meeting);
+    const key = JSON.stringify([row.account_id, own ?? null, meeting.uid, meeting.title.trim(), instant(meeting.start), instant(meeting.end)]);
+    const round = rounds.get(key) ?? 0;
+    if (asked.get(notice) !== round) {
+      asked.set(notice, round);
+      look(ctx, key, round, row.account_id, meeting, own);
     }
-    const event = found.get(key);
+    const kept = shown.get(notice);
+    const event = found.get(key) ?? (kept && isGone(kept) ? kept : null);
+    if (event) shown.set(notice, event);
     return event ? { component: RemoveShell, props: { ctx, event } } : null;
   };
 }

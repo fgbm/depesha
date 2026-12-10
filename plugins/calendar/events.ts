@@ -100,6 +100,10 @@ export interface Status {
 
 export const shownId = (e: Event) => `${e.account_id}:${e.id}`;
 
+// The meeting of a grid's card names the event it was made of, by `shownId`: the card acts on that
+// event, not on another copy `same()` would match.
+export const gridEvent = new WeakMap<Meeting, string>();
+
 // The calendar holds the meeting of a card too. A meeting without a UID on either side is known by
 // its time and name. Times in unix seconds.
 export function same(t: { event: Event; start: number; end: number }, at: { meeting: Meeting; start: number; end: number }): boolean {

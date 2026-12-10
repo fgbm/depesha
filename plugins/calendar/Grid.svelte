@@ -5,7 +5,7 @@
   import { rangeTitle, showsToday, stepFrom, type GridView, type Range } from "./bar";
   import CalendarsMenu from "./CalendarsMenu.svelte";
   import { beside, noticeOf } from "./card";
-  import { eventsBetween, meetingLetter, onAnswered, shownId, type Event, type Span } from "./events";
+  import { eventsBetween, hear, meetingLetter, onAnswered, shownId, type Event, type Span } from "./events";
   import { hiddenOf } from "./hidden";
   import { toggleWorkHours, WORK_HOURS_KEY, workHoursOn } from "./hours";
   import { letterLabel, lettersAsked, lettersKey, onChanged, pillLabel, pillsIn, VIEW, type Letter } from "./letters";
@@ -15,7 +15,7 @@
   import { gridShown } from "./page";
   import Quiet from "./Quiet.svelte";
   import { gone, isGone, removable } from "./removable";
-  import { onRemoved, removeMeeting } from "./remove";
+  import { removeMeeting } from "./remove";
   import { SHELL } from "./shell";
   import { ready } from "./status.svelte";
   import { S } from "./strings";
@@ -96,7 +96,15 @@
   $effect(() => onChanged(ctx, () => letters.soon()));
   // The meeting follows the answer once the mailbox has it; a burst of answers asks once.
   $effect(() => onAnswered(ctx, () => loader.soon()));
-  $effect(() => onRemoved(() => loader.soon()));
+  // The backend tells every window of a removal, from a letter's window too.
+  $effect(() => hear(ctx, "calendar-removed", () => loader.soon()));
+  // A meeting given back by an undo or a refusal is asked again: a refusal means the server's copy
+  // changed since the grid read it. The count is enough, as no press gives one back and takes another.
+  let away = 0;
+  $effect(() => {
+    if (gone.size < away) untrack(() => loader.soon());
+    away = gone.size;
+  });
 
   // A plugin switched on brings its letters; one switched off takes them away at once, in `pills`.
   $effect(() => {

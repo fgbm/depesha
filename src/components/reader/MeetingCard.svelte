@@ -133,13 +133,20 @@
   }
 
   let attendeesOpen = $state(false);
-  let descriptionOpen = $state(false);
+  // Another description, as the grid's card gets for another meeting, starts folded and is measured anew.
+  let descriptionOpen = $derived.by(() => {
+    void meeting?.description;
+    return false;
+  });
   let menu = $state(false);
 
   // «Ещё» stands only for a text its first three lines cut. The folded text is measured; unfolded,
   // it keeps what it measured last.
   let descriptionText = $state<HTMLParagraphElement | null>(null);
-  let clipped = $state(false);
+  let clipped = $derived.by(() => {
+    void meeting?.description;
+    return false;
+  });
   $effect(() => {
     void meeting?.description;
     const p = descriptionText;

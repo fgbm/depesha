@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 const TZ = process.env.TZ;
 process.env.TZ = "Europe/Moscow";
@@ -85,12 +85,13 @@ type RemoveOf = (args: { accountId: string; id: string; changeKey: string | null
 interface Offer {
   text: string;
   run: () => Promise<void>;
-  done?: () => void;
+  done?: () => void | Promise<void>;
 }
 
 // The backend answers with the meetings that start in the range asked, as Exchange does, with the
 // letters of a list, with the calendars of the mailboxes and with the invitation letter of a meeting.
-// A meeting removed is gone from the calendar unless `remove` says otherwise.
+// A meeting removed is gone from the calendar, and every window hears `calendar-removed`, unless
+// `remove` says otherwise.
 // The colours, the mailboxes, the settings, the working time, the language and the plugins switched on change under the
 // grid as the core's do. The mailboxes' calendars are told as `first` holds them, else as one Exchange connected.
 function fakeContext(given: Given, rows: MessageRow[] = [], letter: LetterOf = async () => null, first?: Status[], remove?: RemoveOf) {
@@ -100,7 +101,10 @@ function fakeContext(given: Given, rows: MessageRow[] = [], letter: LetterOf = a
     const at = Date.UTC(e.start.year, e.start.month - 1, e.start.day, e.start.hour, e.start.minute) / 1000;
     return from <= at && at < to;
   };
-  const removed = async ({ id }: { id: string }) => void (span.events = span.events.filter((e) => e.id !== id));
+  const removed = async ({ id }: { id: string }) => {
+    span.events = span.events.filter((e) => e.id !== id);
+    tell("calendar-removed");
+  };
   const backend = vi.fn(async (command: string, args?: { from: number; to: number; query?: ListQuery; uid?: string }) => {
     if (command === "messages") return listed(rows, args!.query!);
     if (command === "calendar_status") return statuses;
@@ -129,7 +133,7 @@ function fakeContext(given: Given, rows: MessageRow[] = [], letter: LetterOf = a
     onBackend: (event: string, run: (payload: unknown) => void) => heard.set(event, [...(heard.get(event) ?? []), run]),
     fail: vi.fn(),
     plugins: { enabled: (id: string) => plugins.has(id) },
-    mail: { accountColor: (id: string) => colors.get(id) ?? "", accounts: () => [...boxes.values()], open: opened, offerUndo: (text: string, run: () => Promise<void>, done?: () => void) => offers.push({ text, run, done }) },
+    mail: { accountColor: (id: string) => colors.get(id) ?? "", accounts: () => [...boxes.values()], open: opened, offerUndo: (text: string, run: () => Promise<void>, done?: () => void | Promise<void>) => offers.push({ text, run, done }) },
     settings: { get: <T>(key: string, fallback: T) => (kept.has(key) ? (kept.get(key) as T) : fallback), set: (key: string, value: unknown) => kept.set(key, value) },
     ui: { openSettings: vi.fn() },
   } as unknown as PluginContext;
@@ -505,16 +509,34 @@ describe("the keys Ctrl+0 and v, only for the page in front", () => {
     field.blur();
     expect(when()).toEqual([false, false]);
     settings.remove();
-    // A question of the core, and the focus elsewhere in the window.
+    // A question of the core stands over the page as Settings do.
     const question = document.body.appendChild(document.createElement("div"));
     question.setAttribute("aria-modal", "true");
     expect(when()).toEqual([false, false]);
     question.remove();
-    const away = document.body.appendChild(document.createElement("button"));
-    away.focus();
-    expect(when()).toEqual([false, false]);
-    away.remove();
     expect(when()).toEqual([true, true]);
+  });
+});
+
+describe("the keys Ctrl+0 and v with the focus outside the page", () => {
+  it("act with the focus on a button of the sidebar, as a click leaves it there, and not under an open menu", async () => {
+    const { ctx } = await open({ events: WEEK, failed: [], calendars: CALENDARS });
+    const keys = [workHoursKey(ctx), calendarsKey(ctx)];
+    const when = () => keys.map((k) => k.when?.());
+    const sidebar = document.body.appendChild(document.createElement("nav"));
+    onTestFinished(() => sidebar.remove());
+    const entry = sidebar.appendChild(document.createElement("button"));
+    entry.focus();
+    expect(when()).toEqual([true, true]);
+    // A menu of the core, as the sidebar's flyout: the keys are its own.
+    const menu = sidebar.appendChild(document.createElement("div"));
+    menu.className = "pop";
+    expect(when()).toEqual([false, false]);
+    menu.remove();
+    calendarsButton().click();
+    flushSync();
+    expect(calendarsList()).not.toBeNull();
+    expect(when()).toEqual([false, false]);
   });
 });
 
@@ -1936,5 +1958,53 @@ describe("removing a cancelled meeting: the keys", () => {
     expect(offers).toHaveLength(2);
     expect(removals(backend)).toEqual([]);
     expect(heard).toEqual([]);
+  });
+});
+
+describe("removing a cancelled meeting: the grid hears the server", () => {
+  const openWith = withRemoval();
+
+  it("asks the week again when the backend says a meeting was removed, from this window or another", async () => {
+    const { backend, offers, tell } = await openWith({ events: AROUND, failed: [] }, { remove: async () => {} });
+    await removeByKey("Delete");
+    const before = weekAsks(backend);
+    await offers[0].done?.();
+    await settle();
+    expect(removals(backend)).toHaveLength(1);
+    expect(weekAsks(backend)).toBe(before);
+    tell("calendar-removed");
+    await settle();
+    expect(weekAsks(backend)).toBe(before + 1);
+  });
+});
+
+describe("removing a cancelled meeting: the keys, the mailbox and the focus", () => {
+  const openWith = withRemoval();
+
+  it("does nothing on Delete for a cancelled meeting of a Google mailbox", async () => {
+    const { offers, backend } = await openWith({ events: AROUND, failed: [] }, { statuses: [{ account_id: "a", kind: "google", state: "ready" }] });
+    await removeByKey("Delete");
+    expect(meeting("Отмена")).toBeDefined();
+    expect(offers).toEqual([]);
+    expect(removals(backend)).toEqual([]);
+  });
+
+  it("gives the focus to the meeting before the last one removed", async () => {
+    await openWith({ events: [WEEK[0], OFF], failed: [] });
+    await removeByKey("Delete");
+    expect(meeting("Отмена")).toBeUndefined();
+    expect(focusedTitle()).toBe("Планёрка");
+  });
+
+  it("removes on Delete the meeting whose open card has the focus", async () => {
+    const { offers } = await openWith({ events: AROUND, failed: [] });
+    await openMeeting("Отмена");
+    await settle();
+    expect(dialog()?.contains(document.activeElement)).toBe(true);
+    press(document.activeElement!, "Delete");
+    await settle();
+    expect(meeting("Отмена")).toBeUndefined();
+    expect(offers.map((o) => o.text)).toEqual(["Встреча удалена из календаря"]);
+    expect(focusedTitle()).toBe("Созвон");
   });
 });
