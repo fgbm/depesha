@@ -12,6 +12,8 @@ use depesha_mcp::{Change, Changed, Grant, Target};
 use serde_json::{Value, json};
 use tauri::{AppHandle, Manager};
 
+use super::rules::Rule;
+use super::signatures::SignatureList;
 use super::{McpEntry, McpOutcome, PAUSED};
 use crate::commands::{self, Moved};
 use crate::error::CmdError;
@@ -42,6 +44,16 @@ pub(super) enum Undoable {
         settings: Vec<(String, Value, Value)>,
         /// Each plugin with whether it was on before the change.
         plugins: Vec<(String, bool)>,
+    },
+    Signatures {
+        account_id: String,
+        before: SignatureList,
+        after: SignatureList,
+    },
+    Rule {
+        email: String,
+        before: Rule,
+        after: Rule,
     },
 }
 
@@ -406,7 +418,7 @@ pub(super) enum NotUndone {
     Paused,
     Interrupted,
     Failed(CmdError),
-    /// No setting and no plugin is still as the agent set it.
+    /// Nothing the agent set is still as the agent set it.
     Changed,
     /// Writing the config failed; a later try may work.
     Unsaved(CmdError),
@@ -468,6 +480,18 @@ async fn undo_in_task(app: &AppHandle, id: u64, client: Option<&str>) -> Result<
         .map_err(|_| NotUndone::Interrupted)?
 }
 
+/// Ends the undo of a change apart from the mail: the journal and the window learn how it went.
+fn settled(state: &AppState, undo: Undo, restored: Result<(), NotUndone>) -> Result<(), NotUndone> {
+    match &restored {
+        Ok(()) => mark_undone(&mut lock(&state.mcp.journal), undo.id),
+        // A failed write may work on the next try.
+        Err(NotUndone::Unsaved(_)) => lock(&state.mcp.undos).put_back(undo),
+        Err(_) => {}
+    }
+    state.emit_main("mcp-changed", json!({}));
+    restored
+}
+
 async fn undo_now(app: &AppHandle, id: u64, client: Option<&str>) -> Result<(), NotUndone> {
     let state = app.try_state::<Arc<AppState>>().ok_or(NotUndone::Interrupted)?;
     let state = state.inner().clone();
@@ -476,14 +500,19 @@ async fn undo_now(app: &AppHandle, id: u64, client: Option<&str>) -> Result<(), 
         Undoable::Moved(moved) => moved.clone(),
         Undoable::Settings { settings, plugins } => {
             let restored = super::settings::restore(&state, settings, plugins);
-            match &restored {
-                Ok(()) => mark_undone(&mut lock(&state.mcp.journal), id),
-                // A failed write may work on the next try.
-                Err(NotUndone::Unsaved(_)) => lock(&state.mcp.undos).put_back(undo),
-                Err(_) => {}
-            }
-            state.emit_main("mcp-changed", json!({}));
-            return restored;
+            return settled(&state, undo, restored);
+        }
+        Undoable::Signatures {
+            account_id,
+            before,
+            after,
+        } => {
+            let restored = super::signatures::restore(&state, account_id, before, after);
+            return settled(&state, undo, restored);
+        }
+        Undoable::Rule { email, before, after } => {
+            let restored = super::rules::restore(&state, email, before, after);
+            return settled(&state, undo, restored);
         }
     };
     if client.is_some() && !moved.iter().all(|m| running(&state, &m.account_id)) {

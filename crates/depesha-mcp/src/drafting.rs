@@ -59,7 +59,7 @@ fn invisible(c: char) -> bool {
 }
 
 /// One address as `a@b.org` or `Name <a@b.org>`.
-fn parse_addr(wanted: &str) -> Option<Addr> {
+pub(crate) fn parse_addr(wanted: &str) -> Option<Addr> {
     let wanted = wanted.trim();
     let (name, email) = match (wanted.strip_suffix('>'), wanted.rfind('<')) {
         (Some(inside), Some(open)) if open < inside.len() => (&wanted[..open], &inside[open + 1..]),
@@ -131,7 +131,7 @@ pub(crate) fn in_drafts(folders: &[FolderInfo], row: &MessageRow) -> bool {
 }
 
 impl Env {
-    fn mailbox_of_new(&self, wanted: Option<&str>) -> Result<String, String> {
+    pub(crate) fn mailbox_of_new(&self, wanted: Option<&str>) -> Result<String, String> {
         if let Some(wanted) = wanted {
             return self.resolve(wanted);
         }

@@ -11,7 +11,8 @@ use depesha_core::store::{MessageRow, Reader};
 use depesha_core::{Error, ErrorKind, message};
 use depesha_mcp::{
     BoxFuture, Call, CancellationToken, Change, Changed, Client, Drafted, Grant, Host, Mailbox, NewLetter, NotDone,
-    Outcome, Right, Sender, Sent, SentTo, Server, SetNote, SettingsChange, SettingsDone, SettingsView,
+    Outcome, Right, RuleChange, RuleDone, Sender, Sent, SentTo, Server, SetNote, SettingsChange, SettingsDone,
+    SettingsView, SignatureDone, SignatureWrite,
 };
 use serde::Serialize;
 use tauri::{AppHandle, Manager};
@@ -26,8 +27,10 @@ mod changes;
 mod drafts;
 mod erasing;
 mod questions;
+mod rules;
 mod sending;
 mod settings;
+mod signatures;
 
 pub use drafts::DraftCopy;
 
@@ -139,7 +142,7 @@ pub struct McpEntry {
     pub undo: Option<u64>,
     /// Whom the letter of a done `send_draft` went to.
     pub to: Option<SentTo>,
-    /// The settings and plugins a done `change_settings` changed.
+    /// What a done call changed apart from the mail: settings and plugins, a signature or a contact's rule.
     pub set: Option<SetNote>,
 }
 
@@ -400,12 +403,28 @@ impl Host for AppHost {
     }
 
     fn settings(&self, client: &Grant) -> BoxFuture<Result<SettingsView, String>> {
-        let answer = settings::view(&self.app, client);
-        Box::pin(async move { answer })
+        Box::pin(settings::view(self.app.clone(), client.clone()))
     }
 
     fn change_settings(&self, client: &Grant, change: SettingsChange) -> BoxFuture<Result<SettingsDone, String>> {
         Box::pin(settings::change(self.app.clone(), client.clone(), change))
+    }
+
+    fn write_signature(&self, client: &Grant, write: SignatureWrite) -> BoxFuture<Result<SignatureDone, String>> {
+        Box::pin(signatures::write(self.app.clone(), client.clone(), write))
+    }
+
+    fn delete_signature(
+        &self,
+        client: &Grant,
+        account_id: String,
+        id: String,
+    ) -> BoxFuture<Result<SignatureDone, String>> {
+        Box::pin(signatures::delete(self.app.clone(), client.clone(), account_id, id))
+    }
+
+    fn set_contact_rule(&self, client: &Grant, rule: RuleChange) -> BoxFuture<Result<RuleDone, String>> {
+        Box::pin(rules::change(self.app.clone(), client.clone(), rule))
     }
 
     fn sender(&self, row: &MessageRow, raw: &[u8]) -> Sender {
@@ -775,6 +794,61 @@ mod tests {
                 "outcome": "done", "undo": 3, "to": null,
                 "set": { "what": "settings", "settings": ["notify"], "plugins": [{ "id": "typography", "on": true }] }
             })
+        );
+    }
+
+    #[test]
+    fn a_signature_and_a_rule_are_journaled_with_what_they_set() {
+        let mut signed = entry(5);
+        signed.tool = "write_signature".into();
+        signed.mailbox = Some("a".into());
+        signed.undo = Some(4);
+        signed.set = Some(SetNote::Signature {
+            mailbox: "a@example.org".into(),
+            name: "Work".into(),
+            change: depesha_mcp::SignatureChange::Added,
+        });
+        assert_eq!(
+            serde_json::to_value(&signed).unwrap()["set"],
+            serde_json::json!({ "what": "signature", "mailbox": "a@example.org", "name": "Work", "change": "added" })
+        );
+        let mut ruled = entry(5);
+        ruled.tool = "set_contact_rule".into();
+        ruled.set = Some(SetNote::Rule {
+            email: "bob@example.org".into(),
+        });
+        assert_eq!(
+            serde_json::to_value(&ruled).unwrap(),
+            serde_json::json!({
+                "id": 0, "at": 5, "client": "c", "tool": "set_contact_rule", "mailbox": null, "letters": 0,
+                "outcome": "done", "undo": null, "to": null, "set": { "what": "rule", "email": "bob@example.org" }
+            })
+        );
+        let event = settings::event(
+            &SetNote::Signature {
+                mailbox: "a@example.org".into(),
+                name: "Work".into(),
+                change: depesha_mcp::SignatureChange::Deleted,
+            },
+            "Agent",
+            Some(4),
+        );
+        assert_eq!(
+            event,
+            serde_json::json!({
+                "what": "signature", "mailbox": "a@example.org", "name": "Work", "change": "deleted",
+                "action": 4, "client": "Agent"
+            })
+        );
+        assert_eq!(
+            settings::event(
+                &SetNote::Rule {
+                    email: "bob@example.org".into()
+                },
+                "Agent",
+                Some(5)
+            ),
+            serde_json::json!({ "what": "rule", "email": "bob@example.org", "action": 5, "client": "Agent" })
         );
     }
 

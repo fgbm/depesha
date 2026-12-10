@@ -10,6 +10,7 @@ use crate::{
     host::{PluginSwitch, SetNote, SettingsChange, SettingsDone},
     letters,
     reading::{Env, Out, text},
+    rules, signatures,
 };
 
 const MOST_ENTRIES: usize = 40;
@@ -17,7 +18,7 @@ const MOST_ENTRIES: usize = 40;
 const DND_FOREVER: i64 = 4_102_444_800;
 // The plugin «ИИ-агенты»: the host knows it as `mcp::PLUGIN`.
 const AGENTS: &str = "mcp";
-const NOTHING_CHANGED: &str = "Nothing was changed.";
+pub(crate) const NOTHING_CHANGED: &str = "Nothing was changed.";
 const NO_LIST: &str = "The list of built-in plugins could not be read.";
 const CLOSED_TO_AGENTS: &str = "Closed to agents: updates, start with the system, the closing of the window and the \
 tray icon, the attachments folder, sign-in keys, extensions and the plugin of agents.";
@@ -218,7 +219,7 @@ pub struct ChangeSettingsArgs {
 }
 
 /// `a`, `a or b`, `a, b or c`.
-fn either<T: ToString>(items: &[T]) -> String {
+pub(crate) fn either<T: ToString>(items: &[T]) -> String {
     match items {
         [] => String::new(),
         [one] => one.to_string(),
@@ -431,6 +432,10 @@ impl Env {
         for (id, on) in view.plugins.iter().filter(|(id, _)| id != AGENTS) {
             out.push_str(&format!("{}: {}\n", letters::field(id), on_off(*on)));
         }
+        out.push('\n');
+        out.push_str(&signatures::listed(&view.signatures, &self.grant.accounts));
+        out.push('\n');
+        out.push_str(&rules::listed(&view.rules));
         out.push('\n');
         out.push_str(CLOSED_TO_AGENTS);
         text(out)

@@ -217,7 +217,7 @@ fn hex_color(color: &str) -> String {
 
 /// Puts the patch on the mailbox, keeping what the full save keeps: a default signature is one
 /// of the mailbox's, a name is never empty.
-fn apply_own(account: &mut Account, patch: OwnPatch) {
+pub(crate) fn apply_own(account: &mut Account, patch: OwnPatch) {
     if let Some(v) = patch.label {
         account.label = v.trim().to_owned();
     }

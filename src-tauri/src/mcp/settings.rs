@@ -9,14 +9,14 @@ use depesha_mcp::{
 use serde_json::{Map, Value, json};
 use tauri::AppHandle;
 
-use super::PLUGIN;
 use super::changes::{INTERRUPTED, NotUndone, REVOKED, Undoable, Undos, app_state, still_member};
+use super::{PLUGIN, rules, signatures};
 use crate::commands::{apply_side_effects, merged_settings};
 use crate::config::Settings;
 use crate::error::{CmdError, CmdResult};
 use crate::state::{AppState, lock};
 
-const NO_RIGHT: &str = "The settings need their own right. Nothing was changed.";
+pub(super) const NO_RIGHT: &str = "The settings need their own right. Nothing was changed.";
 const CLOSED: &str = "That setting or plugin is closed to agents. Nothing was changed.";
 const NOT_READ: &str = "The settings could not be read.";
 const NOT_SAVED: &str = "The settings could not be saved. Nothing was changed.";
@@ -76,7 +76,11 @@ fn view_of(settings: &Settings, known: &[BuiltinPlugin]) -> CmdResult<SettingsVi
         .filter(|(key, _)| is_open(key))
         .collect();
     let plugins = known.iter().map(|p| (p.id.clone(), enabled(settings, p))).collect();
-    Ok(SettingsView { values, plugins })
+    Ok(SettingsView {
+        values,
+        plugins,
+        ..SettingsView::default()
+    })
 }
 
 /// The keys and plugins of `change` that differ from `settings`.
@@ -161,7 +165,7 @@ fn settle(undos: &mut Undos, client: &Grant, diff: Diff) -> Option<(SettingsDone
 }
 
 /// The note flattened, with the action and the agent's name beside it.
-fn event(note: &SetNote, client: &str, action: Option<u64>) -> Value {
+pub(super) fn event(note: &SetNote, client: &str, action: Option<u64>) -> Value {
     let mut payload = serde_json::to_value(note).unwrap_or_else(|_| json!({}));
     if let Value::Object(fields) = &mut payload {
         fields.insert("action".into(), json!(action));
@@ -196,16 +200,27 @@ fn put_back(
     apply(settings, &back, known).map_err(NotUndone::Unsaved)
 }
 
-pub(super) fn view(app: &AppHandle, client: &Grant) -> Result<SettingsView, String> {
+/// With the signatures of the client's mailboxes and the rules of contacts, which are read from the mail cache.
+pub(super) async fn view(app: AppHandle, client: Grant) -> Result<SettingsView, String> {
     if !client.may(Right::Settings) {
         return Err(NO_RIGHT.to_owned());
     }
     let known = builtin_plugins().ok_or_else(|| NO_LIST.to_owned())?;
-    let state = app_state(app)?;
-    view_of(&state.settings(), known).map_err(|e| {
+    let state = app_state(&app)?;
+    let mut view = view_of(&state.settings(), known).map_err(|e| {
         tracing::debug!(error = %e, "mcp: the settings were not read");
         NOT_READ.to_owned()
-    })
+    })?;
+    view.signatures = signatures::of(&state.accounts(), &client);
+    let store = state.store.clone();
+    view.rules = tauri::async_runtime::spawn_blocking(move || rules::all(&store))
+        .await
+        .map_err(|_| INTERRUPTED.to_owned())?
+        .map_err(|e| {
+            tracing::debug!(error = %e, "mcp: the rules of contacts were not read");
+            NOT_READ.to_owned()
+        })?;
+    Ok(view)
 }
 
 /// Runs to its end even when the call that asked for it is dropped: the change, its undo and its event are one.

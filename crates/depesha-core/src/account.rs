@@ -210,7 +210,7 @@ pub struct Signature {
 }
 
 /// Plain text as lines of HTML, the way the letter's editor writes them.
-fn text_html(text: &str) -> String {
+pub fn text_html(text: &str) -> String {
     text.lines()
         .map(|line| {
             let line = line

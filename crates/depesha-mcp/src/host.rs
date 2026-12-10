@@ -56,6 +56,17 @@ pub trait Host: Send + Sync + 'static {
     fn settings(&self, client: &Grant) -> BoxFuture<Result<SettingsView, String>>;
     /// Applies a change the server has checked, all of it or nothing, and answers what really changed.
     fn change_settings(&self, client: &Grant, change: SettingsChange) -> BoxFuture<Result<SettingsDone, String>>;
+    /// Adds or replaces a signature of a mailbox the server has checked, and answers what really changed.
+    fn write_signature(&self, client: &Grant, write: SignatureWrite) -> BoxFuture<Result<SignatureDone, String>>;
+    /// Deletes a signature the server has checked by its mailbox and id, and clears the roles that pointed to it.
+    fn delete_signature(
+        &self,
+        client: &Grant,
+        account_id: String,
+        id: String,
+    ) -> BoxFuture<Result<SignatureDone, String>>;
+    /// Sets a rule the server has checked, making a record for an address without one, and answers the rule now.
+    fn set_contact_rule(&self, client: &Grant, rule: RuleChange) -> BoxFuture<Result<RuleDone, String>>;
 }
 
 /// What an agent with `Right::Settings` may see of the settings.
@@ -65,6 +76,93 @@ pub struct SettingsView {
     pub values: Map<String, Value>,
     /// Every built-in plugin in the order of `builtin_plugins`, and whether it is on.
     pub plugins: Vec<(String, bool)>,
+    /// Only of the client's mailboxes, in the user's order.
+    pub signatures: Vec<MailboxSignatures>,
+    /// Every contact with a format or a view of their own.
+    pub rules: Vec<RuleView>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct MailboxSignatures {
+    pub account_id: String,
+    pub address: String,
+    /// In the user's order.
+    pub list: Vec<SignatureView>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SignatureView {
+    pub id: String,
+    pub name: String,
+    /// Without pictures, for letters in plain text and Markdown.
+    pub text: String,
+    pub for_new: bool,
+    pub for_replies: bool,
+}
+
+/// How letters to a contact are written and how theirs are shown; empty follows the mailbox.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RuleView {
+    pub email: String,
+    /// `plain`, `html`, `markdown` or empty.
+    pub format: String,
+    /// `html`, `markdown`, `text` or empty.
+    pub view: String,
+}
+
+/// A signature to add or replace, with its text checked and its HTML not yet cleaned.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SignatureWrite {
+    pub account_id: String,
+    /// The signature to replace; `None` adds one.
+    pub id: Option<String>,
+    pub name: String,
+    pub text: String,
+    /// As the agent gave it; `None` makes it from `text`.
+    pub html: Option<String>,
+    /// `Some(true)` gives the signature this role, `Some(false)` takes the role from it when it has it.
+    pub for_new: Option<bool>,
+    pub for_replies: Option<bool>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SignatureChange {
+    Added,
+    Changed,
+    Deleted,
+}
+
+/// What a change of a signature did; `change` is `None` when everything already was so.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SignatureDone {
+    /// What `undo` takes back, when something changed.
+    pub action: Option<u64>,
+    pub change: Option<SignatureChange>,
+    pub id: String,
+    /// As it is kept, or as it was kept before it was deleted.
+    pub name: String,
+}
+
+/// A rule of a contact; `Some("")` follows the mailbox, `None` leaves that part as it is.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RuleChange {
+    pub email: String,
+    /// `plain`, `html`, `markdown` or empty.
+    pub format: Option<String>,
+    /// `html`, `markdown`, `text` or empty.
+    pub view: Option<String>,
+}
+
+/// The rule of a contact after a change; empty follows the mailbox.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RuleDone {
+    /// What `undo` takes back, when something changed.
+    pub action: Option<u64>,
+    /// False when the rule already was so.
+    pub changed: bool,
+    pub format: String,
+    pub view: String,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -93,6 +191,15 @@ pub enum SetNote {
     Settings {
         settings: Vec<String>,
         plugins: Vec<PluginSwitch>,
+    },
+    Signature {
+        /// An email, not an id: the journal shows it as it is.
+        mailbox: String,
+        name: String,
+        change: SignatureChange,
+    },
+    Rule {
+        email: String,
     },
 }
 

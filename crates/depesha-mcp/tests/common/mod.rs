@@ -18,8 +18,9 @@ use depesha_core::{
     store::{LetterId, MessageRow, NewMessage, Reader, Store},
 };
 use depesha_mcp::{
-    BoxFuture, Call, CancellationToken, Change, Changed, Client, Drafted, Grant, Host, Mailbox, NewLetter, NotDone,
-    Right, Sender, Sent, Server, SettingsChange, SettingsDone, SettingsView, builtin_plugins, hash,
+    BoxFuture, Call, CancellationToken, Change, Changed, Client, Drafted, Grant, Host, Mailbox, MailboxSignatures,
+    NewLetter, NotDone, Right, RuleChange, RuleDone, RuleView, Sender, Sent, Server, SettingsChange, SettingsDone,
+    SettingsView, SignatureChange, SignatureDone, SignatureView, SignatureWrite, builtin_plugins, hash,
 };
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
@@ -78,6 +79,16 @@ pub struct Fake {
     pub setting_changes: Mutex<Vec<(String, SettingsChange)>>,
     /// The answer of `change_settings`; `None`: everything asked changed, as action 3.
     pub settings_done: Mutex<Option<Result<SettingsDone, String>>>,
+    /// What `write_signature` was asked: the client, the write.
+    pub signature_writes: Mutex<Vec<(String, SignatureWrite)>>,
+    /// What `delete_signature` was asked: the client, the mailbox, the id.
+    pub signature_deletes: Mutex<Vec<(String, String, String)>>,
+    /// The answer of `write_signature` and `delete_signature`; `None`: done as action 5, a new signature as `s3`.
+    pub signature_done: Mutex<Option<Result<SignatureDone, String>>>,
+    /// What `set_contact_rule` was asked: the client, the rule.
+    pub rule_changes: Mutex<Vec<(String, RuleChange)>>,
+    /// The answer of `set_contact_rule`; `None`: changed as asked, as action 6.
+    pub rule_done: Mutex<Option<Result<RuleDone, String>>>,
     _dir: tempfile::TempDir,
 }
 
@@ -98,6 +109,44 @@ fn settings_view() -> SettingsView {
             .iter()
             .map(|p| (p.id.clone(), !p.default_off))
             .collect(),
+        // The host gives only the client's mailboxes; `b` is here to show the server leaves it out too.
+        signatures: vec![
+            MailboxSignatures {
+                account_id: "a".into(),
+                address: "a@example.org".into(),
+                list: vec![
+                    signature("s1", "Work", "Ivan Petrov\nAcme", true, false),
+                    signature("s2", "Short", "Ivan", false, true),
+                ],
+            },
+            MailboxSignatures {
+                account_id: "b".into(),
+                address: "b@example.org".into(),
+                list: vec![signature("s1", "Secret of b", "B only", true, true)],
+            },
+        ],
+        rules: vec![
+            RuleView {
+                email: "bob@example.org".into(),
+                format: "plain".into(),
+                view: String::new(),
+            },
+            RuleView {
+                email: "eve@example.org".into(),
+                format: String::new(),
+                view: "text".into(),
+            },
+        ],
+    }
+}
+
+fn signature(id: &str, name: &str, text: &str, for_new: bool, for_replies: bool) -> SignatureView {
+    SignatureView {
+        id: id.into(),
+        name: name.into(),
+        text: text.into(),
+        for_new,
+        for_replies,
     }
 }
 
@@ -189,6 +238,11 @@ impl Fake {
             view: Mutex::new(settings_view()),
             setting_changes: Mutex::new(Vec::new()),
             settings_done: Mutex::new(None),
+            signature_writes: Mutex::new(Vec::new()),
+            signature_deletes: Mutex::new(Vec::new()),
+            signature_done: Mutex::new(None),
+            rule_changes: Mutex::new(Vec::new()),
+            rule_done: Mutex::new(None),
             _dir: dir,
         })
     }
@@ -400,6 +454,68 @@ impl Host for Fake {
             .lock()
             .unwrap()
             .push((client.client_id.clone(), change));
+        Box::pin(async move { answer })
+    }
+    fn write_signature(&self, client: &Grant, write: SignatureWrite) -> BoxFuture<Result<SignatureDone, String>> {
+        let answer = self.signature_done.lock().unwrap().clone().unwrap_or_else(|| {
+            Ok(SignatureDone {
+                action: Some(5),
+                change: Some(if write.id.is_some() {
+                    SignatureChange::Changed
+                } else {
+                    SignatureChange::Added
+                }),
+                id: write.id.clone().unwrap_or_else(|| "s3".into()),
+                name: write.name.clone(),
+            })
+        });
+        self.signature_writes
+            .lock()
+            .unwrap()
+            .push((client.client_id.clone(), write));
+        Box::pin(async move { answer })
+    }
+    fn delete_signature(
+        &self,
+        client: &Grant,
+        account_id: String,
+        id: String,
+    ) -> BoxFuture<Result<SignatureDone, String>> {
+        let name = self
+            .view
+            .lock()
+            .unwrap()
+            .signatures
+            .iter()
+            .filter(|m| m.account_id == account_id)
+            .flat_map(|m| m.list.iter())
+            .find(|s| s.id == id)
+            .map(|s| s.name.clone())
+            .unwrap_or_default();
+        let answer = self.signature_done.lock().unwrap().clone().unwrap_or_else(|| {
+            Ok(SignatureDone {
+                action: Some(5),
+                change: Some(SignatureChange::Deleted),
+                id: id.clone(),
+                name,
+            })
+        });
+        self.signature_deletes
+            .lock()
+            .unwrap()
+            .push((client.client_id.clone(), account_id, id));
+        Box::pin(async move { answer })
+    }
+    fn set_contact_rule(&self, client: &Grant, rule: RuleChange) -> BoxFuture<Result<RuleDone, String>> {
+        let answer = self.rule_done.lock().unwrap().clone().unwrap_or_else(|| {
+            Ok(RuleDone {
+                action: Some(6),
+                changed: true,
+                format: rule.format.clone().unwrap_or_default(),
+                view: rule.view.clone().unwrap_or_default(),
+            })
+        });
+        self.rule_changes.lock().unwrap().push((client.client_id.clone(), rule));
         Box::pin(async move { answer })
     }
     fn sender(&self, row: &MessageRow, _raw: &[u8]) -> Sender {
