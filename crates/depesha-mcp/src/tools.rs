@@ -131,8 +131,13 @@ change works at once, the user sees it, and the answer says how to take it back 
 
 const WRITE_SIGNATURE_DESCRIPTION: &str = "Add a signature to a mailbox, or replace one by its id from \
 read_settings. text is what letters in plain text and Markdown get; html, when given, is what HTML letters get, else \
-it is made from text. for_new and for_replies say whether new letters and replies get this signature. The answer \
-says how to take it back with undo.";
+it is made from text. for_new and for_replies say whether new letters and replies get this signature. Replies with no \
+signature of their own get the one of new letters, and a new signature becomes the one of new letters when the \
+mailbox has none. The answer says how to take it back with undo and which signatures new letters and replies get now.";
+
+const DELETE_SIGNATURE_DESCRIPTION: &str = "Delete a signature of a mailbox by its id from read_settings. If new \
+letters got it, they get the first signature left; if replies got it as their own, they get the one of new letters. \
+The answer says how to take it back with undo and which signatures new letters and replies get now.";
 
 const SEARCH_DESCRIPTION: &str = "Search the user's letters, newest first. Query operators: from: to: subject: \
 in:<folder or inbox|sent|drafts|archive> label: is:unread is:flagged is:important has:attachment \
@@ -359,7 +364,7 @@ impl Tools {
 
     #[tool(
         title = "Delete a signature",
-        description = "Delete a signature of a mailbox by its id from read_settings. If new letters got it, they get no signature after that; if replies got it, they get the one of new letters. The answer says how to take it back with undo.",
+        description = DELETE_SIGNATURE_DESCRIPTION,
         annotations(destructive_hint = true, open_world_hint = false)
     )]
     async fn delete_signature(

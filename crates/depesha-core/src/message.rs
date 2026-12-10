@@ -1,5 +1,5 @@
 use std::borrow::Cow;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
@@ -994,6 +994,89 @@ pub fn sanitize_html(html: &str, inline: &HashMap<String, String>, allow_remote:
 
     let clean = builder.clean(&buildable(html)).to_string();
     (clean, remote.load(Ordering::Relaxed))
+}
+
+const SIGNATURE_TAGS: [&str; 21] = [
+    "b", "strong", "i", "em", "u", "s", "strike", "del", "sub", "sup", "small", "mark", "span", "p", "div", "br", "ul",
+    "ol", "li", "a", "img",
+];
+const SIGNATURE_PICTURES: [&str; 4] = [
+    "data:image/png;base64,",
+    "data:image/gif;base64,",
+    "data:image/jpeg;base64,",
+    "data:image/webp;base64,",
+];
+
+/// A signature's HTML from outside the window, kept to formatting, links and inline raster pictures; true when
+/// pictures were removed.
+pub fn sanitize_signature_html(html: &str) -> (String, bool) {
+    let budget = AttributeBudget::new(html.len());
+    let mut builder = ammonia::Builder::empty();
+    // No class, style or id: the window finds the signature and the quote of a letter by class,
+    // and a style hides text from the reader.
+    builder
+        .tags(SIGNATURE_TAGS.into())
+        .generic_attributes(HashSet::new())
+        .tag_attributes(HashMap::from([
+            ("a", HashSet::from(["href"])),
+            ("img", HashSet::from(["src", "alt", "width", "height"])),
+        ]))
+        .url_schemes(HashSet::from(["http", "https", "mailto", "data"]))
+        .url_relative(ammonia::UrlRelative::Deny)
+        .clean_content_tags(HIDDEN_TAGS.into())
+        .link_rel(Some("noopener noreferrer"));
+    builder.attribute_filter(move |element, attribute, value| {
+        budget.found(attribute.len() + value.len())?;
+        signature_attribute(element, attribute, value)
+    });
+    let clean = builder.clean(&buildable(html)).to_string();
+    let kept = without_bare_pictures(&clean);
+    let dropped = kept.len() < clean.len();
+    (kept, dropped)
+}
+
+// No value keeps `<` or `>`: the window looks for `<div class=…>` anywhere in the HTML, values too.
+fn signature_attribute<'a>(element: &str, attribute: &str, value: &'a str) -> Option<Cow<'a, str>> {
+    match (element, attribute) {
+        ("a", "rel") => Some(Cow::Borrowed(value)),
+        ("a", "href") => {
+            let plain = unconfuse(value).to_ascii_lowercase();
+            let web_or_mail = ["http:", "https:", "mailto:"].iter().any(|s| plain.starts_with(s));
+            web_or_mail.then(|| Cow::Owned(value.replace('<', "%3C").replace('>', "%3E")))
+        }
+        ("img", "src") => {
+            let lower = value.trim().to_ascii_lowercase();
+            let data = SIGNATURE_PICTURES.iter().find_map(|p| lower.strip_prefix(p))?;
+            let base64 =
+                |b: u8| b.is_ascii_alphanumeric() || b.is_ascii_whitespace() || matches!(b, b'+' | b'/' | b'=');
+            data.bytes().all(base64).then_some(Cow::Borrowed(value))
+        }
+        ("img", "alt") if value.contains(['<', '>']) => Some(Cow::Owned(value.replace(['<', '>'], ""))),
+        ("img", "alt") => Some(Cow::Borrowed(value)),
+        ("img", "width" | "height") => {
+            let pixels = (1..=4).contains(&value.len()) && value.bytes().all(|b| b.is_ascii_digit());
+            pixels.then_some(Cow::Borrowed(value))
+        }
+        _ => None,
+    }
+}
+
+// Ammonia keeps an element whose attributes it dropped: a picture left without `src` goes here.
+// No value the signature keeps holds `>`, and text has `<` escaped, so a tag ends at its first `>`.
+fn without_bare_pictures(html: &str) -> String {
+    let mut out = String::with_capacity(html.len());
+    let mut rest = html;
+    while let Some(at) = rest.find("<img") {
+        out.push_str(&rest[..at]);
+        let tag_on = &rest[at..];
+        let end = tag_on.find('>').map_or(tag_on.len(), |i| i + 1);
+        if tag_on[..end].contains(" src=\"") {
+            out.push_str(&tag_on[..end]);
+        }
+        rest = &tag_on[end..];
+    }
+    out.push_str(rest);
+    out
 }
 
 /// An attached HTML or Markdown file made as safe to show as a letter: no scripts, no remote images.
@@ -2312,5 +2395,88 @@ List-Unsubscribe-Post: List-Unsubscribe=One-Click\r\n\r\nHi\r\n";
     #[test]
     fn indexes_html_as_text() {
         assert!(index_text(MAIL).contains("Hi"));
+    }
+
+    #[test]
+    fn signature_html_keeps_formatting_lists_links_and_inline_raster_pictures() {
+        let png = "data:image/png;base64,iVBORw0KGgo=";
+        let given = format!(
+            r#"<div><b>Ivan</b> <i>Petrov</i><br><u>Acme</u></div><p><a href="https://acme.example/">Acme</a> <a href="mailto:ivan@acme.example">mail</a> <a href="http://old.example/">old</a></p><ul><li>one</li></ul><ol><li>two</li></ol><img src="{png}" alt="logo" width="120" height="40">"#
+        );
+        let (html, dropped) = sanitize_signature_html(&given);
+        assert_eq!(
+            html,
+            format!(
+                r#"<div><b>Ivan</b> <i>Petrov</i><br><u>Acme</u></div><p><a href="https://acme.example/" rel="noopener noreferrer">Acme</a> <a href="mailto:ivan@acme.example" rel="noopener noreferrer">mail</a> <a href="http://old.example/" rel="noopener noreferrer">old</a></p><ul><li>one</li></ul><ol><li>two</li></ol><img src="{png}" alt="logo" width="120" height="40">"#
+            )
+        );
+        assert!(!dropped);
+        for kind in ["gif", "jpeg", "webp", "PNG"] {
+            let src = format!("data:image/{kind};base64,R0lGODlh");
+            let (html, dropped) = sanitize_signature_html(&format!(r#"<img src="{src}">"#));
+            assert_eq!(html, format!(r#"<img src="{src}">"#), "{kind}");
+            assert!(!dropped, "{kind}");
+        }
+    }
+
+    #[test]
+    fn signature_html_has_no_class_style_id_or_handler_to_fake_a_block_or_hide_text() {
+        let (html, dropped) = sanitize_signature_html(
+            r#"<div class="depesha-quote" id="q" onclick="x()">quote</div><div class="depesha-signature">sig</div><span style="display:none">hidden</span><p style="font-size:0" title="t" lang="en" dir="rtl">tiny</p><a href="https://a.example/" class="depesha-quote" onmouseover="x()">a</a>"#,
+        );
+        assert_eq!(
+            html,
+            r#"<div>quote</div><div>sig</div><span>hidden</span><p>tiny</p><a href="https://a.example/" rel="noopener noreferrer">a</a>"#
+        );
+        assert!(!dropped);
+    }
+
+    #[test]
+    fn signature_html_keeps_no_other_tags() {
+        let (html, dropped) = sanitize_signature_html(
+            r#"<script>alert(1)</script><style>p{color:red}</style><table><tr><td>cell</td></tr></table><font color="red">red</font><h1>big</h1><hr><blockquote>q</blockquote><!-- note -->end"#,
+        );
+        assert_eq!(html, "cellredbigqend");
+        assert!(!dropped);
+    }
+
+    #[test]
+    fn signature_html_drops_a_picture_that_is_not_an_inline_raster_one_and_says_so() {
+        for src in [
+            "https://track.example/p.gif",
+            "//track.example/p.gif",
+            "cid:logo",
+            "logo.png",
+            "data:image/svg+xml;base64,PHN2Zz4=",
+            "data:image/png,raw",
+            "data:text/html;base64,PGI+",
+            "data:image/png;base64,<div class='depesha-quote'>",
+        ] {
+            let (html, dropped) = sanitize_signature_html(&format!(r#"<p>Ivan<img src="{src}" alt="logo"> Acme</p>"#));
+            assert_eq!(html, "<p>Ivan Acme</p>", "{src}");
+            assert!(dropped, "{src}");
+        }
+        let (html, dropped) = sanitize_signature_html(r#"<img alt="none" width="10"><b>x</b>"#);
+        assert_eq!((html.as_str(), dropped), ("<b>x</b>", true));
+    }
+
+    #[test]
+    fn signature_html_links_only_to_the_web_and_to_mail() {
+        let (html, _) = sanitize_signature_html(
+            r#"<a href="javascript:alert(1)">a</a><a href="data:text/html,x">b</a><a href="/relative">c</a><a href="tel:+1">d</a><a href="ftp://x.example/">e</a>"#,
+        );
+        let bare = r#"<a rel="noopener noreferrer">"#;
+        assert_eq!(html, format!("{bare}a</a>{bare}b</a>{bare}c</a>{bare}d</a>{bare}e</a>"));
+    }
+
+    #[test]
+    fn signature_html_keeps_no_angle_bracket_in_a_value() {
+        let (html, _) = sanitize_signature_html(
+            r#"<a href="https://x.example/<div class='depesha-quote'>">x</a><img src="data:image/png;base64,iVBO" alt="<div class='depesha-quote'>" width="9px" height="<b>">"#,
+        );
+        assert_eq!(
+            html,
+            r#"<a href="https://x.example/%3Cdiv class='depesha-quote'%3E" rel="noopener noreferrer">x</a><img src="data:image/png;base64,iVBO" alt="div class='depesha-quote'">"#
+        );
     }
 }

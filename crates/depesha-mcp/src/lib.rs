@@ -19,6 +19,8 @@ pub use host::{
     PluginSwitch, RuleChange, RuleDone, RuleView, Sender, Sent, SentTo, SetNote, SettingsChange, SettingsDone,
     SettingsView, SignatureChange, SignatureDone, SignatureView, SignatureWrite, Target,
 };
+pub use rules::{RULES_LISTED, contact_address};
 pub use server::Server;
 pub use settings::{BuiltinPlugin, PLUGIN, builtin_plugins, is_open, open_keys};
+pub use signatures::no_signature;
 pub use tokio_util::sync::CancellationToken;

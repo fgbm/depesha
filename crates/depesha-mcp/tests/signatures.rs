@@ -2,11 +2,12 @@
 
 mod common;
 
-use common::{Fake, NO_MAILBOX, call_stateless, json_of, start, tool};
+use common::{Fake, NO_MAILBOX, call_stateless, json_of, roles, start, tool};
 use depesha_mcp::{Outcome, RuleChange, RuleDone, RuleView, SetNote, SignatureChange, SignatureDone, SignatureWrite};
 use serde_json::{Value, json};
 
 const TOOLS: [&str; 3] = ["write_signature", "delete_signature", "set_contact_rule"];
+const ROLES: &str = " Now new letters get \"Work\" and replies get \"Short\".";
 
 async fn call(fake: &Fake, server: &depesha_mcp::Server, name: &str, arguments: &Value) -> common::Tool {
     let said = tool(server.addr(), name, &arguments.to_string()).await;
@@ -53,7 +54,7 @@ async fn the_tools_are_hidden_without_the_right_to_settings() {
 }
 
 #[tokio::test]
-async fn a_mailbox_out_of_reach_or_an_unknown_signature_is_refused_without_asking_the_host() {
+async fn a_mailbox_out_of_reach_is_refused_without_asking_the_host() {
     let fake = Fake::settings(&["a"]);
     let server = start(&fake).await;
     for outside in ["b", "b@example.org", "Box b", "nobody"] {
@@ -75,6 +76,25 @@ async fn a_mailbox_out_of_reach_or_an_unknown_signature_is_refused_without_askin
         .await;
         assert_eq!(said.text, NO_MAILBOX, "{outside}");
     }
+    nothing_asked(&fake);
+    server.stop().await;
+
+    let fake = Fake::settings(&["a", "b"]);
+    let server = start(&fake).await;
+    let said = call(&fake, &server, "write_signature", &json!({ "name": "N", "text": "T" })).await;
+    assert_eq!(
+        said.text,
+        "You have more than one mailbox: say which with mailbox. Call list_mailboxes."
+    );
+    nothing_asked(&fake);
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn an_unknown_signature_is_refused_by_the_host_and_the_rules_are_not_read() {
+    let fake = Fake::settings(&["a"]);
+    *fake.settings_unread.lock().unwrap() = true;
+    let server = start(&fake).await;
     let unknown = "No signature s9 in a@example.org. read_settings lists them.";
     let said = call(
         &fake,
@@ -87,17 +107,18 @@ async fn a_mailbox_out_of_reach_or_an_unknown_signature_is_refused_without_askin
     assert_eq!(said.text, unknown);
     let said = call(&fake, &server, "delete_signature", &json!({ "signature": " s9 " })).await;
     assert_eq!(said.text, unknown);
-    nothing_asked(&fake);
-    server.stop().await;
-
-    let fake = Fake::settings(&["a", "b"]);
-    let server = start(&fake).await;
-    let said = call(&fake, &server, "write_signature", &json!({ "name": "N", "text": "T" })).await;
-    assert_eq!(
-        said.text,
-        "You have more than one mailbox: say which with mailbox. Call list_mailboxes."
-    );
-    nothing_asked(&fake);
+    assert_eq!(fake.signature_deletes.lock().unwrap()[0].2, "s9");
+    let said = call(
+        &fake,
+        &server,
+        "write_signature",
+        &json!({ "signature": "s1", "name": "Work", "text": "Ivan" }),
+    )
+    .await;
+    assert!(!said.error, "{}", said.text);
+    let said = call(&fake, &server, "delete_signature", &json!({ "signature": "s2" })).await;
+    assert!(!said.error, "{}", said.text);
+    assert_eq!(fake.signature_writes.lock().unwrap().len(), 2);
     server.stop().await;
 }
 
@@ -216,7 +237,9 @@ async fn read_settings_lists_the_signatures_of_the_agents_mailboxes_and_the_rule
     let text = tool(server.addr(), "read_settings", "{}").await.text;
     assert_eq!(text.matches("@example.org: format html; view mailbox\n").count(), 200);
     assert!(
-        text.contains("\np199@example.org: format html; view mailbox\nand 5 more\n"),
+        text.contains(
+            "\np199@example.org: format html; view mailbox\nand more: only the first 200 by address are listed\n"
+        ),
         "{text}"
     );
     assert!(!text.contains("p200@"), "{text}");
@@ -237,7 +260,9 @@ async fn a_signature_written_or_deleted_names_the_undo_and_is_journaled() {
     assert!(!said.error, "{}", said.text);
     assert_eq!(
         said.text,
-        "Added the signature \"Team\" to b@example.org. Its id is s3. To take it back, call undo with action 5."
+        format!(
+            "Added the signature \"Team\" to b@example.org. Its id is s3. To take it back, call undo with action 5.{ROLES}"
+        )
     );
     assert_eq!(
         fake.signature_writes.lock().unwrap()[0],
@@ -284,7 +309,7 @@ async fn a_signature_written_or_deleted_names_the_undo_and_is_journaled() {
     .await;
     assert_eq!(
         said.text,
-        "Changed the signature \"Work\" of a@example.org. To take it back, call undo with action 5."
+        format!("Changed the signature \"Work\" of a@example.org. To take it back, call undo with action 5.{ROLES}")
     );
     let asked = fake.signature_writes.lock().unwrap()[1].1.clone();
     assert_eq!(
@@ -301,7 +326,7 @@ async fn a_signature_written_or_deleted_names_the_undo_and_is_journaled() {
     .await;
     assert_eq!(
         said.text,
-        "Deleted the signature \"Short\" of a@example.org. To take it back, call undo with action 5."
+        format!("Deleted the signature \"Short\" of a@example.org. To take it back, call undo with action 5.{ROLES}")
     );
     assert_eq!(
         *fake.signature_deletes.lock().unwrap(),
@@ -358,7 +383,8 @@ async fn a_change_to_what_already_is_has_no_action_and_no_note() {
     *fake.signature_done.lock().unwrap() = Some(Ok(SignatureDone {
         id: "s1".into(),
         name: "Work".into(),
-        ..SignatureDone::default()
+        pictures_dropped: true,
+        ..roles()
     }));
     *fake.rule_done.lock().unwrap() = Some(Ok(RuleDone {
         format: "plain".into(),
@@ -373,7 +399,13 @@ async fn a_change_to_what_already_is_has_no_action_and_no_note() {
     )
     .await;
     assert!(!said.error, "{}", said.text);
-    assert_eq!(said.text, "Nothing changed: the signature already is so.");
+    assert_eq!(
+        said.text,
+        format!(
+            "Nothing changed: the signature already is so. Pictures that are not inline PNG, GIF, JPEG or WebP were \
+             removed.{ROLES}"
+        )
+    );
     let call_of = fake.calls.lock().unwrap().pop().unwrap();
     assert_eq!(
         (call_of.outcome, call_of.action, call_of.set),

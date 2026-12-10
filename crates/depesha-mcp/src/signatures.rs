@@ -4,6 +4,7 @@ use serde::Deserialize;
 
 use crate::{
     changing::take_back,
+    drafting::invisible,
     host::{MailboxSignatures, SetNote, SignatureChange, SignatureDone, SignatureWrite},
     letters,
     reading::{Env, Out, text},
@@ -14,6 +15,7 @@ const NAME_MOST: usize = 100;
 const TEXT_MOST: usize = 5_000;
 const HTML_MOST: usize = 50_000;
 const PREVIEW: usize = 200;
+const PICTURES_DROPPED: &str = "Pictures that are not inline PNG, GIF, JPEG or WebP were removed.";
 
 #[derive(Deserialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
@@ -26,11 +28,11 @@ pub struct WriteSignatureArgs {
     pub name: String,
     /// The signature as plain text, up to 5000 characters: letters in plain text and Markdown get it.
     pub text: String,
-    /// The signature as HTML for HTML letters, up to 50000 characters. Scripts and remote pictures are removed. Left out, it is made from text.
+    /// The signature as HTML for HTML letters, up to 50000 characters: formatting, paragraphs, lists, links and inline PNG, GIF, JPEG or WebP pictures; the rest is removed. Left out, it is made from text.
     pub html: Option<String>,
-    /// true: new letters of the mailbox get this signature. false: they no longer get it. Left out: no change.
+    /// true: new letters of the mailbox get this signature. false: they no longer get it. Left out: no change, but a new signature becomes the one of new letters when the mailbox has none.
     pub for_new: Option<bool>,
-    /// true: replies and forwards get this signature. false: they no longer get it. Left out: no change.
+    /// true: replies and forwards get this signature. false: they no longer get it. Left out: no change. Replies with no signature of their own get the one of new letters.
     pub for_replies: Option<bool>,
 }
 
@@ -41,6 +43,15 @@ pub struct DeleteSignatureArgs {
     pub mailbox: Option<String>,
     /// The id of the signature, as read_settings gives it.
     pub signature: String,
+}
+
+/// The refusal of a signature id the mailbox does not have, as the agent reads it.
+pub fn no_signature(id: &str, mailbox: &str) -> String {
+    format!(
+        "No signature {} in {}. read_settings lists them.",
+        letters::field(id),
+        letters::field(mailbox)
+    )
 }
 
 fn refused(why: &str) -> String {
@@ -61,7 +72,7 @@ fn clean_text(wanted: &str) -> Result<String, String> {
     let unified = wanted.replace("\r\n", "\n");
     let kept: String = unified
         .chars()
-        .filter(|c| !c.is_control() || matches!(c, '\n' | '\t'))
+        .filter(|c| (!c.is_control() || matches!(c, '\n' | '\t')) && !invisible(*c))
         .collect();
     let kept = kept.trim();
     let count = kept.chars().count();
@@ -121,53 +132,54 @@ pub(crate) fn listed(mailboxes: &[MailboxSignatures], seen: &[String]) -> String
     out
 }
 
-fn answer(done: &SignatureDone, change: SignatureChange, email: &str) -> String {
+// Which signatures new letters and replies get after the call, so a role that moved with it is told.
+fn roles(done: &SignatureDone) -> String {
+    let got = |name: &Option<String>| {
+        name.as_deref()
+            .map_or_else(|| "no signature".to_owned(), |n| format!("\"{}\"", letters::field(n)))
+    };
+    format!(
+        "Now new letters get {} and replies get {}.",
+        got(&done.new_letters),
+        got(&done.replies)
+    )
+}
+
+fn answer(done: &SignatureDone, email: &str) -> String {
     let name = letters::field(&done.name);
-    let mut out = match change {
-        SignatureChange::Added => format!(
+    let mut out = match done.change {
+        None => "Nothing changed: the signature already is so.".to_owned(),
+        Some(SignatureChange::Added) => format!(
             "Added the signature \"{name}\" to {email}. Its id is {}.",
             letters::field(&done.id)
         ),
-        SignatureChange::Changed => format!("Changed the signature \"{name}\" of {email}."),
-        SignatureChange::Deleted => format!("Deleted the signature \"{name}\" of {email}."),
+        Some(SignatureChange::Changed) => format!("Changed the signature \"{name}\" of {email}."),
+        Some(SignatureChange::Deleted) => format!("Deleted the signature \"{name}\" of {email}."),
     };
+    if done.pictures_dropped {
+        out.push(' ');
+        out.push_str(PICTURES_DROPPED);
+    }
     if let Some(action) = done.action {
         out.push_str(&take_back(action));
     }
+    out.push(' ');
+    out.push_str(&roles(done));
     out
 }
 
 impl Env {
-    /// Refuses an id the mailbox does not have, before anything is asked of the host to change.
-    async fn known_signature(&self, account_id: &str, id: &str) -> Result<(), String> {
-        let view = self.host.settings(&self.grant).await?;
-        let found = view
-            .signatures
-            .iter()
-            .filter(|m| m.account_id == account_id)
-            .any(|m| m.list.iter().any(|s| s.id == id));
-        if found {
-            return Ok(());
-        }
-        Err(format!(
-            "No signature {} in {}. read_settings lists them.",
-            letters::field(id),
-            letters::field(&self.email_of(account_id))
-        ))
-    }
-
     fn settled(&self, account_id: &str, done: &SignatureDone) -> Out {
-        let Some(change) = done.change else {
-            return text("Nothing changed: the signature already is so.".to_owned());
-        };
         let email = self.email_of(account_id);
-        self.note.action(done.action);
-        self.note.set(SetNote::Signature {
-            mailbox: email.clone(),
-            name: visible::line(&done.name),
-            change,
-        });
-        text(answer(done, change, &letters::field(&email)))
+        if let Some(change) = done.change {
+            self.note.action(done.action);
+            self.note.set(SetNote::Signature {
+                mailbox: email.clone(),
+                name: visible::line(&done.name),
+                change,
+            });
+        }
+        text(answer(done, &letters::field(&email)))
     }
 
     pub async fn write_signature(&self, args: WriteSignatureArgs) -> Out {
@@ -176,9 +188,6 @@ impl Env {
         let html = given_html(args.html)?;
         let account_id = self.mailbox_of_new(args.mailbox.as_deref())?;
         let id = args.signature.map(|id| id.trim().to_owned());
-        if let Some(id) = &id {
-            self.known_signature(&account_id, id).await?;
-        }
         self.note.mailbox(&account_id);
         let write = SignatureWrite {
             account_id: account_id.clone(),
@@ -196,7 +205,6 @@ impl Env {
     pub async fn delete_signature(&self, args: DeleteSignatureArgs) -> Out {
         let account_id = self.mailbox_of_new(args.mailbox.as_deref())?;
         let id = args.signature.trim().to_owned();
-        self.known_signature(&account_id, &id).await?;
         self.note.mailbox(&account_id);
         let done = self.host.delete_signature(&self.grant, account_id.clone(), id).await?;
         self.settled(&account_id, &done)
@@ -215,11 +223,67 @@ mod tests {
         assert!(clean_name(&"x".repeat(100)).is_ok());
         assert!(clean_name(&"x".repeat(101)).is_err());
         assert_eq!(clean_text(" Ivan\r\nAcme\u{7}\n").unwrap(), "Ivan\nAcme");
+        assert_eq!(clean_name("Wo\u{200B}rk\u{2066}").unwrap(), "Work");
+        assert_eq!(
+            clean_text("Ivan\u{202E}\u{200B} Pe\u{FEFF}trov\u{2067}\nAcme\u{2028}").unwrap(),
+            "Ivan Petrov\nAcme"
+        );
+        assert!(clean_text("\u{200B}\u{202E}\n\u{2060}").is_err());
         assert!(clean_text(" \n ").is_err());
         assert!(clean_text(&"я".repeat(5000)).is_ok());
         assert!(clean_text(&"я".repeat(5001)).is_err());
         assert_eq!(given_html(Some("  ".into())), Ok(None));
         assert!(given_html(Some("x".repeat(50_001))).is_err());
+    }
+
+    #[test]
+    fn the_answer_tells_the_pictures_removed_the_undo_and_then_the_roles() {
+        let added = SignatureDone {
+            action: Some(5),
+            change: Some(SignatureChange::Added),
+            id: "s3".into(),
+            name: "Team".into(),
+            pictures_dropped: true,
+            new_letters: Some("Team".into()),
+            replies: Some("Short".into()),
+        };
+        assert_eq!(
+            answer(&added, "a@x.org"),
+            "Added the signature \"Team\" to a@x.org. Its id is s3. Pictures that are not inline PNG, GIF, JPEG or \
+             WebP were removed. To take it back, call undo with action 5. Now new letters get \"Team\" and replies \
+             get \"Short\"."
+        );
+        let deleted = SignatureDone {
+            action: Some(6),
+            change: Some(SignatureChange::Deleted),
+            id: "s1".into(),
+            name: "Work".into(),
+            ..SignatureDone::default()
+        };
+        assert_eq!(
+            answer(&deleted, "a@x.org"),
+            "Deleted the signature \"Work\" of a@x.org. To take it back, call undo with action 6. Now new letters \
+             get no signature and replies get no signature."
+        );
+        let same = SignatureDone {
+            id: "s1".into(),
+            name: "Work".into(),
+            new_letters: Some("Work".into()),
+            replies: Some("Work".into()),
+            ..SignatureDone::default()
+        };
+        assert_eq!(
+            answer(&same, "a@x.org"),
+            "Nothing changed: the signature already is so. Now new letters get \"Work\" and replies get \"Work\"."
+        );
+    }
+
+    #[test]
+    fn an_unknown_signature_is_named_with_its_mailbox() {
+        assert_eq!(
+            no_signature("s9\u{202E}", "a@x.org"),
+            "No signature s9 in a@x.org. read_settings lists them."
+        );
     }
 
     #[test]

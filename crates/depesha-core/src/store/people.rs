@@ -71,6 +71,16 @@ pub struct Person {
     pub heard: bool,
 }
 
+/// How letters to a person are written and how theirs are shown; empty follows the mailbox.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PersonRule {
+    /// `html`, `markdown`, `plain` or empty.
+    pub send_format: String,
+    /// `html`, `markdown`, `text` or empty.
+    pub view: String,
+}
+
 /// What a merge asks for: the people to join (any one address of each), and what the dialog
 /// settled — the name to keep, the primary address and the rules.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -621,6 +631,34 @@ fn ensure(conn: &Connection, email: &str) -> Result<i64> {
     Ok(id)
 }
 
+// Empty for an address without a record.
+fn rule_at(conn: &Connection, email: &str) -> Result<PersonRule> {
+    let Some(id) = owner(conn, &key_of(email))? else {
+        return Ok(PersonRule::default());
+    };
+    let rule = conn
+        .query_row("SELECT send_format, view FROM persons WHERE id = ?1", [id], |r| {
+            Ok(PersonRule {
+                send_format: r.get(0)?,
+                view: r.get(1)?,
+            })
+        })
+        .optional()?;
+    Ok(rule.unwrap_or_default())
+}
+
+fn write_rule(conn: &Connection, email: &str, rule: &PersonRule) -> Result<()> {
+    if key_of(email).is_empty() {
+        return Err(Error::NotFound);
+    }
+    let id = ensure(conn, email)?;
+    conn.execute(
+        "UPDATE persons SET send_format = ?2, view = ?3 WHERE id = ?1",
+        params![id, rule.send_format, rule.view],
+    )?;
+    Ok(())
+}
+
 /// How an address is written: as the letters spell it, else as it was given.
 fn spelling(conn: &Connection, key: &str, given: &str) -> Result<String> {
     let seen: Option<String> = conn
@@ -773,6 +811,64 @@ impl Store {
         let saved = load(&tx, id)?.ok_or(Error::NotFound)?;
         tx.commit()?;
         Ok(saved)
+    }
+
+    /// Each record with a format or a view, by its primary address and at most `most`, without reading the
+    /// correspondence.
+    pub fn people_with_rules(&self, most: usize) -> Result<Vec<(String, PersonRule)>> {
+        let conn = self.conn();
+        // The first address as `load` orders them: the primary one.
+        let mut stmt = conn.prepare(
+            "SELECT a.email, p.send_format, p.view FROM persons p
+             JOIN person_addresses a ON a.key = (
+                 SELECT key FROM person_addresses WHERE person_id = p.id ORDER BY is_primary DESC, ord, key LIMIT 1)
+             WHERE p.send_format <> '' OR p.view <> ''
+             ORDER BY a.key LIMIT ?1",
+        )?;
+        let rows = stmt.query_map([i64::try_from(most).unwrap_or(i64::MAX)], |r| {
+            Ok((
+                r.get(0)?,
+                PersonRule {
+                    send_format: r.get(1)?,
+                    view: r.get(2)?,
+                },
+            ))
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Sets the parts of the rule given (`None` leaves a part) in one transaction and answers it before and after; only
+    /// a change is written, on a record made as `save_person` makes one for an address without it.
+    pub fn set_person_rule(
+        &self,
+        email: &str,
+        send_format: Option<&str>,
+        view: Option<&str>,
+    ) -> Result<(PersonRule, PersonRule)> {
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        let before = rule_at(&tx, email)?;
+        let after = PersonRule {
+            send_format: send_format.map_or_else(|| before.send_format.clone(), str::to_owned),
+            view: view.map_or_else(|| before.view.clone(), str::to_owned),
+        };
+        if after != before {
+            write_rule(&tx, email, &after)?;
+            tx.commit()?;
+        }
+        Ok((before, after))
+    }
+
+    /// Puts `before` back in one transaction while the rule is still `after`; false when it is not.
+    pub fn restore_person_rule(&self, email: &str, before: &PersonRule, after: &PersonRule) -> Result<bool> {
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        if rule_at(&tx, email)? != *after {
+            return Ok(false);
+        }
+        write_rule(&tx, email, before)?;
+        tx.commit()?;
+        Ok(true)
     }
 
     /// Removes a person added by hand (#104). One whose addresses are all unknown to the
@@ -2550,5 +2646,104 @@ mod tests {
         store.person_restore(&merged.undo).unwrap();
         let held = store.person("b@example.org").unwrap().unwrap();
         assert_eq!(held.note.matches("Бухгалтер").count(), 1, "{:?}", held.note);
+    }
+
+    fn rule(send_format: &str, view: &str) -> PersonRule {
+        PersonRule {
+            send_format: send_format.into(),
+            view: view.into(),
+        }
+    }
+
+    #[test]
+    fn a_rule_set_on_an_address_makes_a_record_only_when_it_changes_and_keeps_the_rest() {
+        let store = mailbox();
+        put(&store, "INBOX", 1, &wrote("Olga@Example.org", "Ольга"), true);
+        let same = store.set_person_rule("olga@example.org", Some(""), None).unwrap();
+        assert_eq!(same, (rule("", ""), rule("", "")));
+        assert!(
+            store.person("olga@example.org").unwrap().is_none(),
+            "no record for no change"
+        );
+
+        let set = store.set_person_rule("olga@example.org", Some("plain"), None).unwrap();
+        assert_eq!(set, (rule("", ""), rule("plain", "")));
+        let kept = store.person("OLGA@example.org").unwrap().unwrap();
+        assert_eq!(kept.email, "Olga@Example.org", "spelled as the letters spell it");
+        assert_eq!((kept.name.as_str(), kept.send_format.as_str()), ("Ольга", "plain"));
+        let raw: String = store
+            .conn()
+            .query_row("SELECT name FROM persons WHERE id = ?1", [kept.id], |r| r.get(0))
+            .unwrap();
+        assert_eq!(raw, "", "the name of the letters is not frozen");
+
+        store
+            .save_person(&person("olga@example.org", |p| {
+                p.name = "Оля".into();
+                p.note = "a note".into();
+                p.send_format = "plain".into();
+                p.manual = true;
+            }))
+            .unwrap();
+        let set = store.set_person_rule("olga@example.org", None, Some("text")).unwrap();
+        assert_eq!(set, (rule("plain", ""), rule("plain", "text")));
+        let kept = store.person("olga@example.org").unwrap().unwrap();
+        assert_eq!(
+            (kept.name.as_str(), kept.note.as_str(), kept.manual, kept.view.as_str()),
+            ("Оля", "a note", true, "text")
+        );
+        assert!(store.set_person_rule(" ", Some("plain"), None).is_err());
+    }
+
+    #[test]
+    fn a_rule_is_put_back_only_while_it_is_as_it_was_set() {
+        let store = mailbox();
+        let (before, after) = store
+            .set_person_rule("bob@example.org", Some("markdown"), Some("html"))
+            .unwrap();
+        assert!(store.restore_person_rule("bob@example.org", &before, &after).unwrap());
+        let kept = store.person("bob@example.org").unwrap().unwrap();
+        assert_eq!((kept.send_format.as_str(), kept.view.as_str()), ("", ""));
+
+        let (before, after) = store.set_person_rule("bob@example.org", Some("plain"), None).unwrap();
+        store.set_person_rule("bob@example.org", None, Some("text")).unwrap();
+        assert!(!store.restore_person_rule("bob@example.org", &before, &after).unwrap());
+        let kept = store.person("bob@example.org").unwrap().unwrap();
+        assert_eq!((kept.send_format.as_str(), kept.view.as_str()), ("plain", "text"));
+    }
+
+    #[test]
+    fn the_people_with_rules_are_listed_by_primary_address_up_to_a_limit() {
+        let store = mailbox();
+        put(&store, "INBOX", 1, &wrote("zed@example.org", "Zed"), true);
+        for (email, send_format, view) in [
+            ("Carl@example.org", "html", ""),
+            ("amy@example.org", "", "text"),
+            ("no-rule@example.org", "", ""),
+            ("bea@example.org", "plain", "markdown"),
+        ] {
+            store
+                .save_person(&person(email, |p| {
+                    p.send_format = send_format.into();
+                    p.view = view.into();
+                    p.manual = true;
+                }))
+                .unwrap();
+        }
+        store.person_add_address("bea@example.org", "aaa@example.org").unwrap();
+        store.person_add_address("Carl@example.org", "dan@example.org").unwrap();
+        store.person_set_primary("dan@example.org").unwrap();
+
+        let all = store.people_with_rules(10).unwrap();
+        assert_eq!(
+            all,
+            [
+                ("amy@example.org".to_owned(), rule("", "text")),
+                ("bea@example.org".to_owned(), rule("plain", "markdown")),
+                ("dan@example.org".to_owned(), rule("html", "")),
+            ]
+        );
+        assert_eq!(store.people_with_rules(2).unwrap(), all[..2]);
+        assert!(store.people_with_rules(0).unwrap().is_empty());
     }
 }

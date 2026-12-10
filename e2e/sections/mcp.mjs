@@ -505,7 +505,7 @@ export async function run() {
     const name = `Агент ${stamp.replaceAll(":", "")}`;
     const signed = async () => (await invoke("accounts")).find((a) => a.id === box.id)?.signatures?.some((s) => s.name === name) ?? false;
     const added = await tool(token, "write_signature", { name, text: "С уважением,\nагент" });
-    const action = /To take it back, call undo with action (\d+)\.$/.exec(added)?.[1];
+    const action = /To take it back, call undo with action (\d+)\./.exec(added)?.[1];
     if (!action || !added.startsWith(`Added the signature "${name}" to ${box.email}.`)) throw new Error(`ответ агенту: ${added}`);
     await toastButton(`Claude Code добавил подпись «${name}»`);
     if (!(await signed())) throw new Error(`у ящика нет подписи «${name}»`);

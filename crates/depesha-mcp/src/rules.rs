@@ -11,7 +11,8 @@ use crate::{
     settings::{NOTHING_CHANGED, either},
 };
 
-const LISTED: usize = 200;
+/// The contact rules read_settings lists; the host reads one more to tell there are more.
+pub const RULES_LISTED: usize = 200;
 /// The word for "" in a rule: the mailbox decides.
 const MAILBOX: &str = "mailbox";
 const FORMATS: [&str; 3] = ["plain", "html", "markdown"];
@@ -26,6 +27,11 @@ pub struct ContactRuleArgs {
     pub format: Option<String>,
     /// Which form of the contact's letters the reader shows: html, markdown, text, or mailbox to follow the mailbox.
     pub view: Option<String>,
+}
+
+/// The bare address a rule is kept under, from `a@b.org` or `Name <a@b.org>`; `None` when it is not an address.
+pub fn contact_address(wanted: &str) -> Option<String> {
+    parse_addr(wanted).map(|a| visible::line(&a.email))
 }
 
 /// The value as the rule keeps it, `mailbox` being "".
@@ -62,15 +68,17 @@ pub(crate) fn listed(rules: &[RuleView]) -> String {
     if rules.is_empty() {
         out.push_str("none\n");
     }
-    for rule in rules.iter().take(LISTED) {
+    for rule in rules.iter().take(RULES_LISTED) {
         out.push_str(&format!(
             "{}: {}\n",
             letters::field(&rule.email),
             rule_line(&rule.format, &rule.view)
         ));
     }
-    if rules.len() > LISTED {
-        out.push_str(&format!("and {} more\n", rules.len() - LISTED));
+    if rules.len() > RULES_LISTED {
+        out.push_str(&format!(
+            "and more: only the first {RULES_LISTED} by address are listed\n"
+        ));
     }
     out
 }
@@ -94,8 +102,7 @@ impl Env {
         }
         let format = part(args.format, "format", &FORMATS)?;
         let view = part(args.view, "view", &VIEWS)?;
-        let email = parse_addr(&args.email)
-            .map(|a| visible::line(&a.email))
+        let email = contact_address(&args.email)
             .ok_or_else(|| format!("email must be an address like a@b.org. {NOTHING_CHANGED}"))?;
         let rule = RuleChange {
             email: email.clone(),
@@ -128,6 +135,17 @@ mod tests {
             part(Some("plain".into()), "view", &VIEWS),
             Err("view must be html, markdown, text or mailbox. Nothing was changed.".into())
         );
+    }
+
+    #[test]
+    fn a_contact_is_kept_under_the_bare_address() {
+        assert_eq!(
+            contact_address(" Bob <Bob@Example.org> ").as_deref(),
+            Some("Bob@Example.org")
+        );
+        for bad in ["bob", "", "bob@exa\u{200B}mple.org", "a b@example.org"] {
+            assert_eq!(contact_address(bad), None, "{bad}");
+        }
     }
 
     #[test]

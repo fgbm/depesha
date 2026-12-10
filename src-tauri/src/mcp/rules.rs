@@ -1,13 +1,13 @@
 //! The rules of contacts an agent with the right to settings sets: the work of `Host::set_contact_rule`, and the
 //! taking back of such a change.
 
-use depesha_core::store::{Person, Store};
+use depesha_core::store::{PersonRule, Store};
 use depesha_core::visible;
-use depesha_mcp::{Grant, Right, RuleChange, RuleDone, RuleView, SetNote};
+use depesha_mcp::{Grant, RULES_LISTED, Right, RuleChange, RuleDone, RuleView, SetNote, contact_address};
 use serde_json::json;
 use tauri::AppHandle;
 
-use super::changes::{INTERRUPTED, NotUndone, REVOKED, Undoable, app_state, still_member};
+use super::changes::{INTERRUPTED, NotUndone, REVOKED, Told, Undoable, Undos, app_state, still_member};
 use super::settings::{NO_RIGHT, event};
 use crate::state::{AppState, lock};
 
@@ -17,56 +17,56 @@ const NOT_SAVED: &str = "The rule could not be saved. Nothing was changed.";
 const FORMATS: [&str; 4] = ["", "plain", "html", "markdown"];
 const VIEWS: [&str; 4] = ["", "html", "markdown", "text"];
 
-/// The format and the view of a contact.
-pub(super) type Rule = (String, String);
+pub(super) type Rule = PersonRule;
 
-/// Every contact with a rule, by address, for `Host::settings`.
+// For `Host::settings`: one more than read_settings lists, to tell there are more.
 pub(super) fn all(store: &Store) -> depesha_core::Result<Vec<RuleView>> {
-    let mut rules: Vec<RuleView> = store
-        .people("")?
-        .into_iter()
-        .filter(|p| !p.send_format.is_empty() || !p.view.is_empty())
-        .map(|p| RuleView {
-            email: p.email,
-            format: p.send_format,
-            view: p.view,
-        })
-        .collect();
-    rules.sort_by_cached_key(|r| r.email.to_lowercase());
-    Ok(rules)
-}
-
-/// Both empty for an address without a record.
-fn rule_of(store: &Store, email: &str) -> depesha_core::Result<Rule> {
     Ok(store
-        .person(email)?
-        .map_or_else(Rule::default, |p| (p.send_format, p.view)))
+        .people_with_rules(RULES_LISTED + 1)?
+        .into_iter()
+        .map(|(email, rule)| RuleView {
+            email,
+            format: rule.send_format,
+            view: rule.view,
+        })
+        .collect())
 }
 
-/// Writes the rule on the record of the address, making a record as the contact card does for one without.
-fn write(store: &Store, email: &str, rule: &Rule) -> depesha_core::Result<()> {
-    let mut person = store.person(email)?.unwrap_or_else(|| Person {
-        email: email.to_owned(),
-        ..Person::default()
-    });
-    person.send_format.clone_from(&rule.0);
-    person.view.clone_from(&rule.1);
-    store.save_person(&person)?;
-    Ok(())
+// The host's own check, whatever the server let through.
+fn refusal(change: &RuleChange) -> Option<&'static str> {
+    let known = |part: &Option<String>, allowed: &[&str]| part.as_deref().is_none_or(|p| allowed.contains(&p));
+    let address = contact_address(&change.email).as_deref() == Some(change.email.as_str());
+    (!address || !known(&change.format, &FORMATS) || !known(&change.view, &VIEWS)).then_some(NOT_KNOWN)
 }
 
-/// The rule before and after, or `None` when it already was so.
-fn set(store: &Store, change: &RuleChange) -> depesha_core::Result<Option<(Rule, Rule)>> {
-    let before = rule_of(store, &change.email)?;
-    let after = (
-        change.format.clone().unwrap_or_else(|| before.0.clone()),
-        change.view.clone().unwrap_or_else(|| before.1.clone()),
-    );
+// Keeps the undo of a change of `email`'s rule and words what the windows are told; nothing when it already was so.
+fn settle(undos: &mut Undos, client: &Grant, email: &str, before: Rule, after: Rule) -> (RuleDone, Option<Told>) {
+    let mut done = RuleDone {
+        format: after.send_format.clone(),
+        view: after.view.clone(),
+        ..RuleDone::default()
+    };
     if after == before {
-        return Ok(None);
+        return (done, None);
     }
-    write(store, &change.email, &after)?;
-    Ok(Some((before, after)))
+    let action = undos.push(
+        &client.client_id,
+        Undoable::Rule {
+            email: email.to_owned(),
+            before,
+            after,
+        },
+    );
+    let note = SetNote::Rule {
+        email: visible::line(email),
+    };
+    done.action = Some(action);
+    done.changed = true;
+    let told = Told {
+        changed: "people-changed",
+        set: event(&note, &client.client_name, Some(action)),
+    };
+    (done, Some(told))
 }
 
 /// Runs to its end even when the call that asked for it is dropped: the change, its undo and its event are one.
@@ -81,61 +81,37 @@ fn change_now(app: &AppHandle, client: &Grant, change: &RuleChange) -> Result<Ru
     if !client.may(Right::Settings) {
         return Err(NO_RIGHT.to_owned());
     }
-    let known = |part: &Option<String>, allowed: &[&str]| part.as_deref().is_none_or(|p| allowed.contains(&p));
-    if visible::line(&change.email).is_empty() || !known(&change.format, &FORMATS) || !known(&change.view, &VIEWS) {
-        return Err(NOT_KNOWN.to_owned());
+    if let Some(why) = refusal(change) {
+        return Err(why.to_owned());
     }
     let state = app_state(app)?;
     if !still_member(&state, client) {
         return Err(REVOKED.to_owned());
     }
-    let not_saved = |e: depesha_core::Error| {
-        tracing::debug!(error = %e, "mcp: the rule was not saved");
-        NOT_SAVED.to_owned()
-    };
-    let Some((before, after)) = set(&state.store, change).map_err(not_saved)? else {
-        let (format, view) = rule_of(&state.store, &change.email).map_err(not_saved)?;
-        return Ok(RuleDone {
-            format,
-            view,
-            ..RuleDone::default()
-        });
-    };
-    let action = lock(&state.mcp.undos).push(
-        &client.client_id,
-        Undoable::Rule {
-            email: change.email.clone(),
-            before,
-            after: after.clone(),
-        },
-    );
-    let note = SetNote::Rule {
-        email: visible::line(&change.email),
-    };
-    state.emit("people-changed", json!({}));
-    state.emit_main("mcp-set", event(&note, &client.client_name, Some(action)));
-    Ok(RuleDone {
-        action: Some(action),
-        changed: true,
-        format: after.0,
-        view: after.1,
-    })
-}
-
-/// Puts `before` back only while the rule is still as the agent set it.
-fn put_back(store: &Store, email: &str, before: &Rule, after: &Rule) -> Result<(), NotUndone> {
-    let now = rule_of(store, email).map_err(|e| NotUndone::Unsaved(e.into()))?;
-    if now != *after {
-        return Err(NotUndone::Changed);
+    let (before, after) = state
+        .store
+        .set_person_rule(&change.email, change.format.as_deref(), change.view.as_deref())
+        .map_err(|e| {
+            tracing::debug!(error = %e, "mcp: the rule was not saved");
+            NOT_SAVED.to_owned()
+        })?;
+    let (done, told) = settle(&mut lock(&state.mcp.undos), client, &change.email, before, after);
+    if let Some(told) = told {
+        told.tell(&state);
     }
-    write(store, email, before).map_err(|e| NotUndone::Unsaved(e.into()))
+    Ok(done)
 }
 
-/// Takes back a change of a contact's rule.
+// The rule goes back only while it is still as the agent set it.
 pub(super) fn restore(state: &AppState, email: &str, before: &Rule, after: &Rule) -> Result<(), NotUndone> {
-    put_back(&state.store, email, before, after)?;
-    state.emit("people-changed", json!({}));
-    Ok(())
+    match state.store.restore_person_rule(email, before, after) {
+        Ok(true) => {
+            state.emit("people-changed", json!({}));
+            Ok(())
+        }
+        Ok(false) => Err(NotUndone::Changed),
+        Err(e) => Err(NotUndone::Unsaved(e.into())),
+    }
 }
 
 #[cfg(test)]
@@ -151,72 +127,102 @@ mod tests {
     }
 
     fn rule(format: &str, view: &str) -> Rule {
-        (format.to_owned(), view.to_owned())
+        PersonRule {
+            send_format: format.to_owned(),
+            view: view.to_owned(),
+        }
+    }
+
+    fn agent() -> Grant {
+        Grant {
+            client_id: "c1".into(),
+            client_name: "Agent".into(),
+            rights: vec![Right::Read, Right::Settings],
+            accounts: vec!["a".into()],
+        }
     }
 
     #[test]
-    fn a_rule_on_an_address_without_a_record_makes_one() {
+    fn the_host_takes_only_a_bare_address_and_known_values() {
+        assert_eq!(refusal(&asking("bob@example.org", Some("plain"), Some(""))), None);
+        for bad in [
+            asking("", Some("plain"), None),
+            asking("bob", Some("plain"), None),
+            asking("Bob <bob@example.org>", Some("plain"), None),
+            asking("bob@exa\u{200B}mple.org", Some("plain"), None),
+            asking("bob@example.org", Some("text"), None),
+            asking("bob@example.org", None, Some("plain")),
+        ] {
+            assert_eq!(refusal(&bad), Some(NOT_KNOWN), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn a_rule_that_already_is_so_keeps_no_undo_and_tells_nothing() {
+        let mut undos = Undos::default();
+        let (done, told) = settle(
+            &mut undos,
+            &agent(),
+            "bob@example.org",
+            rule("plain", ""),
+            rule("plain", ""),
+        );
+        assert_eq!(
+            done,
+            RuleDone {
+                format: "plain".into(),
+                ..RuleDone::default()
+            }
+        );
+        assert!(told.is_none());
+        assert!(!undos.has(1));
+    }
+
+    #[test]
+    fn a_changed_rule_keeps_its_undo_and_tells_the_windows() {
+        let mut undos = Undos::default();
+        let (done, told) = settle(
+            &mut undos,
+            &agent(),
+            "bob@example.org",
+            rule("", ""),
+            rule("plain", "text"),
+        );
+        assert_eq!(
+            done,
+            RuleDone {
+                action: Some(1),
+                changed: true,
+                format: "plain".into(),
+                view: "text".into(),
+            }
+        );
+        assert!(undos.has(1));
+        let told = told.unwrap();
+        assert_eq!(told.changed, "people-changed");
+        assert_eq!(
+            told.set,
+            json!({ "what": "rule", "email": "bob@example.org", "action": 1, "client": "Agent" })
+        );
+    }
+
+    #[test]
+    fn the_rules_are_read_with_one_more_than_read_settings_lists() {
         let store = Store::open_in_memory().unwrap();
-        assert!(store.person("bob@example.org").unwrap().is_none());
-        let (before, after) = set(&store, &asking("Bob@Example.org", Some("plain"), None))
-            .unwrap()
-            .unwrap();
-        assert_eq!((before, after), (rule("", ""), rule("plain", "")));
-        let kept = store.person("bob@example.org").unwrap().unwrap();
-        assert_eq!((kept.send_format.as_str(), kept.view.as_str()), ("plain", ""));
+        store.set_person_rule("bob@example.org", Some("plain"), None).unwrap();
         assert_eq!(
             all(&store).unwrap(),
             [RuleView {
-                email: "Bob@Example.org".into(),
+                email: "bob@example.org".into(),
                 format: "plain".into(),
                 view: String::new(),
             }]
         );
-        assert_eq!(
-            set(&store, &asking("bob@example.org", Some("plain"), None)).unwrap(),
-            None
-        );
-    }
-
-    #[test]
-    fn a_rule_changes_only_the_part_asked_and_keeps_the_rest_of_the_record() {
-        let store = Store::open_in_memory().unwrap();
-        store
-            .save_person(&Person {
-                email: "eve@example.org".into(),
-                name: "Eve".into(),
-                note: "a note".into(),
-                send_format: "html".into(),
-                ..Person::default()
-            })
-            .unwrap();
-        let (before, after) = set(&store, &asking("eve@example.org", None, Some("text")))
-            .unwrap()
-            .unwrap();
-        assert_eq!((before, after), (rule("html", ""), rule("html", "text")));
-        let kept = store.person("eve@example.org").unwrap().unwrap();
-        assert_eq!((kept.name.as_str(), kept.note.as_str()), ("Eve", "a note"));
-        set(&store, &asking("eve@example.org", Some(""), Some(""))).unwrap();
-        assert!(all(&store).unwrap().is_empty());
-    }
-
-    #[test]
-    fn undo_puts_the_rule_back_only_while_it_is_as_the_agent_set_it() {
-        let store = Store::open_in_memory().unwrap();
-        let (before, after) = set(&store, &asking("bob@example.org", Some("markdown"), Some("html")))
-            .unwrap()
-            .unwrap();
-        put_back(&store, "bob@example.org", &before, &after).unwrap_or_else(|_| panic!("not put back"));
-        assert_eq!(rule_of(&store, "bob@example.org").unwrap(), rule("", ""));
-
-        let (before, after) = set(&store, &asking("bob@example.org", Some("plain"), None))
-            .unwrap()
-            .unwrap();
-        set(&store, &asking("bob@example.org", None, Some("text"))).unwrap();
-        assert!(matches!(
-            put_back(&store, "bob@example.org", &before, &after),
-            Err(NotUndone::Changed)
-        ));
-        assert_eq!(rule_of(&store, "bob@example.org").unwrap(), rule("plain", "text"));
+        for n in 0..=RULES_LISTED {
+            store
+                .set_person_rule(&format!("p{n:03}@example.org"), None, Some("text"))
+                .unwrap();
+        }
+        assert_eq!(all(&store).unwrap().len(), RULES_LISTED + 1);
     }
 }

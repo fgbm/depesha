@@ -56,9 +56,11 @@ pub trait Host: Send + Sync + 'static {
     fn settings(&self, client: &Grant) -> BoxFuture<Result<SettingsView, String>>;
     /// Applies a change the server has checked, all of it or nothing, and answers what really changed.
     fn change_settings(&self, client: &Grant, change: SettingsChange) -> BoxFuture<Result<SettingsDone, String>>;
-    /// Adds or replaces a signature of a mailbox the server has checked, and answers what really changed.
+    /// Adds or replaces a signature of a mailbox the server has checked, and answers what really changed; an id the
+    /// mailbox does not have is refused with `no_signature`.
     fn write_signature(&self, client: &Grant, write: SignatureWrite) -> BoxFuture<Result<SignatureDone, String>>;
-    /// Deletes a signature the server has checked by its mailbox and id, and clears the roles that pointed to it.
+    /// Deletes a signature by its mailbox and id, moving its roles as the window does; an id the mailbox does not have
+    /// is refused with `no_signature`.
     fn delete_signature(
         &self,
         client: &Grant,
@@ -78,7 +80,8 @@ pub struct SettingsView {
     pub plugins: Vec<(String, bool)>,
     /// Only of the client's mailboxes, in the user's order.
     pub signatures: Vec<MailboxSignatures>,
-    /// Every contact with a format or a view of their own.
+    /// Contacts with a format or a view of their own, by address: up to `RULES_LISTED`, and one more when there are
+    /// more.
     pub rules: Vec<RuleView>,
 }
 
@@ -97,6 +100,7 @@ pub struct SignatureView {
     /// Without pictures, for letters in plain text and Markdown.
     pub text: String,
     pub for_new: bool,
+    /// Replies get it: as their own, or as the one of new letters when none is set for them.
     pub for_replies: bool,
 }
 
@@ -142,6 +146,12 @@ pub struct SignatureDone {
     pub id: String,
     /// As it is kept, or as it was kept before it was deleted.
     pub name: String,
+    /// Pictures of the HTML were removed: only inline PNG, GIF, JPEG and WebP are kept.
+    pub pictures_dropped: bool,
+    /// The name of the signature new letters get after the call.
+    pub new_letters: Option<String>,
+    /// The name of the signature replies get after the call, their own or the one of new letters.
+    pub replies: Option<String>,
 }
 
 /// A rule of a contact; `Some("")` follows the mailbox, `None` leaves that part as it is.

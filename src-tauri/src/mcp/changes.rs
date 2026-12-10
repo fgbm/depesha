@@ -58,6 +58,19 @@ pub(super) enum Undoable {
     },
 }
 
+// What the windows are told of an agent's change: the event of the data it changed, and `mcp-set` with its note.
+pub(super) struct Told {
+    pub(super) changed: &'static str,
+    pub(super) set: Value,
+}
+
+impl Told {
+    pub(super) fn tell(self, state: &AppState) {
+        state.emit(self.changed, json!({}));
+        state.emit_main("mcp-set", self.set);
+    }
+}
+
 #[derive(Default)]
 pub struct Undos {
     last: u64,
@@ -488,8 +501,8 @@ impl NotUndone {
             Self::Changed => CmdError::new(
                 ErrorKind::NotFound,
                 tr!(
-                    "the settings were changed since: there is nothing to undo",
-                    "настройки с тех пор изменили: отменять нечего"
+                    "it was changed since: there is nothing to undo",
+                    "это с тех пор изменили: отменять нечего"
                 ),
             ),
             Self::Unsaved(e) | Self::Unfit(e) => e,
@@ -729,6 +742,16 @@ mod tests {
         assert_eq!(NotUndone::Paused.for_user().kind, ErrorKind::Paused);
         assert_eq!(NotUndone::Interrupted.for_user().kind, ErrorKind::Other);
         assert_eq!(NotUndone::Changed.for_user().kind, ErrorKind::NotFound);
+        crate::lang::pin(crate::lang::Lang::En);
+        assert_eq!(
+            NotUndone::Changed.for_user().message,
+            "it was changed since: there is nothing to undo"
+        );
+        crate::lang::pin(crate::lang::Lang::Ru);
+        assert_eq!(
+            NotUndone::Changed.for_user().message,
+            "это с тех пор изменили: отменять нечего"
+        );
         let unsaved = NotUndone::Unsaved(CmdError::new(ErrorKind::Io, "disk full"));
         assert_eq!(unsaved.for_agent(), NOT_SAVED);
         let unfit = NotUndone::Unfit(CmdError::new(ErrorKind::BadRequest, "invalid type"));

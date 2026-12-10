@@ -28,8 +28,8 @@ pub use marks::{Done, Mark, Outgoing, marks_of};
 mod missed;
 mod people;
 pub use people::{
-    Added, AddressRow, Forgotten, HintCount, HintState, Merge, Merged, Person, PersonAddress, PersonRow, SAME_PERSON,
-    Snapshot, Split, Suggestion,
+    Added, AddressRow, Forgotten, HintCount, HintState, Merge, Merged, Person, PersonAddress, PersonRow, PersonRule,
+    SAME_PERSON, Snapshot, Split, Suggestion,
 };
 mod reader;
 pub use reader::{LetterId, Page, Reader};

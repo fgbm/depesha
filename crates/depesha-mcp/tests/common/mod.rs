@@ -20,7 +20,7 @@ use depesha_core::{
 use depesha_mcp::{
     BoxFuture, Call, CancellationToken, Change, Changed, Client, Drafted, Grant, Host, Mailbox, MailboxSignatures,
     NewLetter, NotDone, Right, RuleChange, RuleDone, RuleView, Sender, Sent, Server, SettingsChange, SettingsDone,
-    SettingsView, SignatureChange, SignatureDone, SignatureView, SignatureWrite, builtin_plugins, hash,
+    SettingsView, SignatureChange, SignatureDone, SignatureView, SignatureWrite, builtin_plugins, hash, no_signature,
 };
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
@@ -77,6 +77,8 @@ pub struct Fake {
     pub links: Mutex<bool>,
     /// What `settings` answers; it holds closed keys too, which the server must not show.
     pub view: Mutex<SettingsView>,
+    /// On: `settings` fails, as when the rules of contacts cannot be read.
+    pub settings_unread: Mutex<bool>,
     /// What `change_settings` was asked: the client, the change.
     pub setting_changes: Mutex<Vec<(String, SettingsChange)>>,
     /// The answer of `change_settings`; `None`: everything asked changed, as action 3.
@@ -85,7 +87,8 @@ pub struct Fake {
     pub signature_writes: Mutex<Vec<(String, SignatureWrite)>>,
     /// What `delete_signature` was asked: the client, the mailbox, the id.
     pub signature_deletes: Mutex<Vec<(String, String, String)>>,
-    /// The answer of `write_signature` and `delete_signature`; `None`: done as action 5, a new signature as `s3`.
+    /// The answer of `write_signature` and `delete_signature`; `None`: done as action 5, a new signature as `s3`,
+    /// new letters getting "Work" and replies "Short"; an id `view` does not have is refused.
     pub signature_done: Mutex<Option<Result<SignatureDone, String>>>,
     /// What `set_contact_rule` was asked: the client, the rule.
     pub rule_changes: Mutex<Vec<(String, RuleChange)>>,
@@ -139,6 +142,15 @@ fn settings_view() -> SettingsView {
                 view: "text".into(),
             },
         ],
+    }
+}
+
+/// The roles the fake answers a signature call with.
+pub fn roles() -> SignatureDone {
+    SignatureDone {
+        new_letters: Some("Work".into()),
+        replies: Some("Short".into()),
+        ..SignatureDone::default()
     }
 }
 
@@ -239,6 +251,7 @@ impl Fake {
             drafted: Mutex::new(None),
             links: Mutex::new(true),
             view: Mutex::new(settings_view()),
+            settings_unread: Mutex::new(false),
             setting_changes: Mutex::new(Vec::new()),
             settings_done: Mutex::new(None),
             signature_writes: Mutex::new(Vec::new()),
@@ -252,6 +265,16 @@ impl Fake {
 
     pub fn lock(&self) {
         *self.reader.lock().unwrap() = None;
+    }
+
+    /// The name of a signature of `view`, or the host's refusal of an id the mailbox does not have.
+    fn signature_named(&self, account_id: &str, id: &str) -> Result<String, String> {
+        let view = self.view.lock().unwrap();
+        let mailbox = view.signatures.iter().find(|m| m.account_id == account_id);
+        mailbox
+            .and_then(|m| m.list.iter().find(|s| s.id == id))
+            .map(|s| s.name.clone())
+            .ok_or_else(|| no_signature(id, mailbox.map_or("", |m| m.address.as_str())))
     }
 
     pub fn confirm(&self, email: &str) {
@@ -445,8 +468,12 @@ impl Host for Fake {
         if *self.revoke_in_settings.lock().unwrap() {
             self.clients.lock().unwrap().clear();
         }
-        let view = self.view.lock().unwrap().clone();
-        Box::pin(async move { Ok(view) })
+        let view = if *self.settings_unread.lock().unwrap() {
+            Err("The settings could not be read.".to_owned())
+        } else {
+            Ok(self.view.lock().unwrap().clone())
+        };
+        Box::pin(async move { view })
     }
     fn change_settings(&self, client: &Grant, change: SettingsChange) -> BoxFuture<Result<SettingsDone, String>> {
         let answer = self.settings_done.lock().unwrap().clone().unwrap_or_else(|| {
@@ -463,8 +490,12 @@ impl Host for Fake {
         Box::pin(async move { answer })
     }
     fn write_signature(&self, client: &Grant, write: SignatureWrite) -> BoxFuture<Result<SignatureDone, String>> {
+        let known = write
+            .id
+            .as_ref()
+            .map_or(Ok(None), |id| self.signature_named(&write.account_id, id).map(Some));
         let answer = self.signature_done.lock().unwrap().clone().unwrap_or_else(|| {
-            Ok(SignatureDone {
+            known.map(|_| SignatureDone {
                 action: Some(5),
                 change: Some(if write.id.is_some() {
                     SignatureChange::Changed
@@ -473,6 +504,7 @@ impl Host for Fake {
                 }),
                 id: write.id.clone().unwrap_or_else(|| "s3".into()),
                 name: write.name.clone(),
+                ..roles()
             })
         });
         self.signature_writes
@@ -487,23 +519,14 @@ impl Host for Fake {
         account_id: String,
         id: String,
     ) -> BoxFuture<Result<SignatureDone, String>> {
-        let name = self
-            .view
-            .lock()
-            .unwrap()
-            .signatures
-            .iter()
-            .filter(|m| m.account_id == account_id)
-            .flat_map(|m| m.list.iter())
-            .find(|s| s.id == id)
-            .map(|s| s.name.clone())
-            .unwrap_or_default();
+        let known = self.signature_named(&account_id, &id);
         let answer = self.signature_done.lock().unwrap().clone().unwrap_or_else(|| {
-            Ok(SignatureDone {
+            known.map(|name| SignatureDone {
                 action: Some(5),
                 change: Some(SignatureChange::Deleted),
                 id: id.clone(),
                 name,
+                ..roles()
             })
         });
         self.signature_deletes

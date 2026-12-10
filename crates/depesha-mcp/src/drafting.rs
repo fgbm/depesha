@@ -53,8 +53,8 @@ fn reorders(c: char) -> bool {
     )
 }
 
-// An address with an invisible character looks like another address.
-fn invisible(c: char) -> bool {
+// It hides or reorders text: an address with one looks like another address.
+pub(crate) fn invisible(c: char) -> bool {
     reorders(c) || matches!(c, '\u{200B}'..='\u{200D}' | '\u{2060}'..='\u{2064}' | '\u{FEFF}')
 }
 
