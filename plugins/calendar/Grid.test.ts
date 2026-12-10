@@ -809,6 +809,16 @@ describe("the card of a meeting: the call and the description", () => {
     expect(cardButton("Ещё")).toBeDefined();
   });
 
+  it("takes Tab through the links of the description too", async () => {
+    await open({ events: [CALL()], failed: [] });
+    await openMeeting("Звонок");
+    cardButton("Подключиться").focus();
+    press(document.activeElement!, "Tab");
+    expect(document.activeElement?.getAttribute("href")).toBe(CALL_LINK);
+    press(document.activeElement!, "Tab");
+    expect(document.activeElement).toBe(cardButton("Ещё"));
+  });
+
   it("adds no row of the call and no description to a meeting without them", async () => {
     await open({ events: [CALL({ link: null, description: null })], failed: [] });
     await openMeeting("Звонок");

@@ -335,10 +335,10 @@
   }
 
   // The card is last on the page, so Tab out of it would leave the page. Tab goes through the
-  // buttons of a meeting's card, and past them back to the meeting; the arrows go through the
+  // buttons and links of a meeting's card, and past them back to the meeting; the arrows go through the
   // letters of a pill's card, and Tab goes back to the pill.
   function tab(target: HTMLElement, back: boolean) {
-    const stops = card && "notice" in card ? [...(cardEl?.querySelectorAll<HTMLElement>("button:not(:disabled)") ?? [])] : [];
+    const stops = card && "notice" in card ? [...(cardEl?.querySelectorAll<HTMLElement>("button:not(:disabled), a[href]") ?? [])] : [];
     const at = stops.indexOf(target);
     const next = at < 0 ? (back ? undefined : stops[0]) : stops[at + (back ? -1 : 1)];
     if (next) next.focus();
