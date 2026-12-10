@@ -12,6 +12,7 @@ use depesha_mcp::{Change, Changed, Grant, Target};
 use serde_json::{Value, json};
 use tauri::{AppHandle, Manager};
 
+use super::mailboxes::Own;
 use super::rules::Rule;
 use super::signatures::SignatureList;
 use super::{McpEntry, McpOutcome, PAUSED};
@@ -55,6 +56,12 @@ pub(super) enum Undoable {
         email: String,
         before: Rule,
         after: Rule,
+    },
+    // Only the own fields the agent changed.
+    Mailbox {
+        account_id: String,
+        before: Own,
+        after: Own,
     },
 }
 
@@ -552,6 +559,14 @@ async fn undo_now(app: &AppHandle, id: u64, client: Option<&str>) -> Result<(), 
         Undoable::Rule { email, before, after } => {
             let (state, email, before, after) = (state.clone(), email.clone(), before.clone(), after.clone());
             blocking(move || super::rules::restore(&state, &email, &before, &after)).await
+        }
+        Undoable::Mailbox {
+            account_id,
+            before,
+            after,
+        } => {
+            let (state, account_id, before, after) = (state.clone(), account_id.clone(), before.clone(), after.clone());
+            blocking(move || super::mailboxes::restore(&state, &account_id, &before, &after)).await
         }
     };
     ended(

@@ -22,6 +22,8 @@ pub enum Right {
     DeleteForever,
     /// Reading and changing the open settings and switching built-in plugins; each change can be undone.
     Settings,
+    /// Reading the agent's own mailboxes and changing the fields that never reach their servers; each change can be undone.
+    Mailboxes,
 }
 
 impl Right {
@@ -242,6 +244,23 @@ mod tests {
             [Right::Read, Right::Settings]
         );
         assert_eq!(serde_json::to_string(&Right::Settings).unwrap(), r#""settings""#);
+    }
+
+    #[test]
+    fn the_right_to_mailboxes_is_kept_after_settings_and_brings_nothing_else() {
+        assert_eq!(
+            Right::normalized(vec![Right::Mailboxes]),
+            [Right::Read, Right::Mailboxes]
+        );
+        assert_eq!(
+            Right::normalized(vec![Right::Mailboxes, Right::Settings, Right::Order]),
+            [Right::Read, Right::Order, Right::Settings, Right::Mailboxes]
+        );
+        assert_eq!(
+            stored(r#""rights":["mailboxes"],"#).rights,
+            [Right::Read, Right::Mailboxes]
+        );
+        assert_eq!(serde_json::to_string(&Right::Mailboxes).unwrap(), r#""mailboxes""#);
     }
 
     #[test]

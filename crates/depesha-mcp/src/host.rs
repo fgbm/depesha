@@ -1,6 +1,7 @@
 use std::{future::Future, pin::Pin, sync::Arc, time::Duration};
 
 use depesha_core::{
+    account::{OAuthProvider, ServerConfig, Waiting},
     domain::Addr,
     store::{MessageRow, Reader},
 };
@@ -69,6 +70,110 @@ pub trait Host: Send + Sync + 'static {
     ) -> BoxFuture<Result<SignatureDone, String>>;
     /// Sets a rule the server has checked, making a record for an address without one, and answers the rule now.
     fn set_contact_rule(&self, client: &Grant, rule: RuleChange) -> BoxFuture<Result<RuleDone, String>>;
+    /// A mailbox of the client as it is now; the error is a phrase for the agent.
+    fn read_mailbox(&self, client: &Grant, account_id: String) -> BoxFuture<Result<MailboxView, String>>;
+    /// Sets the own fields of a mailbox the server has checked, all of them or none, and answers which really changed.
+    fn change_mailbox(&self, client: &Grant, change: MailboxChange) -> BoxFuture<Result<MailboxDone, String>>;
+}
+
+/// What an agent with `Right::Mailboxes` may see of one of its mailboxes: no password and no token.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MailboxView {
+    pub address: String,
+    pub own: MailboxOwn,
+    /// Where attachments are saved without asking, which only the user changes; empty follows the settings.
+    pub attachments_dir: String,
+    pub link: MailboxLink,
+    pub login: String,
+    /// Whether the keyring holds the password or the sign-in token; `None` when the keyring could not be read.
+    pub secret_saved: Option<bool>,
+    pub state: MailboxState,
+    /// Why the mailbox stands still, as the user reads it.
+    pub error: Option<String>,
+}
+
+/// The fields of a mailbox that never reach its server, as the mailbox keeps them.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct MailboxOwn {
+    /// Empty shows the address.
+    pub label: String,
+    /// `#rrggbb`; empty takes a colour from the palette.
+    pub color: String,
+    pub display_name: String,
+    pub save_sent_copy: bool,
+    /// `plain`, `html`, `markdown`, or empty to follow the settings.
+    pub compose_format: String,
+    /// `html`, `markdown`, `text`, or empty to follow the settings.
+    pub letter_view: String,
+    pub waiting: Waiting,
+    pub trust_by_address: bool,
+    pub quota_warn: bool,
+    /// Megabytes; 0 takes the server's quota.
+    pub quota_limit_mb: u64,
+}
+
+/// How a mailbox reaches its server.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum MailboxLink {
+    /// IMAP and SMTP with a password.
+    Password { imap: ServerConfig, smtp: ServerConfig },
+    /// IMAP and SMTP with a sign-in through the browser with the provider.
+    Browser {
+        provider: OAuthProvider,
+        imap: ServerConfig,
+        smtp: ServerConfig,
+    },
+    /// Exchange Web Services with a password.
+    Exchange { url: String },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MailboxState {
+    Connecting,
+    Online,
+    Error,
+    /// Waits for the user to fix its password or its connection.
+    Paused,
+}
+
+/// Own fields of a mailbox to set, with their values checked; `None` leaves a field as it is.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct MailboxChange {
+    pub account_id: String,
+    /// One line of up to 60 characters; empty shows the address.
+    pub label: Option<String>,
+    /// `#rrggbb` in lowercase, or empty for a colour from the palette.
+    pub color: Option<String>,
+    /// One line of up to 100 characters; empty takes the address.
+    pub display_name: Option<String>,
+    pub save_sent_copy: Option<bool>,
+    /// `plain`, `html`, `markdown`, or empty to follow the settings.
+    pub compose_format: Option<String>,
+    /// `html`, `markdown`, `text`, or empty to follow the settings.
+    pub letter_view: Option<String>,
+    pub waiting: Option<WaitingChange>,
+    pub trust_by_address: Option<bool>,
+    pub quota_warn: Option<bool>,
+    /// Megabytes up to 10485760; 0 takes the server's quota.
+    pub quota_limit_mb: Option<u64>,
+}
+
+/// The parts of the wait for replies to set; `None` leaves a part as it is.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct WaitingChange {
+    pub park: Option<bool>,
+    /// A folder of the mailbox without a role, as the cache names it; empty makes the default one at the first answer.
+    pub folder: Option<String>,
+    pub stop_to_archive: Option<bool>,
+}
+
+/// What a change of a mailbox did; empty when everything already was so.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct MailboxDone {
+    /// What `undo` takes back, when something changed.
+    pub action: Option<u64>,
+    /// The names of the arguments whose value really changed, in the order of the tool's arguments.
+    pub fields: Vec<String>,
 }
 
 /// What an agent with `Right::Settings` may see of the settings.
@@ -212,6 +317,12 @@ pub enum SetNote {
     },
     Rule {
         email: String,
+    },
+    Mailbox {
+        /// An email, not an id: the journal shows it as it is.
+        mailbox: String,
+        /// The names of the arguments whose value changed.
+        fields: Vec<String>,
     },
 }
 

@@ -13,14 +13,16 @@ use std::{
 };
 
 use depesha_core::{
+    account::{Security, ServerConfig},
     domain::{Addr, Flags, Folder, FolderRole},
     message::{index_text, parse_summary},
     store::{LetterId, MessageRow, NewMessage, Reader, Store},
 };
 use depesha_mcp::{
-    BoxFuture, Call, CancellationToken, Change, Changed, Client, Drafted, Grant, Host, Mailbox, MailboxSignatures,
-    NewLetter, NotDone, Right, RuleChange, RuleDone, RuleView, Sender, Sent, Server, SettingsChange, SettingsDone,
-    SettingsView, SignatureChange, SignatureDone, SignatureView, SignatureWrite, builtin_plugins, hash, no_signature,
+    BoxFuture, Call, CancellationToken, Change, Changed, Client, Drafted, Grant, Host, Mailbox, MailboxChange,
+    MailboxDone, MailboxLink, MailboxOwn, MailboxSignatures, MailboxState, MailboxView, NewLetter, NotDone, Right,
+    RuleChange, RuleDone, RuleView, Sender, Sent, Server, SettingsChange, SettingsDone, SettingsView, SignatureChange,
+    SignatureDone, SignatureView, SignatureWrite, builtin_plugins, hash, no_signature,
 };
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
@@ -94,7 +96,67 @@ pub struct Fake {
     pub rule_changes: Mutex<Vec<(String, RuleChange)>>,
     /// The answer of `set_contact_rule`; `None`: changed as asked, as action 6.
     pub rule_done: Mutex<Option<Result<RuleDone, String>>>,
+    /// What `read_mailbox` was asked: the client, the mailbox.
+    pub mailbox_reads: Mutex<Vec<(String, String)>>,
+    /// What `change_mailbox` was asked: the client, the change.
+    pub mailbox_changes: Mutex<Vec<(String, MailboxChange)>>,
+    /// The answer of `change_mailbox`; `None`: every field given changed, as action 8.
+    pub mailbox_done: Mutex<Option<Result<MailboxDone, String>>>,
     _dir: tempfile::TempDir,
+}
+
+/// What the host shows of mailbox `a` (IMAP, password saved, online) and `b` (Exchange, paused, no password).
+pub fn mailbox_view(id: &str) -> MailboxView {
+    let own = MailboxOwn {
+        label: format!("Box {id}"),
+        color: "#3f7cc4".into(),
+        display_name: "Ivan Petrov".into(),
+        save_sent_copy: true,
+        quota_warn: true,
+        ..MailboxOwn::default()
+    };
+    let mut view = MailboxView {
+        address: format!("{id}@example.org"),
+        own,
+        attachments_dir: String::new(),
+        link: MailboxLink::Password {
+            imap: ServerConfig::new("imap.example.org", 993, Security::Tls),
+            smtp: ServerConfig::new("smtp.example.org", 465, Security::Tls),
+        },
+        login: format!("{id}@example.org"),
+        secret_saved: Some(true),
+        state: MailboxState::Online,
+        error: None,
+    };
+    if id == "b" {
+        view.link = MailboxLink::Exchange {
+            url: "https://mail.example.org/EWS/Exchange.asmx".into(),
+        };
+        view.secret_saved = Some(false);
+        view.state = MailboxState::Paused;
+        view.error = Some("No saved password: enter it in the account settings".into());
+    }
+    view
+}
+
+/// The names of the fields a change gives, in the order of the tool's arguments.
+pub fn given(change: &MailboxChange) -> Vec<String> {
+    [
+        ("label", change.label.is_some()),
+        ("color", change.color.is_some()),
+        ("display_name", change.display_name.is_some()),
+        ("save_sent_copy", change.save_sent_copy.is_some()),
+        ("compose_format", change.compose_format.is_some()),
+        ("letter_view", change.letter_view.is_some()),
+        ("waiting", change.waiting.is_some()),
+        ("trust_by_address", change.trust_by_address.is_some()),
+        ("quota_warn", change.quota_warn.is_some()),
+        ("quota_limit_mb", change.quota_limit_mb.is_some()),
+    ]
+    .into_iter()
+    .filter(|(_, on)| *on)
+    .map(|(name, _)| name.to_owned())
+    .collect()
 }
 
 /// A secret of a closed setting, which no answer may carry.
@@ -190,6 +252,11 @@ impl Fake {
         Self::with(accounts, &[Right::Read, Right::Settings])
     }
 
+    /// A client with only the right to mailboxes, besides reading.
+    pub fn mailboxes(accounts: &[&str]) -> Arc<Self> {
+        Self::with(accounts, &[Right::Read, Right::Mailboxes])
+    }
+
     /// Mailboxes have Drafts and Snoozed too when the client has a right beyond reading.
     pub fn with(accounts: &[&str], rights: &[Right]) -> Arc<Self> {
         let writing = rights.iter().any(|right| *right != Right::Read);
@@ -259,6 +326,9 @@ impl Fake {
             signature_done: Mutex::new(None),
             rule_changes: Mutex::new(Vec::new()),
             rule_done: Mutex::new(None),
+            mailbox_reads: Mutex::new(Vec::new()),
+            mailbox_changes: Mutex::new(Vec::new()),
+            mailbox_done: Mutex::new(None),
             _dir: dir,
         })
     }
@@ -545,6 +615,27 @@ impl Host for Fake {
             })
         });
         self.rule_changes.lock().unwrap().push((client.client_id.clone(), rule));
+        Box::pin(async move { answer })
+    }
+    fn read_mailbox(&self, client: &Grant, account_id: String) -> BoxFuture<Result<MailboxView, String>> {
+        let view = mailbox_view(&account_id);
+        self.mailbox_reads
+            .lock()
+            .unwrap()
+            .push((client.client_id.clone(), account_id));
+        Box::pin(async move { Ok(view) })
+    }
+    fn change_mailbox(&self, client: &Grant, change: MailboxChange) -> BoxFuture<Result<MailboxDone, String>> {
+        let answer = self.mailbox_done.lock().unwrap().clone().unwrap_or_else(|| {
+            Ok(MailboxDone {
+                action: Some(8),
+                fields: given(&change),
+            })
+        });
+        self.mailbox_changes
+            .lock()
+            .unwrap()
+            .push((client.client_id.clone(), change));
         Box::pin(async move { answer })
     }
     fn sender(&self, row: &MessageRow, _raw: &[u8]) -> Sender {

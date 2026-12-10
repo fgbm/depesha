@@ -6,6 +6,7 @@ mod drafting;
 mod gate;
 mod host;
 mod letters;
+mod mailboxes;
 mod reading;
 mod rules;
 mod server;
@@ -15,9 +16,10 @@ mod tools;
 
 pub use access::{Client, Grant, Right, hash, issue};
 pub use host::{
-    BoxFuture, Call, Change, Changed, Drafted, Host, Mailbox, MailboxSignatures, NewLetter, NotDone, OldDraft, Outcome,
-    PluginSwitch, RuleChange, RuleDone, RuleView, Sender, Sent, SentTo, SetNote, SettingsChange, SettingsDone,
-    SettingsView, SignatureChange, SignatureDone, SignatureView, SignatureWrite, Target,
+    BoxFuture, Call, Change, Changed, Drafted, Host, Mailbox, MailboxChange, MailboxDone, MailboxLink, MailboxOwn,
+    MailboxSignatures, MailboxState, MailboxView, NewLetter, NotDone, OldDraft, Outcome, PluginSwitch, RuleChange,
+    RuleDone, RuleView, Sender, Sent, SentTo, SetNote, SettingsChange, SettingsDone, SettingsView, SignatureChange,
+    SignatureDone, SignatureView, SignatureWrite, Target, WaitingChange,
 };
 pub use rules::{RULES_LISTED, contact_address};
 pub use server::Server;

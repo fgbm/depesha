@@ -10,9 +10,9 @@ use depesha_core::domain::FolderRole;
 use depesha_core::store::{MessageRow, Reader};
 use depesha_core::{Error, ErrorKind, message};
 use depesha_mcp::{
-    BoxFuture, Call, CancellationToken, Change, Changed, Client, Drafted, Grant, Host, Mailbox, NewLetter, NotDone,
-    Outcome, PLUGIN, Right, RuleChange, RuleDone, Sender, Sent, SentTo, Server, SetNote, SettingsChange, SettingsDone,
-    SettingsView, SignatureDone, SignatureWrite,
+    BoxFuture, Call, CancellationToken, Change, Changed, Client, Drafted, Grant, Host, Mailbox, MailboxChange,
+    MailboxDone, MailboxView, NewLetter, NotDone, Outcome, PLUGIN, Right, RuleChange, RuleDone, Sender, Sent, SentTo,
+    Server, SetNote, SettingsChange, SettingsDone, SettingsView, SignatureDone, SignatureWrite,
 };
 use serde::Serialize;
 use tauri::{AppHandle, Manager};
@@ -26,6 +26,7 @@ use crate::worker::{Output, Work};
 mod changes;
 mod drafts;
 mod erasing;
+mod mailboxes;
 mod questions;
 mod rules;
 mod sending;
@@ -139,7 +140,7 @@ pub struct McpEntry {
     pub undo: Option<u64>,
     /// Whom the letter of a done `send_draft` went to.
     pub to: Option<SentTo>,
-    /// What a done call changed apart from the mail: settings and plugins, a signature or a contact's rule.
+    /// What a done call changed apart from the mail: settings and plugins, a signature, a contact's rule or a mailbox.
     pub set: Option<SetNote>,
 }
 
@@ -422,6 +423,14 @@ impl Host for AppHost {
 
     fn set_contact_rule(&self, client: &Grant, rule: RuleChange) -> BoxFuture<Result<RuleDone, String>> {
         Box::pin(rules::change(self.app.clone(), client.clone(), rule))
+    }
+
+    fn read_mailbox(&self, client: &Grant, account_id: String) -> BoxFuture<Result<MailboxView, String>> {
+        Box::pin(mailboxes::view(self.app.clone(), client.clone(), account_id))
+    }
+
+    fn change_mailbox(&self, client: &Grant, change: MailboxChange) -> BoxFuture<Result<MailboxDone, String>> {
+        Box::pin(mailboxes::change(self.app.clone(), client.clone(), change))
     }
 
     fn sender(&self, row: &MessageRow, raw: &[u8]) -> Sender {
@@ -846,6 +855,34 @@ mod tests {
                 Some(5)
             ),
             serde_json::json!({ "what": "rule", "email": "bob@example.org", "action": 5, "client": "Agent" })
+        );
+    }
+
+    #[test]
+    fn a_change_of_a_mailbox_is_journaled_with_its_fields_and_told_flat() {
+        let mut set = entry(5);
+        set.tool = "change_mailbox".into();
+        set.mailbox = Some("a".into());
+        set.undo = Some(7);
+        let note = SetNote::Mailbox {
+            mailbox: "a@example.org".into(),
+            fields: vec!["label".into(), "waiting".into()],
+        };
+        set.set = Some(note.clone());
+        assert_eq!(
+            serde_json::to_value(&set).unwrap(),
+            serde_json::json!({
+                "id": 0, "at": 5, "client": "c", "tool": "change_mailbox", "mailbox": "a", "letters": 0,
+                "outcome": "done", "undo": 7, "to": null,
+                "set": { "what": "mailbox", "mailbox": "a@example.org", "fields": ["label", "waiting"] }
+            })
+        );
+        assert_eq!(
+            settings::event(&note, "Agent", Some(7)),
+            serde_json::json!({
+                "what": "mailbox", "mailbox": "a@example.org", "fields": ["label", "waiting"],
+                "action": 7, "client": "Agent"
+            })
         );
     }
 
