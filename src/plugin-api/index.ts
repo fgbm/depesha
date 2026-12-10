@@ -12,7 +12,7 @@ export { Keys, LaterMenu, MeetingCard, Popover, Select, type KeysProps, type Lat
 export { fromLocalInput, sendLaterPresets, toLocalInput, when, type Preset } from "../lib/later";
 // @experimental, not part of the v1 contract (see whenMenu.svelte.ts).
 export { closeWhenMenu, openWhenMenu, provideWhenMenu, whenMenuAvailable, whenMenuRequest, type WhenExtras, type WhenMenuRequest } from "./whenMenu.svelte";
-export { placeMenu, placeSide, type Anchor, type Placed } from "../lib/anchor";
+export { anchorOf, placeMenu, placeSide, type Anchor, type Placed } from "../lib/anchor";
 export { DEFAULT_WORK_TIME, formatClock, parseClock, type Clock, type WorkTime } from "../lib/workTime";
 export { addrName, listDate, matches, roleLabel, size } from "../lib/format";
 export { keyText } from "../lib/keymap";
@@ -22,6 +22,12 @@ import type { FileViewer } from "../lib/viewer";
 import type { Meeting } from "../lib/types";
 import type { Anchor } from "../lib/anchor";
 import type { WorkTime } from "../lib/workTime";
+import { meetingAnswers } from "../lib/meetingAnswers.svelte";
+
+/** Opens the core's menu of answers at `at` for an invitation letter, the one «Answer the invitation» opens in the reader, with the same toast, undo and `z`. */
+export function openAnswerMenu(letter: { account_id: string; message_id: string }, at: Anchor): void {
+  meetingAnswers.openFor(letter, at);
+}
 
 export type Lang = "en" | "ru";
 
@@ -334,6 +340,8 @@ export interface PluginContext {
   keyOf(commandId: string): string | undefined;
   /** A tooltip with the command's key: "Snooze (h/р)"; without a key, the text alone. */
   keyTitle(text: string, commandId: string): string;
+  /** True when the press is the command's key in the main window, as the core reads it: the user's keys, on any layout. */
+  isKey(e: KeyboardEvent, commandId: string): boolean;
   /**
    * Opens Settings → «Keys» at a command, highlighting its row: the entry from the palette
    * (Alt+Enter). A command the page has no row for — a context one — is searched for by

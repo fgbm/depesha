@@ -121,7 +121,7 @@ describe("the menu of the key", () => {
   it("opens for the invitation the pane shows", () => {
     const msg = invite();
     meetingAnswers.openMenu(at);
-    expect(meetingAnswers.menu?.row.id).toBe(msg.row.id);
+    expect(meetingAnswers.menu?.row).toBe(msg.row);
   });
 
   it("does nothing for a letter that cannot be answered, or no letter", () => {

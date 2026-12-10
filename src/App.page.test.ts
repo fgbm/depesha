@@ -25,10 +25,11 @@ import { app } from "./lib/store.svelte";
 import { layout } from "./lib/layout.svelte";
 import { i18n } from "./lib/i18n.svelte";
 import { shortcuts } from "./lib/shortcuts.svelte";
-import { api, flush, settings } from "./lib/testing";
+import { meetingAnswers } from "./lib/meetingAnswers.svelte";
+import { api, flush, opened, row, settings } from "./lib/testing";
 import { registry } from "./plugin-host/registry.svelte";
 import type { Page } from "./plugin-api";
-import type { KeySettings } from "./lib/types";
+import type { KeySettings, Notice } from "./lib/types";
 
 (globalThis as { CSS?: unknown }).CSS ??= { escape: (s: string) => s };
 vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
@@ -73,6 +74,7 @@ beforeEach(async () => {
 });
 
 afterEach(() => {
+  meetingAnswers.close();
   if (view) unmount(view);
   view = null;
   document.body.innerHTML = "";
@@ -163,5 +165,32 @@ describe("the main window without a plugin page open", () => {
     const after = smart.slice(smart.indexOf("Контакты") + 1);
     expect(after).toContain("Неделя");
     expect(after.every((name) => pages.includes(name))).toBe(true);
+  });
+});
+
+describe("the key of the answer to an invitation", () => {
+  // The reader keeps a letter that is chosen and open: the letter of an invitation it can answer.
+  function holdInvitation() {
+    const msg = opened(row(7));
+    msg.view.calendar = { answerable: true } as Notice;
+    app.reader.opened = msg;
+    app.reader.opening = false;
+    app.reader.openingRow = null;
+    app.reader.openError = null;
+    app.selection.selected = new Set([msg.row.id]);
+  }
+  const pressY = (el: Element) => el.dispatchEvent(new KeyboardEvent("keydown", { key: "y", code: "KeyY", bubbles: true, cancelable: true }));
+
+  it("opens the menu for the letter the pane shows", () => {
+    holdInvitation();
+    pressY(document.body);
+    expect(meetingAnswers.menu?.row.message_id).toBe("<7@example.com>");
+  });
+
+  it("opens nothing on a plugin page: the letter the reader holds is not on screen", async () => {
+    await show(week);
+    holdInvitation();
+    pressY(document.querySelector("section.wide")!);
+    expect(meetingAnswers.menu).toBeNull();
   });
 });

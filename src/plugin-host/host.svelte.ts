@@ -180,6 +180,7 @@ function context(plugin: Plugin, disposers: (() => void)[], live: () => boolean)
     commands: allCommands,
     keyOf: (command) => shortcuts.key(command),
     keyTitle: (text, command) => shortcuts.titled(text, command),
+    isKey: (e, command) => shortcuts.find(e, "main") === command,
     editKeys: (command, title) => app.ui.editKeys(command, title),
     people: {
       find: (query) =>

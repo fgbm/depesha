@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 // `ctx.plugins.enabled`: a plugin asks whether another one is on, and follows the user's switch.
+// `ctx.isKey`: a plugin asks whether a press is a command's key, as the core reads it.
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { flushSync } from "svelte";
 import type { PluginContext } from "../plugin-api";
@@ -25,8 +26,9 @@ vi.mock("../../plugins", () => ({
 import { host } from "./host.svelte";
 import { app } from "../lib/store.svelte";
 import { resetFakes, settings } from "../lib/testing";
+import type { Settings } from "../lib/types";
 
-function switchTo(over: { disabled_plugins?: string[]; enabled_plugins?: string[] }) {
+function switchTo(over: Partial<Pick<Settings, "disabled_plugins" | "enabled_plugins" | "keybindings">>) {
   app.settingsCtl.settings = { ...settings(), ...over };
   host.sync();
 }
@@ -66,5 +68,25 @@ describe("whether another plugin is on", () => {
     flushSync();
     stop();
     expect(seen).toEqual([false, true, false]);
+  });
+});
+
+describe("whether a press is a command's key", () => {
+  const press = (key: string, code: string) => new KeyboardEvent("keydown", { key, code });
+
+  it("is the key the core reads for the command, on the Russian layout too, and no other", () => {
+    const cal = contexts.get("cal")!;
+    expect(cal.isKey(press("y", "KeyY"), "core.meeting-answer")).toBe(true);
+    expect(cal.isKey(press("н", "KeyY"), "core.meeting-answer")).toBe(true);
+    expect(cal.isKey(press("g", "KeyG"), "core.meeting-answer")).toBe(false);
+    expect(cal.isKey(press("y", "KeyY"), "core.reply")).toBe(false);
+  });
+
+  it("follows a key the user gave the command", () => {
+    switchTo({ keybindings: { custom: { "core.meeting-answer": ["g"] }, dismissed: [] } });
+    const cal = contexts.get("cal")!;
+    expect(cal.isKey(press("g", "KeyG"), "core.meeting-answer")).toBe(true);
+    expect(cal.isKey(press("п", "KeyG"), "core.meeting-answer")).toBe(true);
+    expect(cal.isKey(press("y", "KeyY"), "core.meeting-answer")).toBe(false);
   });
 });

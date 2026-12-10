@@ -10,6 +10,7 @@ vi.mock("../lib/theme", async (orig) => ({ ...(await orig<object>()), applyTheme
 import { flushSync, mount, tick, unmount } from "svelte";
 import MeetingMenu from "./MeetingMenu.svelte";
 import { meetingAnswers } from "../lib/meetingAnswers.svelte";
+import { openAnswerMenu } from "../plugin-api";
 import { i18n } from "../lib/i18n.svelte";
 import { api, resetFakes, row } from "../lib/testing";
 
@@ -22,6 +23,8 @@ function open() {
 }
 
 const items = () => [...document.querySelectorAll<HTMLButtonElement>("button.mi")];
+const press = (key: string) => document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+const shown = () => new Promise((r) => requestAnimationFrame(() => r(null)));
 
 beforeEach(() => {
   resetFakes();
@@ -86,11 +89,51 @@ describe("the menu of the key «y»", () => {
     expect(items()).toEqual([]);
   });
 
-  it("closes on Escape without answering", () => {
+  it("closes on Escape without answering, and gives the focus back", async () => {
+    const row = document.createElement("button");
+    document.body.append(row);
+    row.focus();
     open();
-    document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    await shown();
+    press("Escape");
     flushSync();
     expect(api.meetingAnswer).not.toHaveBeenCalled();
     expect(meetingAnswers.menu).toBeNull();
+    expect(document.activeElement).toBe(row);
+  });
+});
+
+describe("the menu of the key «y» for a letter a plugin shows", () => {
+  it("opens by the anchor given, and answers through that letter", async () => {
+    view = mount(MeetingMenu, { target: document.body });
+    openAnswerMenu({ account_id: "b", message_id: "<r1@example.org>" }, { x: 116, y: 200, h: 40 });
+    flushSync();
+    expect(items().map((b) => b.textContent?.trim())).toEqual(["Принять1", "Под вопросом2", "Отклонить3"]);
+    expect(document.querySelector<HTMLElement>(".pop")!.style.top).toBe("244px");
+    await shown();
+    press("3");
+    expect(api.meetingAnswer).toHaveBeenCalledWith("b", "<r1@example.org>", "declined");
+  });
+});
+
+describe("the focus after an answer", () => {
+  // Enter on a button clicks it.
+  it("goes back to where it was before the menu opened, after a digit or a click", async () => {
+    const row = document.createElement("button");
+    const picks = [() => press("2"), () => items()[0]!.click(), () => items()[2]!.click()];
+    for (const pick of picks) {
+      document.body.append(row);
+      row.focus();
+      open();
+      await shown();
+      expect(document.activeElement).toBe(items()[0]);
+      pick();
+      flushSync();
+      expect(items()).toEqual([]);
+      expect(document.activeElement).toBe(row);
+      if (view) unmount(view);
+      view = null;
+    }
+    expect(api.meetingAnswer).toHaveBeenCalledTimes(3);
   });
 });

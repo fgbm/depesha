@@ -18,7 +18,7 @@ class MeetingAnswers {
   /** Withdraws the undo on offer for a letter: its next answer has an undo of its own. */
   private offers = new Map<string, () => void>();
   /** The menu of the key: where it hangs and the letter it answers; null when closed. */
-  menu = $state<{ at: Anchor; row: MessageRow } | null>(null);
+  menu = $state<{ at: Anchor; row: Invitation } | null>(null);
 
   /** The answer that stands for the letter: the last one told, otherwise the one the letter was read with. */
   answerOf(row: Invitation, notice: Pick<Notice, "answer">): Answer | null {
@@ -61,10 +61,16 @@ class MeetingAnswers {
     const opened = app.reader.opened;
     if (!opened?.view.calendar?.answerable || !opened.row.message_id) return;
     // `opened` is the previous letter until the next one arrives, and a key may have moved the selection already.
-    if (!app.reader.showsLetter) return;
+    // A plugin's page stands in place of the pane, which may still hold a letter.
+    if (!app.reader.showsLetter || app.list.view.kind === "page") return;
     const ids = app.selection.selectedIds();
     if (ids.length !== 1 || ids[0] !== opened.row.id) return;
-    this.menu = { at, row: opened.row };
+    this.openFor(opened.row, at);
+  }
+
+  /** Opens the menu for a letter a plugin shows instead: the invitation of a meeting in the calendar. */
+  openFor(row: Invitation, at: Anchor) {
+    this.menu = { at, row };
   }
 
   close() {

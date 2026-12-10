@@ -419,6 +419,7 @@ export interface PluginContext {
     commands(): Command[];
     keyOf(commandId: string): string | undefined;
     keyTitle(text: string, commandId: string): string;
+    isKey(e: KeyboardEvent, commandId: string): boolean;
     editKeys(commandId: string, title: string): void;
     people: {
         find(query: string): {
@@ -721,6 +722,8 @@ export interface WorkTime {
 
 export declare function addrName(a: Addr | null | undefined): string;
 
+export declare function anchorOf(r: { left: number; top: number; height: number; }, inset?: number): Anchor;
+
 export declare function closeWhenMenu(): void;
 
 export declare function formatClock(c: Clock): string;
@@ -732,6 +735,8 @@ export declare function keyText(key: string, lang: string, mac?: boolean): strin
 export declare function listDate(unix: number, now?: Date): string;
 
 export declare function matches(label: string, query: string): boolean;
+
+export declare function openAnswerMenu(letter: { account_id: string; message_id: string; }, at: Anchor): void;
 
 export declare function openWhenMenu(request: WhenMenuRequest): void;
 
