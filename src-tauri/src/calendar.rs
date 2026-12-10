@@ -288,12 +288,16 @@ async fn cancel_by_letters(store: &Arc<Store>, events: &mut [Event]) {
     }
 }
 
-// The UIDs of the meetings their server does not call cancelled, by mailbox id. For the organizer
-// only the server tells whether the meeting is on: a cancellation sent to one removed attendee
-// carries the meeting's UID too.
+// For the organizer only the server tells whether the meeting is on: a cancellation sent to one
+// removed attendee carries the meeting's UID too.
+fn letters_may_cancel(e: &Event) -> bool {
+    !e.cancelled && e.mine != Mine::Organizer
+}
+
+// The UIDs of the meetings the letters of their mailbox may cancel, by mailbox id.
 fn open_uids(events: &[Event]) -> HashMap<String, HashSet<String>> {
     let mut open: HashMap<String, HashSet<String>> = HashMap::new();
-    for e in events.iter().filter(|e| !e.cancelled && e.mine != Mine::Organizer) {
+    for e in events.iter().filter(|e| letters_may_cancel(e)) {
         if let Some(uid) = &e.uid {
             open.entry(e.account_id.clone()).or_default().insert(uid.clone());
         }
@@ -304,9 +308,12 @@ fn open_uids(events: &[Event]) -> HashMap<String, HashSet<String>> {
 // `cancelled` holds, by mailbox id, the UIDs whose newest letter there is a cancellation, with that
 // letter's iCalendar `SEQUENCE`, a version number. A cancellation of an older version than the
 // server's does not cancel a re-invitation whose letter is gone. One of the same version does: the
-// server may have taken the cancellation without flagging the meeting.
+// server may have taken the cancellation without flagging the meeting. An exception of an Exchange
+// series may carry its own version, above the series', and a `CalendarView` has no cheap way to the
+// series' one, so a cancellation of the whole series may leave that occurrence held. The UIDs are
+// asked for some meetings of the mailbox, and the organizer's with the same UID stays out.
 fn mark_cancelled(events: &mut [Event], cancelled: &HashMap<String, HashMap<String, u32>>) {
-    for e in events {
+    for e in events.iter_mut().filter(|e| letters_may_cancel(e)) {
         let by_letter = e
             .uid
             .as_ref()
@@ -1324,6 +1331,25 @@ mod tests {
                 ("said", true)
             ]
         );
+    }
+
+    /// A cancellation asked by the `UID` of one meeting of the mailbox leaves the organizer's own
+    /// with that `UID` as its server says.
+    #[test]
+    fn a_cancellation_by_letter_leaves_the_organizer_s_meeting_alone() {
+        let mut events = [
+            Event {
+                mine: Mine::Organizer,
+                ..with_uid("a", "mine", Some("one@x"), false)
+            },
+            Event {
+                mine: Mine::Unanswered,
+                ..with_uid("a", "theirs", Some("one@x"), false)
+            },
+        ];
+        let cancelled = HashMap::from([("a".to_owned(), HashMap::from([("one@x".to_owned(), 0)]))]);
+        mark_cancelled(&mut events, &cancelled);
+        assert_eq!(marks(&events), [("mine", false), ("theirs", true)]);
     }
 
     /// A re-invitation after the cancellation may have gone to Trash with its body.

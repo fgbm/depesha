@@ -223,11 +223,12 @@ fn answered(status: &u16) -> &'static str {
     }
 }
 
-// Zero-width and bidi marks: they hide or turn round the words around them on the screen.
+// Zero-width marks and all of Unicode `Bidi_Control`: they hide or turn round the words around them
+// on the screen.
 fn invisible(c: char) -> bool {
     matches!(
         c,
-        '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2069}' | '\u{FEFF}'
+        '\u{061C}' | '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2069}' | '\u{FEFF}'
     )
 }
 
@@ -355,9 +356,9 @@ mod tests {
     fn the_reason_loses_its_invisible_marks() {
         let body = |message: &str| serde_json::json!({ "error": { "message": message } }).to_string();
         assert_eq!(
-            reason(&body("Calendar\u{200B} access\u{202E} denied\u{FEFF}.\u{2066}")).as_deref(),
+            reason(&body("Calendar\u{200B} acc\u{061C}ess\u{202E} denied\u{FEFF}.\u{2066}")).as_deref(),
             Some("Calendar access denied.")
         );
-        assert_eq!(reason(&body("\u{200F}\u{2060}")), None);
+        assert_eq!(reason(&body("\u{200F}\u{2060}\u{061C}")), None);
     }
 }

@@ -524,6 +524,51 @@ fn a_meeting_keeps_its_sequence_and_one_without_has_none() {
     assert_eq!(versions, [(Some("u1"), Some(3)), (Some("u2"), None)]);
 }
 
+/// Google numbers a moved occurrence on its own, while a letter that cancels the repeat carries the
+/// repeat's version.
+#[test]
+fn a_moved_occurrence_carries_the_version_of_its_repeat_and_one_alone_its_own() {
+    let text = object(
+        MOSCOW,
+        &[
+            &[
+                "UID:u1",
+                "SEQUENCE:1",
+                "DTSTART;TZID=Russian Standard Time:20261102T100000",
+                "DTEND;TZID=Russian Standard Time:20261102T110000",
+                "RRULE:FREQ=WEEKLY;COUNT=2",
+            ],
+            &[
+                "UID:u1",
+                "SEQUENCE:3",
+                "RECURRENCE-ID;TZID=Russian Standard Time:20261109T100000",
+                "DTSTART;TZID=Russian Standard Time:20261110T100000",
+                "DTEND;TZID=Russian Standard Time:20261110T110000",
+            ],
+            &[
+                "UID:u2",
+                "SEQUENCE:3",
+                "RECURRENCE-ID;TZID=Russian Standard Time:20261111T100000",
+                "DTSTART;TZID=Russian Standard Time:20261112T100000",
+                "DTEND;TZID=Russian Standard Time:20261112T110000",
+            ],
+        ],
+    );
+    let found = events(&text, utc(2026, 11, 1), utc(2026, 11, 20));
+    let versions: Vec<(String, Option<u32>)> = starts(&found)
+        .into_iter()
+        .zip(found.iter().map(|e| e.sequence))
+        .collect();
+    assert_eq!(
+        versions,
+        [
+            ("20261102 10:00".to_owned(), Some(1)),
+            ("20261110 10:00".to_owned(), Some(1)),
+            ("20261112 10:00".to_owned(), Some(3))
+        ]
+    );
+}
+
 #[test]
 fn a_cancelled_occurrence_stays_and_says_it_is_cancelled() {
     let text = moved(&[&[

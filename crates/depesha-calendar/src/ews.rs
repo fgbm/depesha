@@ -14,7 +14,7 @@ use crate::{Event, Mine};
 // Exactly: `IPF.Appointment.Birthday` and the like are calendars of other kinds.
 const CALENDAR_CLASS: &str = "IPF.Appointment";
 
-const FIELDS: [&str; 11] = [
+const FIELDS: [&str; 10] = [
     "item:Subject",
     "calendar:Start",
     "calendar:End",
@@ -25,8 +25,12 @@ const FIELDS: [&str; 11] = [
     "calendar:IsCancelled",
     "calendar:AppointmentState",
     "calendar:UID",
-    "calendar:AppointmentSequenceNumber",
 ];
+
+// PidLidAppointmentSequence (MS-OXPROPS, LID 0x8201, PtypInteger32): the meeting's version. Asked
+// as an extended property: `calendar:AppointmentSequenceNumber` is not findable, and Exchange may
+// refuse a `FindItem` asking it.
+const SEQUENCE_ID: u32 = 0x8201;
 
 // The cancelled bit of `AppointmentState`, a bit set (MS-OXOCAL `asfCanceled`). Exchange may set
 // it on a meeting whose `IsCancelled` stays false.
@@ -128,9 +132,12 @@ fn find_body(calendar: &str, from: DateTime<Utc>, to: DateTime<Utc>) -> String {
         .iter()
         .map(|uri| format!(r#"<t:FieldURI FieldURI="{uri}"/>"#))
         .collect();
+    let sequence = format!(
+        r#"<t:ExtendedFieldURI DistinguishedPropertySetId="Appointment" PropertyId="{SEQUENCE_ID}" PropertyType="Integer"/>"#
+    );
     let time = "%Y-%m-%dT%H:%M:%SZ";
     format!(
-        r#"<m:FindItem Traversal="Shallow"><m:ItemShape><t:BaseShape>IdOnly</t:BaseShape><t:AdditionalProperties>{fields}</t:AdditionalProperties></m:ItemShape><m:CalendarView StartDate="{}" EndDate="{}"/><m:ParentFolderIds><t:FolderId Id="{}"/></m:ParentFolderIds></m:FindItem>"#,
+        r#"<m:FindItem Traversal="Shallow"><m:ItemShape><t:BaseShape>IdOnly</t:BaseShape><t:AdditionalProperties>{fields}{sequence}</t:AdditionalProperties></m:ItemShape><m:CalendarView StartDate="{}" EndDate="{}"/><m:ParentFolderIds><t:FolderId Id="{}"/></m:ParentFolderIds></m:FindItem>"#,
         from.format(time),
         to.format(time),
         escape(calendar),
@@ -164,8 +171,20 @@ fn event(it: Node<'_, '_>, account_id: &str, calendar: &str) -> Option<Event> {
                 .and_then(|s| s.trim().parse::<u32>().ok())
                 .is_some_and(|state| state & CANCELLED != 0),
         calendar: Some(calendar.to_owned()),
-        sequence: text(it, "AppointmentSequenceNumber").and_then(|s| s.trim().parse().ok()),
+        sequence: sequence(it),
     })
+}
+
+// Exchange gives an extended property back under the URI it was asked by.
+fn sequence(it: Node<'_, '_>) -> Option<u32> {
+    it.children()
+        .filter(|p| p.is_element() && p.tag_name().name() == "ExtendedProperty")
+        .find(|p| {
+            child(*p, "ExtendedFieldURI")
+                .and_then(|uri| uri.attribute("PropertyId"))
+                .is_some_and(|id| id.trim().parse() == Ok(SEQUENCE_ID))
+        })
+        .and_then(|p| text(p, "Value")?.trim().parse().ok())
 }
 
 // `xs:boolean`.

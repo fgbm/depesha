@@ -83,7 +83,7 @@ impl Object<'_> {
             .collect();
         if master.rule.is_none() && master.added.is_empty() {
             if !gone.contains(&first) {
-                self.push(master, self.href.to_owned(), first, length, events);
+                self.push(master, self.href.to_owned(), first, length, master.sequence, events);
             }
             return;
         }
@@ -107,7 +107,8 @@ impl Object<'_> {
         times.dedup();
         for at in times {
             if !gone.contains(&at) {
-                self.push(master, format!("{}#{}", self.href, key(at, base)), at, length, events);
+                let id = format!("{}#{}", self.href, key(at, base));
+                self.push(master, id, at, length, master.sequence, events);
             }
         }
     }
@@ -158,10 +159,22 @@ impl Object<'_> {
         let (Some(original), Some(start)) = (original, naive(&one.meeting.start)) else {
             return;
         };
-        self.push(one, format!("{}#{original}", self.href), start, length(one), events);
+        // Google numbers a moved occurrence on its own, but a letter about the repeat carries the
+        // repeat's version.
+        let sequence = master.map_or(one.sequence, |master| master.sequence);
+        let id = format!("{}#{original}", self.href);
+        self.push(one, id, start, length(one), sequence, events);
     }
 
-    fn push(&self, entry: &Entry, id: String, at: NaiveDateTime, length: TimeDelta, events: &mut Vec<Event>) {
+    fn push(
+        &self,
+        entry: &Entry,
+        id: String,
+        at: NaiveDateTime,
+        length: TimeDelta,
+        sequence: Option<u32>,
+        events: &mut Vec<Event>,
+    ) {
         let Some(end) = at.checked_add_signed(length) else {
             return;
         };
@@ -184,7 +197,7 @@ impl Object<'_> {
             mine: mine(m, self.me),
             cancelled: m.cancelled,
             calendar: None,
-            sequence: entry.sequence,
+            sequence,
         });
     }
 

@@ -265,6 +265,13 @@ fn meeting(id: &str, start: &str, end: &str, more: &str) -> String {
     )
 }
 
+/// An extended property of the appointment set as Exchange gives it back: the URI as asked.
+fn version(id: &str, n: u32) -> String {
+    format!(
+        r#"<t:ExtendedProperty><t:ExtendedFieldURI DistinguishedPropertySetId="Appointment" PropertyId="{id}" PropertyType="Integer"/><t:Value>{n}</t:Value></t:ExtendedProperty>"#
+    )
+}
+
 fn organizer(name: &str, email: &str, routing: &str) -> String {
     format!(
         "<t:Organizer><t:Mailbox><t:Name>{name}</t:Name><t:EmailAddress>{email}</t:EmailAddress><t:RoutingType>{routing}</t:RoutingType></t:Mailbox></t:Organizer>"
@@ -324,9 +331,22 @@ async fn asks_the_calendar_for_exactly_the_window_in_utc() {
             "calendar:IsCancelled",
             "calendar:AppointmentState",
             "calendar:UID",
-            "calendar:AppointmentSequenceNumber",
         ]
     );
+    // `AppointmentSequenceNumber` is not findable: Exchange may refuse a `FindItem` asking it.
+    assert!(!request.contains("AppointmentSequenceNumber"), "{request}");
+    let extended: Vec<_> = doc
+        .descendants()
+        .filter(|n| n.tag_name().name() == "ExtendedFieldURI")
+        .map(|n| {
+            (
+                n.attribute("DistinguishedPropertySetId"),
+                n.attribute("PropertyId"),
+                n.attribute("PropertyType"),
+            )
+        })
+        .collect();
+    assert_eq!(extended, [(Some("Appointment"), Some("33281"), Some("Integer"))]);
     assert!(el(&doc, "Restriction").is_none() && el(&doc, "IndexedPageItemView").is_none());
 }
 
@@ -337,7 +357,8 @@ async fn a_meeting_parses_into_an_event() {
         "2026-12-09T07:00:00Z",
         "2026-12-09T08:30:00Z",
         &format!(
-            "<t:Subject>Планёрка &amp; итоги</t:Subject><t:UID>040000008200E00074C5B7101A82E008</t:UID><t:IsAllDayEvent>false</t:IsAllDayEvent><t:Location>Переговорная 3</t:Location><t:IsCancelled>false</t:IsCancelled><t:MyResponseType>Accept</t:MyResponseType><t:AppointmentSequenceNumber>2</t:AppointmentSequenceNumber>{}",
+            "<t:Subject>Планёрка &amp; итоги</t:Subject><t:UID>040000008200E00074C5B7101A82E008</t:UID><t:IsAllDayEvent>false</t:IsAllDayEvent><t:Location>Переговорная 3</t:Location><t:IsCancelled>false</t:IsCancelled><t:MyResponseType>Accept</t:MyResponseType>{}{}",
+            version("33281", 2),
             organizer("Анна Петрова", "anna@corp.example", "SMTP")
         ),
     );
@@ -433,6 +454,30 @@ async fn a_meeting_is_cancelled_by_either_flag() {
             ("AAMk4".to_owned(), true),
             ("AAMk5".to_owned(), false),
             ("AAMk6".to_owned(), true)
+        ]
+    );
+}
+
+#[tokio::test]
+async fn the_version_is_the_appointment_sequence_property() {
+    let items = [
+        ("asked", version("33281", 2)),
+        ("bare", String::new()),
+        ("other", version("33285", 7)),
+    ]
+    .map(|(id, more)| meeting(id, "2026-12-10T12:00:00Z", "2026-12-10T13:00:00Z", &more))
+    .concat();
+    let versions: Vec<(String, Option<u32>)> = events_of(&items)
+        .await
+        .into_iter()
+        .map(|e| (e.id, e.sequence))
+        .collect();
+    assert_eq!(
+        versions,
+        [
+            ("asked".to_owned(), Some(2)),
+            ("bare".to_owned(), None),
+            ("other".to_owned(), None)
         ]
     );
 }
