@@ -396,7 +396,7 @@ mod tests {
         };
         let clients = [
             client("old", r#""level":"read","#),
-            client("unknown", r#""rights":["read","send"],"#),
+            client("unknown", r#""rights":["read","teleport"],"#),
             client("bare", ""),
             client("new", r#""rights":["read","drafts"],"#),
         ]
