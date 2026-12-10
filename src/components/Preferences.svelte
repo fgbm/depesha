@@ -168,6 +168,9 @@
 
   const CONTROL = "input:not([type=radio]), input:checked, button:not(:disabled), select, textarea";
 
+  // The window going ends the wait for a plugin's group, so its watch and timer do not outlive it.
+  const gone = new AbortController();
+
   /** The first control of a plugin's group, else its first stop; a group still loading its code is watched for up to 2 s. */
   function stopIn(group: HTMLElement): Promise<HTMLElement | null> {
     const find = () => group.querySelector<HTMLElement>(CONTROL) ?? group.querySelector<HTMLElement>("[tabindex='0']");
@@ -175,12 +178,16 @@
       const end = () => {
         watch.disconnect();
         clearTimeout(timer);
-        done(find());
+        gone.signal.removeEventListener("abort", end);
+        done(gone.signal.aborted ? null : find());
       };
       const watch = new MutationObserver(() => find() && end());
       const timer = setTimeout(end, 2000);
-      if (find()) end();
-      else watch.observe(group, { childList: true, subtree: true });
+      if (find() || gone.signal.aborted) end();
+      else {
+        watch.observe(group, { childList: true, subtree: true });
+        gone.signal.addEventListener("abort", end);
+      }
     });
   }
 
@@ -392,7 +399,10 @@
       app.ui.settingsSection = null;
       void reveal(at);
     } else if (!openedAtRow) void tick().then(() => searchInput?.focus());
-    return back;
+    return () => {
+      gone.abort();
+      back();
+    };
   });
 </script>
 

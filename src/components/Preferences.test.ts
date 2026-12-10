@@ -494,6 +494,62 @@ describe("a plugin's own page opened by the plugin (ctx.ui.openSettings)", () =>
   });
 });
 
+describe("the wait for a plugin's group that draws its control later", () => {
+  pluginGroups();
+  afterEach(() => {
+    registry.removeOwner("calendar");
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  const grp = () => target.querySelector<HTMLElement>("section[data-plugin='calendar']")!;
+  const entry = () => target.querySelector<HTMLElement>(".tab[data-page='plugin:calendar']");
+
+  /** Opens the calendar's page from a button under the window; its group draws a button after `control` ms, or never. */
+  async function openLate(control?: number) {
+    vi.useFakeTimers();
+    const observe = vi.spyOn(MutationObserver.prototype, "observe");
+    const disconnect = vi.spyOn(MutationObserver.prototype, "disconnect");
+    const under = document.createElement("button");
+    document.body.append(under);
+    under.focus();
+    put("calendar", "Календари ящиков", undefined, control);
+    app.ui.settingsSection = "plugin:calendar";
+    open("plugin:calendar");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(document.activeElement).toBe(entry());
+    const watch = observe.mock.contexts[observe.mock.calls.findIndex(([node]) => node === grp())];
+    expect(watch).toBeDefined();
+    return { disconnected: () => disconnect.mock.contexts.includes(watch) };
+  }
+
+  it("leaves the focus where the user moved it meanwhile", async () => {
+    const { disconnected } = await openLate(300);
+    const search = target.querySelector<HTMLInputElement>(".psearch input")!;
+    search.focus();
+    await vi.advanceTimersByTimeAsync(300);
+    expect(grp().querySelector("button")).not.toBeNull();
+    expect(disconnected()).toBe(true);
+    expect(document.activeElement).toBe(search);
+  });
+
+  it("gives up after 2 s on a group that draws no control, the focus staying on the menu entry", async () => {
+    const { disconnected } = await openLate();
+    await vi.advanceTimersByTimeAsync(1999);
+    expect(disconnected()).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(disconnected()).toBe(true);
+    expect(document.activeElement).toBe(entry());
+  });
+
+  it("ends the wait when the window goes, not 2 s later", async () => {
+    const { disconnected } = await openLate(300);
+    unmount(view!);
+    view = null;
+    expect(disconnected()).toBe(true);
+  });
+});
+
 const mailbox = (id: string, label: string, email: string, color: string) =>
   ({ id, label, email, color, display_name: "Анна", username: email, imap: { host: "i", port: 993, security: "tls" }, smtp: { host: "s", port: 465, security: "tls" }, save_sent_copy: true, status: null }) as unknown as AccountView;
 const mailboxes = [mailbox("a", "Работа", "anna@example.org", "#3f7fca"), mailbox("b", "Личный", "anna.k@mail.example", "")];

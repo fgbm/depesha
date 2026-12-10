@@ -79,6 +79,16 @@ describe("the calendar plugin", () => {
     expect(pages[0].shown?.()).toBe(false);
   });
 
+  it("is there while only a Google mailbox's calendar is connected, and not while it waits for the consent", async () => {
+    const pages: Page[] = [];
+    const google = (state: Status["state"]): Status => ({ account_id: "y", kind: "google", state });
+    const { ctx, changed } = fakeContext({ page: (p: Page) => pages.push(p) }, [google("needs_access")]);
+    await activate(ctx);
+    expect(pages[0].shown?.()).toBe(false);
+    await changed([google("ready")]);
+    expect(pages[0].shown?.()).toBe(true);
+  });
+
   it("adds a line to the card of a timed meeting still to come while a mailbox's calendar is connected", async () => {
     const notes: Note[] = [];
     const { ctx, changed } = fakeContext({ meetingNote: (n: Note) => notes.push(n) }, [yandex("needs_password")]);

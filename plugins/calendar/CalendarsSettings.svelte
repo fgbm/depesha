@@ -1,7 +1,7 @@
 <script lang="ts">
-  import { onDestroy } from "svelte";
+  import { onDestroy, tick } from "svelte";
   import type { PluginContext } from "@depesha/plugin-api";
-  import { calendarConnect, calendarList, type CalendarOf } from "./events";
+  import { calendarAllow, calendarConnect, calendarList, oauthCancel, type CalendarOf, type Kind } from "./events";
   import { shade } from "./map";
   import { ready, waiting } from "./status.svelte";
   import { BOXES } from "./strings";
@@ -12,12 +12,21 @@
 
   type Fault = { kind: string; message: string };
 
+  // The backend gives a cancel, a refusal in the browser and the ten minutes run out the kind
+  // `auth`, as any refused login. Only their words tell them apart, in either language; the test
+  // `the_phrases_of_the_core_read_as_they_always_did` in src-tauri/src/localize.rs keeps them. The
+  // first two are the user's own choice and need no word.
+  const CHOSEN = ["вход отменён", "sign-in cancelled", "доступ не разрешён", "access was not granted"];
+  const TIMED_OUT = ["браузер не вернулся за десять минут", "did not come back in ten minutes"];
+  const said = (f: Fault, words: string[]) => f.kind === "auth" && words.some((w) => f.message.includes(w));
+
   // The passwords typed live here only: never in the settings, never in a log.
   let typed = $state<Record<string, string>>({});
   let busy = $state<Record<string, boolean>>({});
   let faults = $state<Record<string, Fault | null>>({});
   let lists = $state<Record<string, CalendarOf[] | Fault>>({});
   const rowOf: Record<string, HTMLElement | null> = {};
+  const cancelOf: Record<string, HTMLElement | null> = {};
   const asked = new Set<string>();
 
   onDestroy(() => (typed = {}));
@@ -36,10 +45,11 @@
     return { kind: f?.kind ?? "other", message: f?.message ?? String(e) };
   };
 
-  // A check under way brings the list with its answer.
+  // A check or a consent under way brings the list with its answer. A failure said on the row
+  // stands in for the list: asked again, it would only fail again.
   $effect(() => {
     for (const { id, status } of rows) {
-      if (status.kind !== "yandex" || status.state !== "ready" || busy[id] || lists[id] || asked.has(id)) continue;
+      if (status.kind === "exchange" || status.state !== "ready" || busy[id] || lists[id] || faults[id] || asked.has(id)) continue;
       asked.add(id);
       calendarList(ctx, id).then(
         (list) => (lists[id] = list),
@@ -73,18 +83,60 @@
     }
   }
 
+  // A Google mailbox's calendar is allowed on Google's page in the browser. A token kept before a
+  // failure turns the row ready meanwhile, and the failure is said there.
+  async function allow(id: string) {
+    if (busy[id]) return;
+    busy[id] = true;
+    faults[id] = null;
+    await tick();
+    cancelOf[id]?.focus();
+    try {
+      lists[id] = await calendarAllow(ctx, id);
+    } catch (e) {
+      const f = fault(e);
+      if (!said(f, CHOSEN)) faults[id] = f;
+    } finally {
+      // «Отмена» goes with the wait. The focus waits on the row, unless it was moved away meanwhile.
+      const lost = !document.activeElement || document.activeElement === document.body;
+      if (lost || rowOf[id]?.contains(document.activeElement)) rowOf[id]?.focus();
+      busy[id] = false;
+    }
+  }
+
+  const cancel = () => oauthCancel(ctx).catch((e: unknown) => ctx.fail(e));
+
+  function wording(kind: Kind, f: Fault): string {
+    if (kind === "yandex") return f.kind === "auth" ? ctx.t(BOXES.wrong) : ctx.t(BOXES.failed, { message: f.message });
+    if (said(f, TIMED_OUT)) return ctx.t(BOXES.timedOut);
+    return f.kind === "bad-request" ? f.message : ctx.t(BOXES.notAllowed, { message: f.message });
+  }
+
   function show(id: string, href: string, on: boolean) {
     const all = ctx.settings.get<Record<string, string[]>>("hidden", {});
     const rest = (all[id] ?? []).filter((h) => h !== href);
     ctx.settings.set("hidden", { ...all, [id]: on ? rest : [...rest, href] });
   }
 
-  // A row holds either the field or the ticks.
-  function onRowKey(e: KeyboardEvent & { currentTarget: HTMLElement }) {
+  type Row = (typeof rows)[number];
+  const asking = (r: Row) => r.status.kind === "google" && r.status.state !== "ready" && !!busy[r.id];
+
+  // A row holds the field, the ticks or the button that asks Google.
+  function onRowKey(e: KeyboardEvent & { currentTarget: HTMLElement }, r: Row) {
+    if (e.isComposing) return;
+    if (e.key === "Escape" && asking(r)) {
+      // Esc closes the settings window; while Google is asked it only stops the wait.
+      e.preventDefault();
+      e.stopPropagation();
+      void cancel();
+      return;
+    }
+    if (e.key !== "Enter" || e.target !== e.currentTarget) return;
     const into = e.currentTarget.querySelector("input");
-    if (e.key !== "Enter" || e.target !== e.currentTarget || !into) return;
+    if (into) into.focus();
+    else if (r.status.kind === "google" && r.status.state !== "ready") void allow(r.id);
+    else return;
     e.preventDefault();
-    into.focus();
   }
 
   function onFieldKey(e: KeyboardEvent, id: string) {
@@ -108,7 +160,7 @@
     {@const failed = faults[r.id]}
     <!-- A row is a stop of the keyboard, as a row of the settings is; Enter goes into it. -->
     <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
-    <div class="rw" role="group" aria-label={r.name} tabindex="0" bind:this={rowOf[r.id]} onkeydown={onRowKey}>
+    <div class="rw" role="group" aria-label={r.name} tabindex="0" bind:this={rowOf[r.id]} onkeydown={(e) => onRowKey(e, r)}>
       <div class="lab">
         <div class="t"><span class="dot" style:--c={color}></span>{r.name}</div>
         <div class="h">{r.email}{r.status.kind === "exchange" ? " · Exchange" : ""}</div>
@@ -123,9 +175,27 @@
                 <span class="dot" style:--c={shade(color, i)}></span>{c.name}
               </label>
             {/each}
+          {:else if failed}
+            <div class="h warn" role="alert">{wording(r.status.kind, failed)}</div>
           {:else if list}
             <span class="h">{ctx.t(BOXES.listFailed, { message: list.message })}</span>
           {/if}
+        {:else if asking(r)}
+          <div class="line" aria-busy="true">
+            <span class="sm">{ctx.t(BOXES.waiting)}</span>
+            <button class="link" type="button" bind:this={cancelOf[r.id]} onclick={cancel}>{ctx.t(BOXES.cancel)}</button>
+          </div>
+        {:else if r.status.kind === "google"}
+          <span class="state warn">{ctx.t(BOXES.needsAccess)}</span>
+          <div class="line">
+            <button class="btn" type="button" onclick={() => allow(r.id)}>{ctx.t(BOXES.allow)}</button>
+          </div>
+          {#if failed}
+            <div class="h warn" role="alert">{wording(r.status.kind, failed)}</div>
+          {:else if r.status.state === "refused"}
+            <div class="h warn">{ctx.t(BOXES.revoked)}</div>
+          {/if}
+          <span class="sm">{ctx.t(BOXES.inBrowser)}</span>
         {:else}
           <span class="state warn">{ctx.t(BOXES.needsPassword)}</span>
           <div class="line">
@@ -143,11 +213,11 @@
             </button>
           </div>
           {#if failed}
-            <div class="h warn" role="alert">{failed.kind === "auth" ? ctx.t(BOXES.wrong) : ctx.t(BOXES.failed, { message: failed.message })}</div>
+            <div class="h warn" role="alert">{wording(r.status.kind, failed)}</div>
           {:else if r.status.state === "refused"}
             <div class="h warn">{ctx.t(BOXES.refused)}</div>
           {/if}
-          <button class="how" type="button" onclick={() => ctx.openLink(APP_PASSWORDS)}>{ctx.t(BOXES.how)}</button>
+          <button class="link" type="button" onclick={() => ctx.openLink(APP_PASSWORDS)}>{ctx.t(BOXES.how)}</button>
         {/if}
       </div>
     </div>
@@ -194,6 +264,12 @@
 
   .h.warn {
     color: var(--warn);
+  }
+
+  .sm {
+    font-size: 12px;
+    line-height: 1.45;
+    color: var(--muted);
   }
 
   .c {
@@ -254,14 +330,14 @@
     gap: 8px;
   }
 
-  .how {
+  .link {
     padding: 0;
     border: none;
     background: none;
     color: var(--link);
   }
 
-  .how:focus-visible {
+  .link:focus-visible {
     outline: 2px solid color-mix(in srgb, var(--accent-text) 55%, transparent);
     outline-offset: 2px;
   }

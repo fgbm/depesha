@@ -11,8 +11,9 @@ const BOXES = [
   { id: "w", email: "me@work.example", display_name: "", label: "Работа" },
   { id: "y", email: "ivan@yandex.ru", display_name: "", label: "Яндекс" },
   { id: "z", email: "ivan@ya.ru", display_name: "", label: "" },
+  { id: "g", email: "anna@gmail.com", display_name: "", label: "Gmail" },
 ];
-const COLORS: Record<string, string> = { w: "#3f7cc4", y: "#c77d1a", z: "#4a9a6a" };
+const COLORS: Record<string, string> = { w: "#3f7cc4", y: "#c77d1a", z: "#4a9a6a", g: "#8a5cc4" };
 
 let shown: ReturnType<typeof mount> | undefined;
 let target: HTMLElement;
@@ -59,6 +60,12 @@ describe("the quiet line of the mailboxes not connected (decision 1.1 А)", () =
     await draw([status("w", "ready", "exchange"), status("y", "needs_password")]);
     expect(text()).toBe("Не подключён календарь ящика Яндекс.");
     expect(dots()).toEqual(["#c77d1a"]);
+  });
+
+  it("names a Google mailbox whose calendar waits for the user's consent", async () => {
+    await draw([status("w", "ready", "exchange"), status("g", "needs_access", "google")]);
+    expect(text()).toBe("Не подключён календарь ящика Gmail.");
+    expect(dots()).toEqual(["#8a5cc4"]);
   });
 
   it("lists several in the plural, a mailbox without a label by its address", async () => {

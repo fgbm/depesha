@@ -3,8 +3,8 @@
 export const SHELL = {
   name: { en: "Calendar", ru: "Календарь" },
   about: {
-    en: "Your mailboxes' meetings in a week grid: Exchange and Yandex.",
-    ru: "Встречи ваших ящиков в сетке недели: Exchange и Яндекс.",
+    en: "Meetings of your Exchange, Yandex and Google mailboxes in a week grid, a reminder before each, and in an invitation what else is on at that time.",
+    ru: "Встречи ваших ящиков Exchange, Яндекса и Google в сетке недели, напоминание перед каждой, а в приглашении — что ещё стоит на это время.",
   },
   broken: { en: "The calendar did not load: {message}", ru: "Календарь не загрузился: {message}" },
   calendars: { en: "Mailbox calendars", ru: "Календари ящиков" },

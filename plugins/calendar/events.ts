@@ -70,10 +70,13 @@ export interface Span {
   calendars: CalendarOf[];
 }
 
-export type Kind = "exchange" | "yandex";
+export type Kind = "exchange" | "yandex" | "google";
 
-/** `refused`: the server refused the app password the last time it was used. */
-export type State = "ready" | "needs_password" | "refused";
+/**
+ * `needs_access`: a Google mailbox whose calendar the user has not allowed. `refused`: the server
+ * refused the app password or the calendar's token the last time it was used.
+ */
+export type State = "ready" | "needs_password" | "needs_access" | "refused";
 
 export interface Status {
   account_id: string;
@@ -99,4 +102,15 @@ export function calendarConnect(ctx: PluginContext, accountId: string, password:
 /** None for Exchange; a Yandex mailbox without its password is a `bad-request`. */
 export function calendarList(ctx: PluginContext, accountId: string): Promise<CalendarOf[]> {
   return ctx.backend<CalendarOf[]>("calendar_list", { accountId });
+}
+
+// Google's consent page in the browser for a Google mailbox's calendar, then its calendars. It
+// waits up to ten minutes, and is allowed in the main window only.
+export function calendarAllow(ctx: PluginContext, accountId: string): Promise<CalendarOf[]> {
+  return ctx.backend<CalendarOf[]>("calendar_allow", { accountId });
+}
+
+// Ends every wait for the browser, the wizard's sign-in too.
+export function oauthCancel(ctx: PluginContext): Promise<void> {
+  return ctx.backend<void>("oauth_cancel");
 }
