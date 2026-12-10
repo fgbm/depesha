@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onDestroy, tick } from "svelte";
-  import type { PluginContext } from "@depesha/plugin-api";
+  import type { PluginContext, Text } from "@depesha/plugin-api";
   import SendLetter from "./SendLetter.svelte";
   import { mailboxName } from "./journal";
   import { mcp, sendDelay, type Question } from "./state.svelte";
@@ -30,10 +30,15 @@
   const blocked = $derived(q?.kind === "send_draft" && loaded !== q.id);
   const subject = (s: string) => s || ctx.t(S.noSubject);
 
+  // The main button where it names the action; elsewhere «Разрешить».
+  const YES: Partial<Record<Question["kind"], Text>> = { remove_mailbox: S.removeMailbox, change_sign_in: S.changeSignIn };
+  const SIGN_IN_PART = { imap: S.signInImap, smtp: S.signInSmtp, exchange: S.signInExchange, username: S.signInLogin };
+
   function title(ask: Question): string {
     if (ask.kind === "send_draft") return ctx.t(S.askSend, { client: ask.client });
     if (ask.kind === "delete_forever") return ctx.t(S.askForever, { client: ask.client, count: ctx.plural(ask.count, S.letters) });
     if (ask.kind === "remove_mailbox") return ctx.t(S.askRemove, { client: ask.client, email: ask.email });
+    if (ask.kind === "change_sign_in") return ctx.t(S.askSignIn, { client: ask.client, email: ask.email });
     if (ask.count === 1) return ctx.t(S.askDraft, { client: ask.client, subject: subject(ask.subjects[0] ?? "") });
     return ctx.t(S.askDrafts, { client: ask.client, count: ask.count });
   }
@@ -53,7 +58,8 @@
   function note(ask: Question): string {
     if (ask.kind === "send_draft") return ctx.t(S.askSendWaits, { client: ask.client, secs: sendDelay(ctx) });
     if (ask.kind === "delete_drafts") return ctx.t(S.askWaits, { client: ask.client });
-    if (ask.kind === "remove_mailbox") return ctx.t(S.askRemoveNote);
+    if (ask.kind === "remove_mailbox") return ctx.t(S.askRemoveNote, { client: ask.client });
+    if (ask.kind === "change_sign_in") return ctx.t(S.askSignInNote, { client: ask.client });
     return ctx.t(ask.count === 1 ? S.askForeverWaitsOne : S.askForeverWaits, { client: ask.client });
   }
 
@@ -61,7 +67,8 @@
   function described(ask: Question): string {
     if (ask.kind === "delete_forever") return "mcp-ask-where mcp-ask-letters mcp-ask-note";
     if (ask.kind === "send_draft") return "mcp-ask-letter mcp-ask-note";
-    if (ask.kind === "remove_mailbox" && ask.outbox > 0) return "mcp-ask-note mcp-ask-outbox";
+    if (ask.kind === "remove_mailbox" && ask.outbox > 0) return "mcp-ask-outbox mcp-ask-note";
+    if (ask.kind === "change_sign_in") return "mcp-ask-changes mcp-ask-note";
     return "mcp-ask-note";
   }
 
@@ -160,20 +167,25 @@
         </ul>
       {:else if q.kind === "send_draft"}
         {#key q.id}<SendLetter {ctx} ask={q} from={mailbox(q.account_id)} onready={ready} bind:box={letter} />{/key}
+      {:else if q.kind === "change_sign_in"}
+        <ul id="mcp-ask-changes" class="items selectable">
+          {#each q.changes as c, i (i)}<li>{#if c.what === "password"}{ctx.t(S.signInPassword)}{:else}{ctx.t(SIGN_IN_PART[c.what])}: <bdi>{c.before}</bdi> → <bdi>{c.after}</bdi>{/if}</li>{/each}
+        </ul>
       {:else if q.kind === "delete_drafts" && q.count > 1}
         <ul class="items selectable">
           {#each q.subjects as s, i (i)}<li>{subject(s)}</li>{/each}
           {@render more(q.subjects.length, q.count)}
         </ul>
       {/if}
-      <p id="mcp-ask-note" class="note">{note(q)}</p>
+      <!-- The outbox line before the note: every question ends with the line that the agent waits. -->
       {#if q.kind === "remove_mailbox" && q.outbox > 0}
         <p id="mcp-ask-outbox" class="note">{ctx.t(q.outbox === 1 ? S.askRemoveOutboxOne : S.askRemoveOutbox, { count: ctx.plural(q.outbox, S.letters) })}</p>
       {/if}
+      <p id="mcp-ask-note" class="note">{note(q)}</p>
       <div class="buttons">
         <!-- aria-disabled, not disabled: a disabled button loses the focus, and it must stay on «Отклонить». -->
         <button class="btn" type="button" bind:this={decline} aria-disabled={busy || held} onclick={() => answer(false)}>{ctx.t(S.decline)}</button>
-        <button class="btn primary" type="button" bind:this={allow} aria-disabled={busy || held || blocked} onclick={() => answer(true)}>{ctx.t(q.kind === "remove_mailbox" ? S.removeMailbox : S.allow)}</button>
+        <button class="btn primary" type="button" bind:this={allow} aria-disabled={busy || held || blocked} onclick={() => answer(true)}>{ctx.t(YES[q.kind] ?? S.allow)}</button>
       </div>
     </div>
   </div>

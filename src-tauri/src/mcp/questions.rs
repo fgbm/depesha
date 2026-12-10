@@ -47,6 +47,22 @@ pub enum Question {
         // The letters of the mailbox waiting in the Outbox: they go with it.
         outbox: u32,
     },
+    /// Asked only when a server changes: a password or a login the server let in needs no yes.
+    ChangeSignIn {
+        account_id: String,
+        email: String,
+        changes: Vec<ChangeShown>,
+    },
+}
+
+/// A part of a sign-in as the question names it; a password has no value on either side.
+#[derive(Serialize, Clone, Debug, PartialEq, Eq)]
+pub struct ChangeShown {
+    /// `imap`, `smtp`, `exchange`, `username` or `password`.
+    pub what: &'static str,
+    /// A server as `host:port tls`, or the URL of Exchange.
+    pub before: String,
+    pub after: String,
 }
 
 /// A letter as the question names it.
@@ -113,6 +129,7 @@ impl Question {
             Self::DeleteForever { .. } => "delete_forever",
             Self::SendDraft { .. } => "send_draft",
             Self::RemoveMailbox { .. } => "remove_mailbox",
+            Self::ChangeSignIn { .. } => "change_sign_in",
         }
     }
 }
@@ -635,11 +652,17 @@ mod tests {
             email: "a@x.test".into(),
             outbox: 0,
         };
+        let signing = Question::ChangeSignIn {
+            account_id: "a".into(),
+            email: "a@x.test".into(),
+            changes: Vec::new(),
+        };
         for what in [
             Question::delete_drafts(rows),
             Question::delete_forever(rows),
             Question::send_draft(&row).unwrap(),
             removing,
+            signing,
         ] {
             assert_eq!(serde_json::to_value(&what).unwrap()["kind"], what.kind());
         }
@@ -699,6 +722,36 @@ mod tests {
             json!({
                 "id": 1, "client": "Codex", "kind": "remove_mailbox", "account_id": "a", "email": "a@x.test",
                 "outbox": 2, "at": 10, "until": 310
+            })
+        );
+    }
+
+    #[test]
+    fn a_question_about_a_sign_in_names_the_mailbox_and_each_change_without_the_password() {
+        let mut posed = Questions::default();
+        let shown = |what, before: &str, after: &str| ChangeShown {
+            what,
+            before: before.into(),
+            after: after.into(),
+        };
+        let what = Question::ChangeSignIn {
+            account_id: "a".into(),
+            email: "a@x.test".into(),
+            changes: vec![
+                shown("smtp", "smtp.x.test:465 tls", "smtp.y.test:587 starttls"),
+                shown("password", "", ""),
+            ],
+        };
+        posed.add(&agent("c1", "Codex"), what, 10, 310);
+        assert_eq!(
+            serde_json::to_value(&posed.listed()[0]).unwrap(),
+            json!({
+                "id": 1, "client": "Codex", "kind": "change_sign_in", "account_id": "a", "email": "a@x.test",
+                "changes": [
+                    { "what": "smtp", "before": "smtp.x.test:465 tls", "after": "smtp.y.test:587 starttls" },
+                    { "what": "password", "before": "", "after": "" }
+                ],
+                "at": 10, "until": 310
             })
         );
     }

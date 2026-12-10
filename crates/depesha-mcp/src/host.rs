@@ -78,9 +78,14 @@ pub trait Host: Send + Sync + 'static {
     /// Adds a mailbox that signs in with a password, only after its server lets it in, and gives it to the client;
     /// the error is a phrase for the agent.
     fn add_mailbox(&self, client: &Grant, new: NewMailbox) -> BoxFuture<Result<MailboxAdded, String>>;
-    /// Changes how a mailbox of the client signs in, only after its server lets it in; the error is a phrase for the
-    /// agent.
-    fn change_sign_in(&self, client: &Grant, change: SignInChange) -> BoxFuture<Result<(), String>>;
+    /// Changes how a mailbox of the client signs in, only after its server lets it in and, for a new server, after the
+    /// user's yes; answers whether the user was asked, and `cancelled` withdraws the question.
+    fn change_sign_in(
+        &self,
+        client: &Grant,
+        change: SignInChange,
+        cancelled: CancellationToken,
+    ) -> BoxFuture<Result<bool, NotDone>>;
     /// Takes a mailbox of the client out of Depesha as the window does, after the user's yes, and answers its address;
     /// `cancelled` withdraws the question.
     fn remove_mailbox(
@@ -158,30 +163,31 @@ pub enum NewServers {
     Found,
     /// IMAP and SMTP as the agent gave them, each with encryption.
     Given { imap: ServerConfig, smtp: ServerConfig },
-    /// Exchange Web Services, found from this host or URL, or by the address when `None`.
-    Exchange { server: Option<String> },
+    /// Exchange Web Services at this host or `https` URL; Depesha does not search for it with the password.
+    Exchange { server: String },
 }
 
-/// A mailbox that was added; the client has it at once.
+/// A mailbox that was added; the client has it at once, unless `given` is false.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MailboxAdded {
     pub account_id: String,
     pub address: String,
     pub exchange: bool,
+    pub given: bool,
 }
 
 /// A new sign-in for a mailbox of the client, with its values checked; `None` keeps a part as it is.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SignInChange {
     pub account_id: String,
-    /// Left out, Depesha tries the one in the keyring.
+    /// Left out, Depesha tries the one in the keyring, only on the servers it was saved for.
     pub password: Option<Password>,
     pub username: Option<String>,
     /// With encryption.
     pub imap: Option<ServerConfig>,
     /// With encryption.
     pub smtp: Option<ServerConfig>,
-    /// A host or URL an Exchange mailbox finds its server from again.
+    /// The host or `https` URL of an Exchange mailbox's server.
     pub exchange_server: Option<String>,
 }
 

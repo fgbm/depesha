@@ -35,6 +35,14 @@ const FOLDERS = [
 ];
 type Removing = Extract<Asked, { kind: "remove_mailbox" }>;
 const removing = (patch: Partial<Removing> = {}): Removing => ({ id: 1, client: "Codex", kind: "remove_mailbox", account_id: "a", email: "ivan@example.com", outbox: 0, at: 0, until: 300, ...patch });
+type Signing = Extract<Asked, { kind: "change_sign_in" }>;
+const CHANGES: Signing["changes"] = [
+  { what: "imap", before: "imap.example.com:993 tls", after: "mail.example.net:993 tls" },
+  { what: "smtp", before: "smtp.example.com:465 tls", after: "mail.example.net:587 starttls" },
+  { what: "username", before: "ivan@example.com", after: "ivan" },
+  { what: "password", before: "", after: "" },
+];
+const signing = (patch: Partial<Signing> = {}): Signing => ({ id: 1, client: "Codex", kind: "change_sign_in", account_id: "a", email: "ivan@example.com", changes: CHANGES, at: 0, until: 300, ...patch });
 type Sending = Extract<Asked, { kind: "send_draft" }>;
 const sending = (patch: Partial<Sending> = {}): Sending => ({ id: 1, client: "Claude Code", kind: "send_draft", account_id: "a", copy: { id: 9, message_id: "m9" }, at: 0, until: 300, ...patch });
 const DRAFT = {
@@ -205,15 +213,15 @@ describe("the question about removing a mailbox", () => {
   it("names the mailbox, says the mail on the server stays, and counts the letters of the Outbox", async () => {
     await show(removing());
     expect(dialog()!.querySelector("h3")?.textContent).toBe("Codex хочет удалить ящик ivan@example.com из Депеши");
-    expect(notes()).toEqual(["Письма на сервере останутся."]);
-    expect(described()).toEqual(["Письма на сервере останутся."]);
+    expect(notes()).toEqual(["Письма на сервере останутся. Codex ждёт ответа."]);
+    expect(described()).toEqual(["Письма на сервере останутся. Codex ждёт ответа."]);
     const lost = (outbox: number) => {
       mcp.view = state([removing({ id: outbox + 1, outbox })]);
       flushSync();
-      return notes()[1];
+      return notes()[0];
     };
     expect([1, 3, 5].map(lost)).toEqual(["В «Исходящих» 1 письмо — оно пропадёт.", "В «Исходящих» 3 письма — они пропадут.", "В «Исходящих» 5 писем — они пропадут."]);
-    expect(described()).toEqual(["Письма на сервере останутся.", "В «Исходящих» 5 писем — они пропадут."]);
+    expect(described()).toEqual(["В «Исходящих» 5 писем — они пропадут.", "Письма на сервере останутся. Codex ждёт ответа."]);
   });
 
   it("asks with «Удалить ящик» and keeps the keys and the focus of the other questions", async () => {
@@ -229,6 +237,51 @@ describe("the question about removing a mailbox", () => {
     key("Enter");
     await settle();
     expect(answers()).toEqual([{ id: 41, allow: true }]);
+    expect(document.activeElement).toBe(outside);
+  });
+});
+
+describe("the question about changing how a mailbox signs in", () => {
+  const lines = () => [...dialog()!.querySelectorAll("li")].map((li) => li.textContent);
+  const described = () => dialog()!.getAttribute("aria-describedby")!.split(" ").map((id) => document.getElementById(id)?.textContent);
+
+  it("names the mailbox and each change, the password without a value, and ends with the waiting line", async () => {
+    await show(signing());
+    expect(dialog()!.querySelector("h3")?.textContent).toBe("Codex хочет изменить вход в ящик ivan@example.com");
+    const shown = [
+      "Сервер IMAP: imap.example.com:993 tls → mail.example.net:993 tls",
+      "Сервер SMTP: smtp.example.com:465 tls → mail.example.net:587 starttls",
+      "Логин: ivan@example.com → ivan",
+      "Пароль: новый",
+    ];
+    expect(lines()).toEqual(shown);
+    const note = "Письма будут приходить и уходить через новый сервер. Codex ждёт ответа.";
+    expect(dialog()!.querySelector(".note")?.textContent).toBe(note);
+    expect(described()).toEqual([shown.join(""), note]);
+    mcp.view = state([signing({ id: 2, changes: [{ what: "exchange", before: "https://a.example.com/EWS/Exchange.asmx", after: "https://b.example.com/EWS/Exchange.asmx" }] })]);
+    flushSync();
+    expect(lines()).toEqual(["Сервер Exchange: https://a.example.com/EWS/Exchange.asmx → https://b.example.com/EWS/Exchange.asmx"]);
+  });
+
+  it("keeps each server and login in its own bdi", async () => {
+    await show(signing());
+    const isolated = [...dialog()!.querySelectorAll("li bdi")].map((b) => b.textContent);
+    expect(isolated).toEqual(["imap.example.com:993 tls", "mail.example.net:993 tls", "smtp.example.com:465 tls", "mail.example.net:587 starttls", "ivan@example.com", "ivan"]);
+  });
+
+  it("asks with «Изменить вход» and keeps the keys and the focus of the other questions", async () => {
+    await open(signing({ id: 51 }));
+    expect(focused()).toBe("Отклонить");
+    expect(button("Разрешить")).toBeUndefined();
+    key("Enter");
+    await settle();
+    expect(answers()).toEqual([]);
+    wait(HOLD);
+    key("Tab");
+    expect(focused()).toBe("Изменить вход");
+    key("Enter");
+    await settle();
+    expect(answers()).toEqual([{ id: 51, allow: true }]);
     expect(document.activeElement).toBe(outside);
   });
 });

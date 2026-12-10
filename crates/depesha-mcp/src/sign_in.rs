@@ -6,7 +6,8 @@ use rmcp::schemars::JsonSchema;
 use serde::Deserialize;
 
 use crate::{
-    host::{NewMailbox, NewServers, Password, SetNote, SignInChange},
+    changing::UNANSWERED,
+    host::{NewMailbox, NewServers, NotDone, Outcome, Password, SetNote, SignInChange},
     letters,
     mailboxes::{LABEL_MOST, NAME_MOST, bounded},
     reading::{Env, Out, text},
@@ -22,6 +23,8 @@ const HOST_MOST: usize = 253;
 const LOGIN_MOST: usize = 254;
 const SERVER_MOST: usize = 2048;
 const NO_SIGN_IN_FIELD: &str = "Give at least one of password, username, imap, smtp and exchange_server.";
+const NO_EXCHANGE_SERVER: &str = "Give exchange with server, like mail.example.org: Depesha does not search for the \
+                                  Exchange server with a password on an agent's behalf.";
 
 #[derive(Deserialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
@@ -37,7 +40,7 @@ pub struct ServerArgs {
 #[derive(Deserialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
 pub struct ExchangeArgs {
-    /// The host name or the URL of the Exchange server. Left out: Depesha finds it by the address.
+    /// The host name or the https URL of the Exchange server, like mail.example.org.
     pub server: Option<String>,
 }
 
@@ -58,7 +61,7 @@ pub struct AddMailboxArgs {
     pub imap: Option<ServerArgs>,
     /// The outgoing server; give it with imap.
     pub smtp: Option<ServerArgs>,
-    /// An Exchange mailbox, instead of imap and smtp.
+    /// An Exchange mailbox at the server given, instead of imap and smtp.
     pub exchange: Option<ExchangeArgs>,
 }
 
@@ -67,7 +70,8 @@ pub struct AddMailboxArgs {
 pub struct SignInArgs {
     /// The id, address or name of a mailbox from list_mailboxes. May be left out when you have one mailbox.
     pub mailbox: Option<String>,
-    /// A new password, or an app password. It is only typed in and never shown. Left out: the saved one is tried.
+    /// A new password, or an app password. It is only typed in and never shown. Left out: the saved one is tried,
+    /// only while the servers stay as they are.
     pub password: Option<Password>,
     /// The new login, when the server wants one other than the address.
     pub username: Option<String>,
@@ -75,7 +79,7 @@ pub struct SignInArgs {
     pub imap: Option<ServerArgs>,
     /// The new outgoing server, with its port and encryption.
     pub smtp: Option<ServerArgs>,
-    /// For an Exchange mailbox: the host name or the URL to find its server from again.
+    /// For an Exchange mailbox: the host name or the https URL of its server, like mail.example.org.
     pub exchange_server: Option<String>,
 }
 
@@ -124,18 +128,22 @@ fn server(args: &ServerArgs, name: &str, nothing: &str) -> Result<ServerConfig, 
     Ok(ServerConfig::new(host, args.port, security))
 }
 
-// `None` for an empty one.
+// `None` for an empty one. A URL is `https`, its scheme in lowercase as the app reads it.
 fn exchange_server(wanted: &str, name: &str, nothing: &str) -> Result<Option<String>, String> {
     let server = wanted.trim();
     if server.is_empty() {
         return Ok(None);
     }
+    let bad = || format!("{name} must be a host name or a URL, like mail.example.org. {nothing}");
     if server.chars().count() > SERVER_MOST || visible::line(server) != server || server.contains(char::is_whitespace) {
-        return Err(format!(
-            "{name} must be a host name or a URL, like mail.example.org. {nothing}"
-        ));
+        return Err(bad());
     }
-    Ok(Some(server.to_owned()))
+    match server.split_once("://") {
+        None => Ok(Some(server.to_owned())),
+        Some((scheme, rest)) if scheme.eq_ignore_ascii_case("https") => Ok(Some(format!("https://{rest}"))),
+        Some((scheme, _)) if scheme.eq_ignore_ascii_case("http") => Err(UNENCRYPTED.to_owned()),
+        Some(_) => Err(bad()),
+    }
 }
 
 // `None` for an empty one.
@@ -155,12 +163,13 @@ fn new_mailbox(args: AddMailboxArgs) -> Result<NewMailbox, String> {
             imap: server(imap, "imap", NOTHING_ADDED)?,
             smtp: server(smtp, "smtp", NOTHING_ADDED)?,
         },
-        (None, None, Some(exchange)) => NewServers::Exchange {
-            server: match exchange.server.as_deref() {
-                Some(wanted) => exchange_server(wanted, "exchange.server", NOTHING_ADDED)?,
-                None => None,
-            },
-        },
+        (None, None, Some(exchange)) => {
+            let wanted = exchange.server.as_deref().unwrap_or_default();
+            let server = exchange_server(wanted, "exchange.server", NOTHING_ADDED)?;
+            NewServers::Exchange {
+                server: server.ok_or_else(|| not_added(NO_EXCHANGE_SERVER))?,
+            }
+        }
         (_, _, Some(_)) => return Err(not_added("Give exchange or imap and smtp, not both.")),
         _ => return Err(not_added("Give both imap and smtp, or neither of them.")),
     };
@@ -233,6 +242,10 @@ fn added(address: &str, exchange: bool) -> String {
     )
 }
 
+fn not_given(address: &str) -> String {
+    format!("Added {address}, but it could not be given to you. Ask the person to give it to you in Depesha.")
+}
+
 fn signed_in(address: &str, fields: &[String]) -> String {
     format!(
         "Changed the sign-in of {address}: {}. Depesha connects with it now. It cannot be undone with undo.",
@@ -249,6 +262,9 @@ impl Env {
         self.note.set(SetNote::MailboxAdded {
             mailbox: address.clone(),
         });
+        if !done.given {
+            return text(not_given(&letters::field(&address)));
+        }
         text(added(&letters::field(&address), done.exchange))
     }
 
@@ -259,13 +275,34 @@ impl Env {
         self.note.mailbox(&account_id);
         change.account_id.clone_from(&account_id);
         let fields = change.fields();
-        self.host.change_sign_in(&self.grant, change).await?;
         let email = self.email_of(&account_id);
-        self.note.set(SetNote::MailboxSignIn {
-            mailbox: email.clone(),
-            fields: fields.clone(),
-        });
-        text(signed_in(&letters::field(&email), &fields))
+        let answer = self
+            .host
+            .change_sign_in(&self.grant, change, self.cancelled.clone())
+            .await;
+        let (outcome, why) = match answer {
+            Ok(asked) => {
+                if asked {
+                    self.note.outcome(Outcome::Allowed);
+                }
+                self.note.set(SetNote::MailboxSignIn {
+                    mailbox: email.clone(),
+                    fields: fields.clone(),
+                });
+                return text(signed_in(&letters::field(&email), &fields));
+            }
+            Err(NotDone::Refused(why)) => return Err(why),
+            Err(NotDone::Declined) => (
+                Outcome::Declined,
+                format!(
+                    "The user did not allow changing the sign-in of {}.",
+                    letters::field(&email)
+                ),
+            ),
+            Err(NotDone::Unanswered) => (Outcome::Unanswered, UNANSWERED.to_owned()),
+        };
+        self.note.outcome(outcome);
+        Err(not_changed(&why))
     }
 }
 
@@ -360,19 +397,14 @@ mod tests {
             ("Work", "Ivan", Some("ivan"))
         );
         assert!(matches!(new.servers, NewServers::Given { .. }));
-        for (server, kept) in [
-            (None, None),
-            (Some(" "), None),
-            (Some("mail.x.org"), Some("mail.x.org")),
-        ] {
-            let new = add(serde_json::json!({ "email": "a@x.org", "password": "p", "exchange": { "server": server } }));
-            assert_eq!(
-                new.unwrap().servers,
-                NewServers::Exchange {
-                    server: kept.map(str::to_owned)
-                }
-            );
-        }
+        let new =
+            add(serde_json::json!({ "email": "a@x.org", "password": "p", "exchange": { "server": "mail.x.org" } }));
+        assert_eq!(
+            new.unwrap().servers,
+            NewServers::Exchange {
+                server: "mail.x.org".into()
+            }
+        );
         let imap = serde_json::json!({ "host": "imap.x.org", "port": 993, "security": "tls" });
         for (value, refusal) in [
             (
@@ -392,12 +424,63 @@ mod tests {
                 "Give exchange or imap and smtp, not both. Nothing was added.",
             ),
             (
+                serde_json::json!({ "email": "a@x.org", "password": "p", "exchange": { "server": "http://mail.x.org" } }),
+                UNENCRYPTED,
+            ),
+            (
                 serde_json::json!({ "email": "a@x.org", "password": "p", "label": "x".repeat(61) }),
                 "label must be at most 60 characters. Nothing was added.",
             ),
         ] {
             assert_eq!(add(value.clone()), Err(refusal.to_owned()), "{value}");
         }
+    }
+
+    #[test]
+    fn an_exchange_mailbox_needs_its_server() {
+        let refusal = "Give exchange with server, like mail.example.org: Depesha does not search for the Exchange \
+                       server with a password on an agent's behalf. Nothing was added.";
+        for exchange in [
+            serde_json::json!({}),
+            serde_json::json!({ "server": null }),
+            serde_json::json!({ "server": " " }),
+        ] {
+            let new = add(serde_json::json!({ "email": "a@x.org", "password": "p", "exchange": exchange }));
+            assert_eq!(new, Err(refusal.to_owned()), "{exchange}");
+        }
+    }
+
+    #[test]
+    fn an_exchange_server_is_a_host_or_an_encrypted_url() {
+        for (wanted, kept) in [
+            (" mail.x.org ", "mail.x.org"),
+            (
+                "https://mail.x.org/EWS/Exchange.asmx",
+                "https://mail.x.org/EWS/Exchange.asmx",
+            ),
+            ("HTTPS://mail.x.org", "https://mail.x.org"),
+        ] {
+            assert_eq!(
+                exchange_server(wanted, "exchange_server", NOTHING_CHANGED),
+                Ok(Some(kept.to_owned())),
+                "{wanted}"
+            );
+        }
+        for plain in [
+            "http://mail.x.org",
+            "http://localhost:8080/EWS/Exchange.asmx",
+            "HTTP://127.0.0.1",
+        ] {
+            assert_eq!(
+                exchange_server(plain, "exchange.server", NOTHING_ADDED),
+                Err(UNENCRYPTED.to_owned()),
+                "{plain}"
+            );
+        }
+        assert_eq!(
+            exchange_server("ftp://mail.x.org", "exchange_server", NOTHING_CHANGED),
+            Err("exchange_server must be a host name or a URL, like mail.example.org. Nothing was changed.".to_owned())
+        );
     }
 
     #[test]
@@ -462,6 +545,10 @@ mod tests {
              undone with undo; remove_mailbox asks the person."
         );
         assert!(added("a@x.org", true).starts_with("Added a@x.org (Exchange). "));
+        assert_eq!(
+            not_given("a@x.org"),
+            "Added a@x.org, but it could not be given to you. Ask the person to give it to you in Depesha."
+        );
         assert_eq!(
             signed_in("a@x.org", &["password".into(), "imap".into()]),
             "Changed the sign-in of a@x.org: password, imap. Depesha connects with it now. It cannot be undone with \

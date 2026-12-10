@@ -441,8 +441,18 @@ impl Host for AppHost {
         Box::pin(sign_in::add_mailbox(self.app.clone(), client.clone(), new))
     }
 
-    fn change_sign_in(&self, client: &Grant, change: SignInChange) -> BoxFuture<Result<(), String>> {
-        Box::pin(sign_in::change_sign_in(self.app.clone(), client.clone(), change))
+    fn change_sign_in(
+        &self,
+        client: &Grant,
+        change: SignInChange,
+        cancelled: CancellationToken,
+    ) -> BoxFuture<Result<bool, NotDone>> {
+        Box::pin(sign_in::change_sign_in(
+            self.app.clone(),
+            client.clone(),
+            change,
+            cancelled,
+        ))
     }
 
     fn remove_mailbox(

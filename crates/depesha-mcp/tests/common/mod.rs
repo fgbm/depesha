@@ -109,8 +109,8 @@ pub struct Fake {
     pub mailbox_added: Mutex<Option<Result<MailboxAdded, String>>>,
     /// What `change_sign_in` was asked: the client, the change.
     pub sign_ins: Mutex<Vec<(String, SignInChange)>>,
-    /// The answer of `change_sign_in`; `None`: changed.
-    pub signed_in: Mutex<Option<Result<(), String>>>,
+    /// The answer of `change_sign_in`; `None`: changed without a question.
+    pub signed_in: Mutex<Option<Result<bool, NotDone>>>,
     /// What `remove_mailbox` was asked: the client, the mailbox.
     pub mailbox_removes: Mutex<Vec<(String, String)>>,
     /// The answer of `remove_mailbox`; `None`: removed, its address `<id>@example.org`.
@@ -662,13 +662,19 @@ impl Host for Fake {
                 account_id: "new-1".into(),
                 address: new.email.clone(),
                 exchange: matches!(new.servers, NewServers::Exchange { .. }),
+                given: true,
             })
         });
         self.mailbox_adds.lock().unwrap().push((client.client_id.clone(), new));
         Box::pin(async move { answer })
     }
-    fn change_sign_in(&self, client: &Grant, change: SignInChange) -> BoxFuture<Result<(), String>> {
-        let answer = self.signed_in.lock().unwrap().clone().unwrap_or(Ok(()));
+    fn change_sign_in(
+        &self,
+        client: &Grant,
+        change: SignInChange,
+        _cancelled: CancellationToken,
+    ) -> BoxFuture<Result<bool, NotDone>> {
+        let answer = self.signed_in.lock().unwrap().clone().unwrap_or(Ok(false));
         self.sign_ins.lock().unwrap().push((client.client_id.clone(), change));
         Box::pin(async move { answer })
     }

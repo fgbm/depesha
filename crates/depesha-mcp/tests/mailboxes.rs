@@ -5,7 +5,8 @@ mod common;
 use common::{Fake, NO_MAILBOX, call_stateless, json_of, start, tool};
 use depesha_core::account::{Security, ServerConfig};
 use depesha_mcp::{
-    MailboxChange, MailboxDone, NewServers, NotDone, Outcome, Server, SetNote, SignInChange, UNENCRYPTED, WaitingChange,
+    MailboxAdded, MailboxChange, MailboxDone, NewServers, NotDone, Outcome, Server, SetNote, SignInChange, UNENCRYPTED,
+    WaitingChange,
 };
 use serde_json::{Value, json};
 
@@ -396,6 +397,15 @@ async fn a_password_is_asked_as_text_and_the_servers_go_together() {
             json!({ "email": "new@example.org", "password": PASSWORD, "imap": imap("tls"), "exchange": {} }),
             "Give exchange or imap and smtp, not both. Nothing was added.",
         ),
+        (
+            json!({ "email": "new@example.org", "password": PASSWORD, "exchange": {} }),
+            "Give exchange with server, like mail.example.org: Depesha does not search for the Exchange server with \
+             a password on an agent's behalf. Nothing was added.",
+        ),
+        (
+            json!({ "email": "new@example.org", "password": PASSWORD, "exchange": { "server": "http://localhost" } }),
+            UNENCRYPTED,
+        ),
     ] {
         let said = add(&server, &arguments).await;
         assert!(said.error, "{arguments}");
@@ -409,6 +419,10 @@ async fn a_password_is_asked_as_text_and_the_servers_go_together() {
         (json!({}), none),
         (json!({ "mailbox": "a" }), none),
         (json!({ "smtp": imap("Plain") }), UNENCRYPTED),
+        (
+            json!({ "exchange_server": "http://mail.example.org/EWS/Exchange.asmx" }),
+            UNENCRYPTED,
+        ),
         (json!({ "mailbox": "b", "password": PASSWORD }), NO_MAILBOX),
     ] {
         let said = sign_in(&server, &arguments).await;
@@ -465,7 +479,7 @@ async fn an_added_mailbox_is_told_without_its_password_and_cannot_be_undone() {
 
     let said = add(
         &server,
-        &json!({ "email": "x@example.org", "password": PASSWORD, "exchange": {} }),
+        &json!({ "email": "x@example.org", "password": PASSWORD, "exchange": { "server": "mail.example.org" } }),
     )
     .await;
     assert!(
@@ -475,7 +489,9 @@ async fn an_added_mailbox_is_told_without_its_password_and_cannot_be_undone() {
     );
     assert_eq!(
         fake.mailbox_adds.lock().unwrap().pop().unwrap().1.servers,
-        NewServers::Exchange { server: None }
+        NewServers::Exchange {
+            server: "mail.example.org".into()
+        }
     );
 
     *fake.mailbox_added.lock().unwrap() = Some(Err("a@example.org is already in Depesha.".into()));
@@ -532,7 +548,7 @@ async fn a_changed_sign_in_names_the_fields_and_never_the_password() {
 
     let refusal = "The server did not accept the login. Nothing was changed. Do not try the same password again: ask \
                    the person.";
-    *fake.signed_in.lock().unwrap() = Some(Err(refusal.into()));
+    *fake.signed_in.lock().unwrap() = Some(Err(NotDone::Refused(refusal.into())));
     let said = sign_in(
         &server,
         &json!({ "mailbox": "b", "exchange_server": "mail.example.org" }),
@@ -556,6 +572,79 @@ async fn a_changed_sign_in_names_the_fields_and_never_the_password() {
             .as_deref(),
         Some("mail.example.org")
     );
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn a_mailbox_added_but_not_given_is_added_all_the_same() {
+    let fake = Fake::mailboxes(&["a"]);
+    let server = start(&fake).await;
+    *fake.mailbox_added.lock().unwrap() = Some(Ok(MailboxAdded {
+        account_id: "new-1".into(),
+        address: "new@example.org".into(),
+        exchange: false,
+        given: false,
+    }));
+    let said = add(&server, &json!({ "email": "new@example.org", "password": PASSWORD })).await;
+    assert!(!said.error, "{}", said.text);
+    assert_eq!(
+        said.text,
+        "Added new@example.org, but it could not be given to you. Ask the person to give it to you in Depesha."
+    );
+    let call = fake.calls.lock().unwrap().pop().unwrap();
+    assert_eq!((call.outcome, call.mailbox.as_deref()), (Outcome::Done, Some("new-1")));
+    assert_eq!(
+        serde_json::to_value(call.set.unwrap()).unwrap(),
+        json!({ "what": "mailbox_added", "mailbox": "new@example.org" })
+    );
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn a_new_server_for_a_mailbox_waits_for_the_user_and_says_the_answer() {
+    let fake = Fake::mailboxes(&["a"]);
+    let server = start(&fake).await;
+    let list = call_stateless(server.addr(), "tools/list", "").await;
+    let tools = json_of(&list)["result"]["tools"].as_array().unwrap().clone();
+    let found = tools.iter().find(|t| t["name"] == "change_mailbox_sign_in").unwrap();
+    assert_eq!(found["annotations"]["destructiveHint"], json!(true), "{found}");
+    assert!(
+        found["description"].as_str().unwrap().contains("waits up to 5 minutes"),
+        "{found}"
+    );
+
+    let arguments = json!({ "imap": imap("tls"), "password": PASSWORD });
+    *fake.signed_in.lock().unwrap() = Some(Ok(true));
+    let said = sign_in(&server, &arguments).await;
+    assert!(!said.error, "{}", said.text);
+    let call = fake.calls.lock().unwrap().pop().unwrap();
+    assert_eq!(
+        (call.tool.as_str(), call.outcome),
+        ("change_mailbox_sign_in", Outcome::Allowed)
+    );
+    assert!(call.set.is_some());
+    for (answer, outcome, text) in [
+        (
+            NotDone::Declined,
+            Outcome::Declined,
+            "The user did not allow changing the sign-in of a@example.org. Nothing was changed.",
+        ),
+        (
+            NotDone::Unanswered,
+            Outcome::Unanswered,
+            "The user did not answer in 5 minutes. Nothing was changed.",
+        ),
+    ] {
+        *fake.signed_in.lock().unwrap() = Some(Err(answer));
+        let said = sign_in(&server, &arguments).await;
+        assert!(said.error, "{}", said.text);
+        assert_eq!(said.text, text);
+        let call = fake.calls.lock().unwrap().pop().unwrap();
+        assert_eq!(
+            (call.outcome, call.set, call.mailbox.as_deref()),
+            (outcome, None, Some("a"))
+        );
+    }
     server.stop().await;
 }
 

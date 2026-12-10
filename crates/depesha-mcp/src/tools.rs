@@ -157,16 +157,19 @@ one wrong value refuses the whole call. The change works at once, the user sees 
 it back with undo. The sign-in is changed with change_mailbox_sign_in; signatures are not changed here.";
 
 const ADD_MAILBOX_DESCRIPTION: &str = "Add a mailbox that signs in with a password, when the user asked. Give email \
-and password: Depesha finds the servers by the address, or give imap and smtp, or exchange for an Exchange mailbox. \
-Depesha tries the login first and adds nothing when the server refuses it; do not try a refused password again, ask \
-the user. A mailbox that signs in through the browser is added by the user in Depesha. The new mailbox is yours at \
-once. It cannot be undone with undo.";
+and password: Depesha finds the IMAP and SMTP servers by the address, or give imap and smtp, or exchange with the \
+server of an Exchange mailbox. Depesha does not search for an Exchange server with the password. Depesha tries the \
+login first and adds nothing when the server refuses it; do not try a refused password again, ask the user. A mailbox \
+that signs in through the browser is added by the user in Depesha. The new mailbox is yours at once. It cannot be \
+undone with undo.";
 
+// The app waits 5 minutes for the user's answer: QUESTION_WAIT.
 const SIGN_IN_DESCRIPTION: &str = "Change how one of your mailboxes signs in, when the user asked: its password, \
-login, IMAP or SMTP server, or the Exchange server to find it from again. Give only what to change. Depesha tries \
-the new sign-in first and changes nothing when the server refuses it; do not try a refused password again, ask the \
-user. A mailbox that signs in through the browser is signed in by the user in Depesha. It cannot be undone with \
-undo.";
+login, IMAP or SMTP server, or Exchange server. Give only what to change; a new server needs the password too. \
+Depesha tries the new sign-in first and changes nothing when the server refuses it; do not try a refused password \
+again, ask the user. A new server asks the user in Depesha and waits up to 5 minutes for the answer; let your tool \
+timeout allow those 5 minutes: a cancelled call withdraws the question. A mailbox that signs in through the browser \
+is signed in by the user in Depesha. It cannot be undone with undo.";
 
 // The app waits 5 minutes for the user's answer: QUESTION_WAIT.
 const REMOVE_MAILBOX_DESCRIPTION: &str = "Remove one of your mailboxes from Depesha, when the user asked. Every call \
@@ -465,7 +468,7 @@ impl Tools {
     #[tool(
         title = "Change the sign-in of a mailbox",
         description = SIGN_IN_DESCRIPTION,
-        annotations(destructive_hint = false, idempotent_hint = false, open_world_hint = true)
+        annotations(destructive_hint = true, idempotent_hint = false, open_world_hint = true)
     )]
     async fn change_mailbox_sign_in(
         &self,
@@ -685,6 +688,7 @@ mod tests {
             "send_draft",
             "write_signature",
             "delete_signature",
+            "change_mailbox_sign_in",
             "remove_mailbox",
         ] {
             let tool = Tools::tool_router()
