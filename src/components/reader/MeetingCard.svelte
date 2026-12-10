@@ -135,6 +135,25 @@
   let attendeesOpen = $state(false);
   let descriptionOpen = $state(false);
   let menu = $state(false);
+
+  // «Ещё» stands only for a text its first three lines cut. The folded text is measured; unfolded,
+  // it keeps what it measured last.
+  let descriptionText = $state<HTMLParagraphElement | null>(null);
+  let clipped = $state(false);
+  $effect(() => {
+    void meeting?.description;
+    const p = descriptionText;
+    if (!p) return;
+    const fit = () => {
+      if (p.classList.contains("fade")) clipped = p.scrollHeight > p.clientHeight;
+    };
+    fit();
+    // jsdom has no ResizeObserver; the text is still measured once.
+    if (typeof ResizeObserver === "undefined") return;
+    const sizes = new ResizeObserver(fit);
+    sizes.observe(p);
+    return () => sizes.disconnect();
+  });
 </script>
 
 {#if meeting || notice.problem}
@@ -220,15 +239,18 @@
       {/if}
       {#if meeting.description && !cancelled}
         <div class="cal-d">
-          <!-- Text, never the server's HTML: its addresses become links that ask before they open. -->
-          <p class:fade={!descriptionOpen}>
+          <!-- Text, never the server's HTML: its addresses become links that ask before they open.
+               A link the focus comes to unfolds it: no Tab stop is on a hidden line. -->
+          <p class:fade={!descriptionOpen} bind:this={descriptionText} onfocusin={() => (descriptionOpen = true)}>
             {#each linkify(meeting.description) as part, i (i)}
               {#if part.href}<a href={part.href} onclick={(e) => { e.preventDefault(); void app.ui.openLink(part.href!); }}>{part.text}</a>{:else}{part.text}{/if}
             {/each}
           </p>
-          <button class="more" aria-expanded={descriptionOpen} onclick={() => (descriptionOpen = !descriptionOpen)}>
-            {descriptionOpen ? t("cal.hide") : t("act.more")}
-          </button>
+          {#if clipped}
+            <button class="more" aria-expanded={descriptionOpen} onclick={() => (descriptionOpen = !descriptionOpen)}>
+              {descriptionOpen ? t("cal.hide") : t("act.more")}
+            </button>
+          {/if}
         </div>
       {/if}
       {#if later.length}
@@ -419,11 +441,11 @@
   .cal-d p {
     margin: 0;
     white-space: pre-wrap;
+    overflow-wrap: anywhere;
   }
 
   .cal-d a {
     color: var(--link);
-    overflow-wrap: anywhere;
   }
 
   /* The first lines and «Ещё» (2.1 А): the rest is a click away, not a scroll. */

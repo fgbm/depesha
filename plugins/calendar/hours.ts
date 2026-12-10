@@ -1,5 +1,5 @@
 import type { KeyBinding, PluginContext } from "@depesha/plugin-api";
-import { pageShown } from "./page";
+import { pageInFront } from "./page";
 import { SHELL } from "./shell";
 
 // The toggle «Working hours» (decision 2.1 Б of 04-week-of-use.html): on, the grid fits the working
@@ -15,8 +15,8 @@ export const toggleWorkHours = (ctx: PluginContext) => ctx.settings.set(SETTING,
 
 export const workHoursKey = (ctx: PluginContext): KeyBinding => ({
   id: WORK_HOURS_KEY,
-  title: () => ctx.t(SHELL.workHours),
+  title: () => ctx.t(SHELL.workHoursKey),
   key: "Mod+0",
   run: () => toggleWorkHours(ctx),
-  when: pageShown,
+  when: pageInFront,
 });

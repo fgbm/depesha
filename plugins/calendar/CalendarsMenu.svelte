@@ -13,8 +13,8 @@
 
   // The menu «Calendars» of the page's bar (decision 1.1 А of 04-week-of-use.html). `onlost` gets
   // the element the menu was opened from when the core's menu could not give the focus back to it:
-  // a meeting the grid drew anew meanwhile. A `narrow` bar has no room for the count, which goes first.
-  let { ctx, calendars, narrow, onlost }: { ctx: PluginContext; calendars: CalendarOf[]; narrow: boolean; onlost: (from: Element) => void } = $props();
+  // a meeting the grid drew anew meanwhile, or a meeting's card the menu closed.
+  let { ctx, calendars, onlost }: { ctx: PluginContext; calendars: CalendarOf[]; onlost: (from: Element) => void } = $props();
   const uid = $props.id();
 
   let open = $state(false);
@@ -64,7 +64,7 @@
     onclick={() => (open ? (open = false) : show())}
   >
     <!-- The leading space parts the name and the count when read: the flex gap parts them on screen only. -->
-    {ctx.t(SHELL.menu)}{#if hidden && !narrow}<span class="cnt">{` · ${ctx.plural(hidden, MENU.hidden)}`}</span>{/if}<ChevronDown size={14} />
+    {ctx.t(SHELL.menu)}{#if hidden}<span class="cnt">{` · ${ctx.plural(hidden, MENU.hidden)}`}</span>{/if}<ChevronDown size={14} />
   </button>
   <Popover bind:open>
     {#each groups as g, n (g.id)}

@@ -19,6 +19,7 @@ vi.mock("@tauri-apps/api/app", () => import("../../lib/testing").then((m) => m.a
 vi.mock("../../lib/api", async (orig) => ({ ...(await orig<object>()), api: (await import("../../lib/testing")).api }));
 vi.mock("../../lib/theme", async (orig) => ({ ...(await orig<object>()), applyTheme: () => {} }));
 
+import { readFileSync } from "node:fs";
 import { flushSync, mount, tick, unmount } from "svelte";
 import Bell from "@lucide/svelte/icons/bell";
 import MeetingCard from "./MeetingCard.svelte";
@@ -147,14 +148,6 @@ describe("an invitation", () => {
     expect(t.textContent).toContain("Участники: 3 · 1 принял, 2 ждут");
   });
 
-  it("shows the first lines of the description and the rest by «Ещё»", () => {
-    const t = draw(notice());
-    const text = t.querySelector(".cal-d p")!;
-    expect(text.classList.contains("fade")).toBe(true);
-    press(t, "Ещё");
-    expect(t.querySelector(".cal-d p")!.classList.contains("fade")).toBe(false);
-  });
-
   it("has the actions of its file: the calendar of the system and the file itself", () => {
     const t = draw(notice());
     expect(buttons(t).join("|")).toContain("Добавить в календарь");
@@ -219,6 +212,77 @@ describe("the description of a meeting", () => {
     expect(text.querySelector("b")).toBeNull();
     expect([...text.querySelectorAll("a")].map((a) => [a.getAttribute("href"), a.textContent])).toEqual([["https://evil.example", "https://evil.example"]]);
     expect(text.textContent).toBe("Повестка: <b>важно</b> <a href=\"https://evil.example\">сюда</a>");
+  });
+});
+
+// jsdom lays nothing out: the text of the description is `whole` px high, and its first three
+// lines 54 px.
+function heights(whole: number) {
+  vi.spyOn(Element.prototype, "scrollHeight", "get").mockImplementation(function (this: Element) {
+    return this.matches(".cal-d p") ? whole : 0;
+  });
+  vi.spyOn(Element.prototype, "clientHeight", "get").mockImplementation(function (this: Element) {
+    return this.matches(".cal-d p") ? Math.min(whole, 54) : 0;
+  });
+}
+
+const more = (t: HTMLElement) => t.querySelector<HTMLButtonElement>(".cal-d .more");
+const folded = (t: HTMLElement) => t.querySelector(".cal-d p")!.classList.contains("fade");
+
+describe("the fold of the description", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  it("offers no «Ещё» for a text its first three lines hold", () => {
+    heights(54);
+    const t = draw(notice(), null);
+    expect([folded(t), more(t)]).toEqual([true, null]);
+  });
+
+  it("shows the first lines of a longer text and the rest by «Ещё»", () => {
+    heights(90);
+    const t = draw(notice(), null);
+    expect([folded(t), more(t)?.textContent?.trim(), more(t)?.getAttribute("aria-expanded")]).toEqual([true, "Ещё", "false"]);
+    more(t)!.click();
+    flushSync();
+    expect([folded(t), more(t)?.textContent?.trim(), more(t)?.getAttribute("aria-expanded")]).toEqual([false, "Свернуть", "true"]);
+  });
+
+  it("unfolds when the focus comes to a link of the text, as Tab brings it there", () => {
+    heights(90);
+    const t = draw(notice({ events: [meeting({ description: "Повестка.\nВторое.\nТретье.\nПрисоединиться: https://meet.example.org/room-1" })] }), null);
+    t.querySelector<HTMLAnchorElement>(".cal-d p a")!.focus();
+    flushSync();
+    expect([folded(t), more(t)?.textContent?.trim()]).toEqual([false, "Свернуть"]);
+  });
+
+  it("measures the folded text again when its size changes", () => {
+    const heard: ResizeObserverCallback[] = [];
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        constructor(run: ResizeObserverCallback) {
+          heard.push(run);
+        }
+        observe() {}
+        disconnect() {}
+      },
+    );
+    heights(54);
+    const t = draw(notice(), null);
+    expect(more(t)).toBeNull();
+    heights(90);
+    for (const run of heard) run([], {} as ResizeObserver);
+    flushSync();
+    expect(more(t)?.textContent?.trim()).toBe("Ещё");
+  });
+
+  it("breaks a long line of the text anywhere, a link's or not, so it does not widen the card", () => {
+    const css = /<style>([\s\S]*)<\/style>/.exec(readFileSync("src/components/reader/MeetingCard.svelte", "utf8"))![1];
+    const rule = (selector: string) => new RegExp(`\\n  ${selector.replace(/[.*]/g, "\\$&")} \\{([^}]*)\\}`).exec(css)?.[1] ?? "";
+    expect([rule(".cal-d p"), rule(".cal-d a")].map((r) => r.includes("overflow-wrap: anywhere"))).toEqual([true, false]);
   });
 });
 

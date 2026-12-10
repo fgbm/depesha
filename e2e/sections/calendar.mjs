@@ -352,30 +352,33 @@ export async function run() {
       const count = () => textOf(".week .bar button[aria-haspopup='menu']");
       await openPage();
       await d.until("the meeting of «Проекты»", () => meetingText(P), 20000);
-      await d.exec("[...document.querySelectorAll('.week .ec-event')].find((e) => e.dataset.id === arguments[0]).focus()", A);
-      await d.pressKey("v");
-      await d.until("the menu with the focus on «Календарь»", async () => (await at()) === "Календарь true", 5000).catch(async () => {
-        throw new Error(`после v фокус: ${await at()}`);
-      });
-      await screenshot("calendar-calendars-menu");
-      await d.pressKey(DOWN);
-      await d.until(`«${PROJECTS}»`, async () => (await at()) === `${PROJECTS} true`, 5000);
-      await d.pressKey(" ");
-      await d.until("F-cal-1 in hidden", async () => (await hiddenHere()).includes("F-cal-1"), 10000).catch(async () => {
-        throw new Error(`hidden ящика: ${JSON.stringify(await hiddenHere())}`);
-      });
-      await d.until("the meeting of «Проекты» gone", () => projectShown(false), 20000);
-      if ((await at()) !== `${PROJECTS} false`) throw new Error(`меню после пробела: ${await at()}`);
-      if (!(await count()).includes("скрыт 1")) throw new Error(`кнопка: ${await count()}`);
-      await d.pressKey(" ");
-      await d.until("F-cal-1 out of hidden", async () => !(await hiddenHere()).includes("F-cal-1"), 10000);
-      await d.until("the meeting of «Проекты» back", () => projectShown(true), 20000);
-      await d.pressKey(ESC);
-      await d.until("the menu closed", async () => (await d.findAll(".week [role='menu']")).length === 0, 5000);
-      await d.until("the focus back on the meeting", async () => (await focused()) === A, 5000).catch(async () => {
-        throw new Error(`после Esc фокус не на встрече: ${await focused()}`);
-      });
-      await hiddenAsFound();
+      try {
+        await d.exec("[...document.querySelectorAll('.week .ec-event')].find((e) => e.dataset.id === arguments[0]).focus()", A);
+        await d.pressKey("v");
+        await d.until("the menu with the focus on «Календарь»", async () => (await at()) === "Календарь true", 5000).catch(async () => {
+          throw new Error(`после v фокус: ${await at()}`);
+        });
+        await screenshot("calendar-calendars-menu");
+        await d.pressKey(DOWN);
+        await d.until(`«${PROJECTS}»`, async () => (await at()) === `${PROJECTS} true`, 5000);
+        await d.pressKey(" ");
+        await d.until("F-cal-1 in hidden", async () => (await hiddenHere()).includes("F-cal-1"), 10000).catch(async () => {
+          throw new Error(`hidden ящика: ${JSON.stringify(await hiddenHere())}`);
+        });
+        await d.until("the meeting of «Проекты» gone", () => projectShown(false), 20000);
+        if ((await at()) !== `${PROJECTS} false`) throw new Error(`меню после пробела: ${await at()}`);
+        if (!(await count()).includes("скрыт 1")) throw new Error(`кнопка: ${await count()}`);
+        await d.pressKey(" ");
+        await d.until("F-cal-1 out of hidden", async () => !(await hiddenHere()).includes("F-cal-1"), 10000);
+        await d.until("the meeting of «Проекты» back", () => projectShown(true), 20000);
+        await d.pressKey(ESC);
+        await d.until("the menu closed", async () => (await d.findAll(".week [role='menu']")).length === 0, 5000);
+        await d.until("the focus back on the meeting", async () => (await focused()) === A, 5000).catch(async () => {
+          throw new Error(`после Esc фокус не на встрече: ${await focused()}`);
+        });
+      } finally {
+        await hiddenAsFound();
+      }
     });
 
     await step("10.11.8", "ящик Exchange убран: записи «Календарь» нет, настройки календаря такие, какими раздел их нашёл", async () => {

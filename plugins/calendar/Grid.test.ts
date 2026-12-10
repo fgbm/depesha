@@ -453,6 +453,53 @@ describe("the toggle «Рабочие часы»: the window, the working time a
   });
 });
 
+describe("the toggle «Рабочие часы»: a slot resized under the user", () => {
+  it("keeps the time at the top edge when the body in sight changes, as for an all-day row", async () => {
+    await open({ events: [], failed: [] });
+    sized(800);
+    workHours().click();
+    await settle();
+    expect(scroller().scrollTop).toBe(16 * 34);
+    scroller().scrollTop = 20 * 34;
+    sized(800, 92);
+    await settle();
+    expect([slotPx(), scroller().scrollTop]).toEqual(["32px", 20 * 32]);
+  });
+});
+
+describe("the keys Ctrl+0 and v, only for the page in front", () => {
+  it("act while the focus is in the page, or on the body or the page's area with nothing over the page", async () => {
+    const { ctx } = await open({ events: WEEK, failed: [], calendars: CALENDARS });
+    const keys = [workHoursKey(ctx), calendarsKey(ctx)];
+    const when = () => keys.map((k) => k.when?.());
+    meeting("Созвон")!.focus();
+    expect(when()).toEqual([true, true]);
+    (document.activeElement as HTMLElement).blur();
+    expect(when()).toEqual([true, true]);
+    target.focus();
+    expect(when()).toEqual([true, true]);
+    // Settings over the page, with the focus in them or dropped to the body under them.
+    const settings = document.body.appendChild(document.createElement("div"));
+    settings.className = "modal-backdrop";
+    const field = settings.appendChild(document.createElement("input"));
+    field.focus();
+    expect(when()).toEqual([false, false]);
+    field.blur();
+    expect(when()).toEqual([false, false]);
+    settings.remove();
+    // A question of the core, and the focus elsewhere in the window.
+    const question = document.body.appendChild(document.createElement("div"));
+    question.setAttribute("aria-modal", "true");
+    expect(when()).toEqual([false, false]);
+    question.remove();
+    const away = document.body.appendChild(document.createElement("button"));
+    away.focus();
+    expect(when()).toEqual([false, false]);
+    away.remove();
+    expect(when()).toEqual([true, true]);
+  });
+});
+
 // Two folders of the Exchange mailbox «Работа» and a calendar of a Yandex mailbox, in the server's order.
 const CALENDARS: CalendarOf[] = [
   { account_id: "a", href: "/a/work/", name: "Календарь" },
@@ -518,13 +565,13 @@ describe("the button «Календари»", () => {
     expect([item("Проекты").getAttribute("aria-checked"), calendarsButton().textContent]).toEqual(["true", "Календари"]);
   });
 
-  it("leaves the count out of a page of one day, whose bar puts the buttons it has no room for on a second row", async () => {
+  it("says the count in a page of one day too, in its name, and the title keeps its room as the buttons go to a second row", async () => {
     const { kept } = await open({ events: [], failed: [], calendars: CALENDARS }, { width: 600 });
     kept.set("hidden", { a: ["/a/projects/"] });
     await settle();
-    expect(calendarsButton().textContent).toBe("Календари");
+    expect([calendarsButton().textContent, calendarsButton().getAttribute("aria-label")]).toEqual(["Календари · скрыт 1", null]);
     const rule = (selector: string, prop: string) => gridRules().find((r) => r.selectorText === selector)?.style.getPropertyValue(prop);
-    expect([rule(".bar", "flex-wrap"), rule("h2", "flex")]).toEqual(["wrap", "1 1 0"]);
+    expect([rule(".bar", "flex-wrap"), rule("h2", "flex"), rule("h2", "min-width")]).toEqual(["wrap", "1 1 auto", "min(10em, 100%)"]);
   });
 
   it("is not available while the page has no calendar, and its key opens nothing", async () => {
@@ -547,7 +594,7 @@ describe("the button «Календари» from the keyboard", () => {
     const { ctx } = await open({ events: WEEK, failed: [], calendars: CALENDARS });
     const key = calendarsKey(ctx);
     expect(key).toMatchObject({ id: "calendar.calendars", key: "v" });
-    expect([key.title(), key.when?.()]).toEqual(["Календари", true]);
+    expect([key.title(), key.when?.()]).toEqual(["Показать календари", true]);
     document.documentElement.dataset.input = "keyboard";
     meeting("Созвон")!.focus();
     key.run();
@@ -576,6 +623,26 @@ describe("the button «Календари» from the keyboard", () => {
     await settle();
     expect([kept.get("hidden"), document.activeElement]).toEqual([{ a: ["/a/projects/"] }, item("Проекты")]);
     expect(was.isConnected).toBe(false);
+    press(document.activeElement!, "Escape");
+    await settle();
+    expect(calendarsList()).toBeNull();
+    expect(focusedTitle()).toBe("Созвон");
+  });
+});
+
+describe("the button «Календари» from the keyboard over a card", () => {
+  afterEach(() => {
+    delete document.documentElement.dataset.input;
+  });
+
+  it("gives the focus back on Esc to the meeting whose card had it when «v» opened the menu", async () => {
+    const { ctx } = await open({ events: WEEK, failed: [], calendars: CALENDARS });
+    document.documentElement.dataset.input = "keyboard";
+    await openMeeting("Созвон");
+    expect(document.activeElement).toBe(dialog());
+    calendarsKey(ctx).run();
+    await settle();
+    expect(document.activeElement).toBe(item("Календарь"));
     press(document.activeElement!, "Escape");
     await settle();
     expect(calendarsList()).toBeNull();
@@ -796,7 +863,7 @@ const CALL = (over: Partial<Event> = {}) =>
 const cardRows = () => [...(dialog()?.querySelectorAll(".cr") ?? [])].map((r) => r.textContent?.trim());
 
 describe("the card of a meeting: the call and the description", () => {
-  it("puts «Подключиться» on its own row under the place, and the description folded, its link a link", async () => {
+  it("puts «Подключиться» on its own row under the place, and the description folded, its link a link, with no «Ещё» for two lines", async () => {
     await open({ events: [CALL()], failed: [] });
     await openMeeting("Звонок");
     const rows = cardRows();
@@ -806,17 +873,27 @@ describe("the card of a meeting: the call and the description", () => {
     expect(text?.classList.contains("fade")).toBe(true);
     expect(text?.textContent).toBe(`Повестка встречи.\nПрисоединиться: ${CALL_LINK}`);
     expect([...(text?.querySelectorAll("a") ?? [])].map((a) => a.getAttribute("href"))).toEqual([CALL_LINK]);
-    expect(cardButton("Ещё")).toBeDefined();
+    expect(answers()).not.toContain("Ещё");
   });
 
-  it("takes Tab through the links of the description too", async () => {
+  it("takes Tab through the links of the description too, unfolded by the first of them", async () => {
     await open({ events: [CALL()], failed: [] });
+    // jsdom lays nothing out: the description is longer than its first three lines.
+    vi.spyOn(Element.prototype, "scrollHeight", "get").mockImplementation(function (this: Element) {
+      return this.matches(".cal-d p") ? 90 : 0;
+    });
+    vi.spyOn(Element.prototype, "clientHeight", "get").mockImplementation(function (this: Element) {
+      return this.matches(".cal-d p") ? 54 : 0;
+    });
     await openMeeting("Звонок");
+    expect(answers()).toContain("Ещё");
     cardButton("Подключиться").focus();
     press(document.activeElement!, "Tab");
     expect(document.activeElement?.getAttribute("href")).toBe(CALL_LINK);
+    flushSync();
+    expect(dialog()?.querySelector(".cal-d p")?.classList.contains("fade")).toBe(false);
     press(document.activeElement!, "Tab");
-    expect(document.activeElement).toBe(cardButton("Ещё"));
+    expect(document.activeElement).toBe(cardButton("Свернуть"));
   });
 
   it("adds no row of the call and no description to a meeting without them", async () => {
@@ -826,6 +903,39 @@ describe("the card of a meeting: the call and the description", () => {
     expect(rows.slice(rows.indexOf("Microsoft Teams") + 1)).toEqual([]);
     expect(dialog()?.querySelector(".cal-d")).toBeNull();
     expect(answers()).not.toContain("Подключиться");
+  });
+});
+
+// The core's question before a link opens, as Confirm.svelte draws it: a modal dialog takes the focus
+// and gives it back where it was as it goes.
+function askBeforeLink() {
+  const was = document.activeElement as HTMLElement;
+  const box = document.body.appendChild(document.createElement("div"));
+  box.setAttribute("role", "alertdialog");
+  box.setAttribute("aria-modal", "true");
+  box.appendChild(document.createElement("button")).focus();
+  flushSync();
+  return () => {
+    was.focus();
+    box.remove();
+    flushSync();
+  };
+}
+
+describe("the card of a meeting under the core's question before a link opens", () => {
+  it("stays open while the question has the focus, which comes back to «Подключиться» as it goes", async () => {
+    await open({ events: [CALL()], failed: [] });
+    await openMeeting("Звонок");
+    cardButton("Подключиться").focus();
+    const answer = askBeforeLink();
+    await vi.advanceTimersByTimeAsync(20);
+    flushSync();
+    expect(dialog()).not.toBeNull();
+    answer();
+    await vi.advanceTimersByTimeAsync(20);
+    flushSync();
+    expect(dialog()).not.toBeNull();
+    expect(document.activeElement).toBe(cardButton("Подключиться"));
   });
 });
 

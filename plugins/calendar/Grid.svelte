@@ -84,7 +84,7 @@
   const sizes = new ResizeObserver(measure);
   onMount(() => {
     sizes.observe(area);
-    return gridShown({ calendars: () => calendarsMenu?.show() });
+    return gridShown({ root, calendars: showCalendars });
   });
   onDestroy(() => {
     loader.stop();
@@ -175,13 +175,6 @@
     bodyPx = area.clientHeight - (main.offsetHeight - main.clientHeight) - head.offsetHeight;
   }
 
-  // The library scrolls for a new `scrollTime` only, and a slot that grows or shrinks would move the
-  // hours under the user.
-  function toWorkDay() {
-    const main = area?.querySelector<HTMLElement>(".ec-main");
-    if (main) main.scrollTop = (workSpan(work).from / SLOT.seconds) * slot;
-  }
-
   const name = (id: string) => {
     const a = ctx.mail.accounts().find((x) => x.id === id);
     return a?.label?.trim() || a?.email || id;
@@ -193,10 +186,19 @@
     (entryEl(id) ?? area).focus({ preventScroll: !scroll });
   }
 
-  // The meeting the menu «Calendars» was opened from is found again by its id; one hidden with its
-  // calendar leaves the focus to the grid.
+  // A card the menu «Calendars» opens over closes as the menu takes the focus: the focus goes back to
+  // its meeting.
+  let calendarsOver: string | undefined;
+
+  function showCalendars() {
+    calendarsOver = card && cardEl?.contains(document.activeElement) ? card.id : undefined;
+    calendarsMenu?.show();
+  }
+
+  // The meeting the menu «Calendars» was opened from, or over whose card, is found again by its id;
+  // one hidden with its calendar leaves the focus to the grid.
   function backFromCalendars(from: Element) {
-    const id = from.closest<HTMLElement>(ENTRY)?.dataset.id;
+    const id = from.closest<HTMLElement>(ENTRY)?.dataset.id ?? calendarsOver;
     if (id) focusEntry(id, false);
     else area.focus({ preventScroll: true });
   }
@@ -314,12 +316,14 @@
   }
 
   // The focus gone from the card closes it. A window left for another (Alt+Tab) gives no element
-  // the focus, and the card is there when the user comes back. A click on no control gives none
-  // either, and neither does a focused button the card takes away, as an answer told does. The next
-  // frame tells them apart: the card takes back the focus a removed button dropped to the body.
+  // the focus, and the card is there when the user comes back. A modal question of the core, as the
+  // one before a link opens, gives the focus back into the card as it goes. A click on no control
+  // gives none either, and neither does a focused button the card takes away, as an answer told
+  // does. The next frame tells them apart: the card takes back the focus a removed button dropped to
+  // the body.
   function leftCard(e: FocusEvent) {
-    const to = e.relatedTarget as Node | null;
-    if (asking || cardEl?.contains(to) || (!to && !document.hasFocus())) return;
+    const to = e.relatedTarget as Element | null;
+    if (asking || cardEl?.contains(to) || to?.closest("[aria-modal=true]") || (!to && !document.hasFocus())) return;
     if (to) {
       card = null;
       return;
@@ -497,12 +501,23 @@
     options.scrollTime = scrollTime(work);
     options.theme = theme(work);
   });
-  // The toggle, a resized window and a changed working time bring the hour before the working day
-  // back to the top; a toggle that keeps the height in a low window does too.
+  // The library scrolls for a new `scrollTime` only, and a slot that grows or shrinks would move the
+  // hours under the user. The toggle and a changed working time bring the hour before the working day
+  // back to the top; a toggle that keeps the height in a low window does too. A slot resized for
+  // another reason (the window, an all-day row, a line of failure, the bar wrapping) keeps the time
+  // at the top edge, and the meeting the user is on stays in sight.
+  let lastSlot = { px: 0, aim: "" };
   $effect(() => {
+    const { from, to } = workSpan(work);
+    const aim = `${fitted} ${from} ${to}`;
+    const main = area.querySelector<HTMLElement>(".ec-main");
+    const top = aim === lastSlot.aim && main ? (main.scrollTop * slot) / lastSlot.px : (from / SLOT.seconds) * slot;
+    lastSlot = { px: slot, aim };
     options.slotHeight = slot;
-    void fitted;
-    void tick().then(toWorkDay);
+    void tick().then(() => {
+      const now = area?.querySelector<HTMLElement>(".ec-main");
+      if (now) now.scrollTop = top;
+    });
   });
 </script>
 
@@ -511,7 +526,7 @@
 <div class="week" bind:this={root} role="presentation" onkeydown={onKey}>
   <div class="bar" data-tauri-drag-region>
     <h2 bind:this={heading} tabindex="-1" aria-live="polite" data-tauri-drag-region>{range ? rangeTitle(range, ctx.lang()) : ""}</h2>
-    <CalendarsMenu bind:this={calendarsMenu} {ctx} calendars={span?.calendars ?? []} narrow={view === "timeGridDay"} onlost={backFromCalendars} />
+    <CalendarsMenu bind:this={calendarsMenu} {ctx} calendars={span?.calendars ?? []} onlost={backFromCalendars} />
     <button class="btn" type="button" aria-pressed={fitted} title={ctx.keyTitle(ctx.t(SHELL.workHours), WORK_HOURS_KEY)} onclick={() => toggleWorkHours(ctx)}>{ctx.t(SHELL.workHours)}</button>
     <!-- Not `disabled`: a disabled button drops the focus to the body. -->
     <button class="btn" type="button" title="{ctx.t(S.today)} (Home)" aria-disabled={!range || showsToday(range)} onclick={() => range && !showsToday(range) && (options.date = new Date())}>{ctx.t(S.today)}</button>
@@ -587,7 +602,7 @@
     min-height: 0;
   }
 
-  /* The buttons a narrow page has no room for beside an empty title go to a second row: under the
+  /* The buttons a narrow page has no room for beside the title go to a second row: under the
      window's controls they could not be pressed. */
   .bar {
     flex: none;
@@ -599,9 +614,11 @@
     padding: 10px var(--wincontrols-room) 10px 14px;
   }
 
+  /* The title is all that names the month: the buttons go to the second row before it is cut, and a
+     title longer than its row is cut to no less than 10em. */
   h2 {
-    flex: 1 1 0;
-    min-width: 0;
+    flex: 1 1 auto;
+    min-width: min(10em, 100%);
     margin: 0 auto 0 4px;
     font-size: 16px;
     font-weight: 700;

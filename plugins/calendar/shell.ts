@@ -14,4 +14,6 @@ export const SHELL = {
   join: { en: "Join the meeting", ru: "Подключиться" },
   workHours: { en: "Working hours", ru: "Рабочие часы" },
   menu: { en: "Calendars", ru: "Календари" },
+  workHoursKey: { en: "Toggle working hours", ru: "Рабочие часы вкл./выкл." },
+  menuKey: { en: "Show calendars", ru: "Показать календари" },
 };
