@@ -1,4 +1,5 @@
 import type { ListQuery, MessageRow, PluginContext } from "@depesha/plugin-api";
+import { hear } from "./events";
 import { PILL_MS, pillStart } from "./map";
 import { LETTERS } from "./strings";
 
@@ -80,20 +81,5 @@ export async function lettersAsked(ctx: PluginContext, kinds: Kinds): Promise<Le
   return lettersOf(snoozed, waits);
 }
 
-const hearing = new WeakMap<PluginContext, Set<() => void>>();
-
-// `counters-changed` comes after a snooze, a change of a wait, the scheduler and every sync. The
-// subscription of `ctx.onBackend` lasts as long as the plugin, a grid only while its page is shown:
-// one subscription for the plugin, and each grid hears it until it goes.
-export function onChanged(ctx: PluginContext, run: () => void): () => void {
-  let heard = hearing.get(ctx);
-  if (!heard) {
-    const all = new Set<() => void>();
-    ctx.onBackend("counters-changed", () => all.forEach((f) => f()));
-    hearing.set(ctx, all);
-    heard = all;
-  }
-  heard.add(run);
-  const own = heard;
-  return () => own.delete(run);
-}
+// `counters-changed` comes after a snooze, a change of a wait, the scheduler and every sync.
+export const onChanged = (ctx: PluginContext, run: () => void) => hear(ctx, "counters-changed", run);

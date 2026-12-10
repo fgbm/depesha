@@ -7,7 +7,7 @@
 import { vi, type Mock } from "vitest";
 import type { api as realApi } from "./api";
 import type { AppStore } from "./store.svelte";
-import type { MessageRow, OpenedMessage, Settings } from "./types";
+import type { Answer, MessageRow, OpenedMessage, Settings } from "./types";
 
 type Api = typeof realApi;
 type Handler = (e: { payload: unknown }) => void;
@@ -49,6 +49,12 @@ export function emit(name: string, payload: unknown = null) {
   const h = handlers.get(name);
   if (!h) throw new Error(`nobody listens to ${name}`);
   h({ payload });
+}
+
+// What the backend's `meeting-answered` does to the core's answers. A plugin's test may not import
+// them (eslint.config.js). They load on the call: they pull in the store, which other tests mock.
+export async function answered(p: { account_id: string; message_id: string; answer: Answer | null }) {
+  (await import("./meetingAnswers.svelte")).meetingAnswers.heard(p);
 }
 
 export const settings = (): Settings => ({

@@ -128,20 +128,23 @@ export function meetingLetter(ctx: PluginContext, accountId: string, uid: string
   return ctx.backend<MeetingLetter | null>("meeting_letter", { accountId, uid });
 }
 
-const answering = new WeakMap<PluginContext, Set<() => void>>();
+const hearing = new WeakMap<PluginContext, Map<string, Set<() => void>>>();
 
-// `meeting-answered` comes when an answer to an invitation is queued, taken back, sent or not sent.
 // The subscription of `ctx.onBackend` lasts as long as the plugin, a grid only while its page is
-// shown: one subscription for the plugin, and each grid hears it until it goes.
-export function onAnswered(ctx: PluginContext, run: () => void): () => void {
-  let heard = answering.get(ctx);
-  if (!heard) {
+// shown: one subscription for the plugin to each event, and each grid hears it until it goes.
+export function hear(ctx: PluginContext, event: string, run: () => void): () => void {
+  let events = hearing.get(ctx);
+  if (!events) hearing.set(ctx, (events = new Map()));
+  let runs = events.get(event);
+  if (!runs) {
     const all = new Set<() => void>();
-    ctx.onBackend("meeting-answered", () => all.forEach((f) => f()));
-    answering.set(ctx, all);
-    heard = all;
+    ctx.onBackend(event, () => all.forEach((f) => f()));
+    events.set(event, (runs = all));
   }
-  heard.add(run);
-  const own = heard;
+  runs.add(run);
+  const own = runs;
   return () => own.delete(run);
 }
+
+// `meeting-answered` comes when an answer to an invitation is queued, taken back, sent or not sent.
+export const onAnswered = (ctx: PluginContext, run: () => void) => hear(ctx, "meeting-answered", run);

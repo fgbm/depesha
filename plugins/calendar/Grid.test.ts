@@ -17,7 +17,7 @@ import { flushSync, mount, unmount } from "svelte";
 import { SvelteMap, SvelteSet } from "svelte/reactivity";
 import type { FollowupInfo, ListQuery, MessageRow, PluginContext } from "@depesha/plugin-api";
 import { i18n } from "../../src/lib/i18n.svelte";
-import { row } from "../../src/lib/testing";
+import { answered, row } from "../../src/lib/testing";
 import { beside } from "./card";
 import Grid from "./Grid.svelte";
 import Page from "./Page.svelte";
@@ -460,10 +460,13 @@ describe("the card of a meeting: its time, its keys and the focus", () => {
     const card = target.querySelector<HTMLElement>("[role=dialog]")!;
     const away = vi.spyOn(document, "hasFocus").mockReturnValue(false);
     card.dispatchEvent(new FocusEvent("focusout", { relatedTarget: null, bubbles: true }));
+    await vi.advanceTimersByTimeAsync(20);
     flushSync();
     expect(target.querySelector("[role=dialog]")).not.toBeNull();
+    // A click on no control drops the focus to the body.
     away.mockReturnValue(true);
-    card.dispatchEvent(new FocusEvent("focusout", { relatedTarget: null, bubbles: true }));
+    card.blur();
+    await vi.advanceTimersByTimeAsync(20);
     flushSync();
     expect(target.querySelector("[role=dialog]")).toBeNull();
   });
@@ -536,6 +539,38 @@ describe("the answers of the card of a meeting", () => {
   });
 });
 
+describe("the answers of the card of a meeting: what it asks and what it says", () => {
+  it("asks nothing for one's own meeting or a cancelled one", async () => {
+    const cancelled = event("Отмена", "2026-12-11T07:00Z", "2026-12-11T08:00Z", { mine: "unanswered", uid: "c1@example.org", cancelled: true });
+    const { backend } = await open({ events: [INVITED({ mine: "organizer" }), cancelled], failed: [] }, { letter: async () => LETTER });
+    for (const title of ["Ретро", "Отмена"]) {
+      await openMeeting(title);
+      expect(dialog()?.getAttribute("aria-label")).toBe(title);
+      press(dialog()!, "Escape");
+      flushSync();
+    }
+    expect(lookups(backend)).toEqual([]);
+  });
+
+  it("shows the calendar's answer with «Изменить» when the letter has none", async () => {
+    await open({ events: [INVITED({ mine: "accepted" })], failed: [] }, { letter: async () => ({ ...LETTER, answer: null }) });
+    await openMeeting("Ретро");
+    expect(dialog()?.querySelector(".you")?.textContent).toBe("Вы приняли");
+    expect(answers()).toEqual(["Изменить"]);
+  });
+
+  it("is an invitation once its letter can be answered, for a meeting the mailbox said nothing of", async () => {
+    const lookup = deferred<MeetingLetter | null>();
+    await open({ events: [INVITED({ mine: "unknown" })], failed: [] }, { letter: () => lookup.promise });
+    await openMeeting("Ретро");
+    expect(dialog()?.querySelector(".cal-h")?.textContent).toContain("Встреча");
+    lookup.done(LETTER);
+    await settle();
+    expect(dialog()?.querySelector(".cal-h")?.textContent).toContain("Приглашение");
+    expect(answers()).toEqual(["Принять", "Под вопросом", "Отклонить"]);
+  });
+});
+
 describe("the answers of the card of a meeting: the lookup and the focus", () => {
   it("shows none while the letter is looked up, and none from the lookup of a card closed meanwhile", async () => {
     const [first, second] = [deferred<MeetingLetter | null>(), deferred<MeetingLetter | null>()];
@@ -563,9 +598,12 @@ describe("the answers of the card of a meeting: the lookup and the focus", () =>
     await openMeeting("Ретро");
     const card = dialog()!;
     expect(document.activeElement).toBe(card);
+    const focus = vi.spyOn(HTMLElement.prototype, "focus");
     lookup.done(LETTER);
     await settle();
+    expect(focus).not.toHaveBeenCalled();
     expect(document.activeElement).toBe(card);
+    focus.mockRestore();
     const walked: (string | undefined)[] = [];
     for (let i = 0; i < 3; i++) {
       press(document.activeElement!, "Tab");
@@ -607,6 +645,78 @@ describe("the answers of the card of a meeting: its place", () => {
     expect(card.style.top).toBe(`${beside(at, page, { w: 0, h: 300 }).top}px`);
     expect(card.style.top).not.toBe(`${beside(at, page, { w: 0, h: 0 }).top}px`);
   });
+
+  it("places the card by the meeting drawn anew before the answers come", async () => {
+    const lookup = deferred<MeetingLetter | null>();
+    const { colors } = await open({ events: [INVITED()], failed: [] }, { letter: () => lookup.promise });
+    const page = DOMRect.fromRect({ x: 0, y: 0, width: 1000, height: 600 });
+    vi.spyOn(target.querySelector(".week")!, "getBoundingClientRect").mockReturnValue(page);
+    const drawn = meeting("Ретро")!;
+    vi.spyOn(drawn, "getBoundingClientRect").mockReturnValue(DOMRect.fromRect({ x: 100, y: 500, width: 100, height: 20 }));
+    await openMeeting("Ретро");
+    colors.set("a", "#c77d1a");
+    flushSync();
+    expect(meeting("Ретро")).not.toBe(drawn);
+    const now = DOMRect.fromRect({ x: 300, y: 100, width: 100, height: 20 });
+    vi.spyOn(meeting("Ретро")!, "getBoundingClientRect").mockReturnValue(now);
+    const card = dialog()!;
+    vi.spyOn(card, "scrollHeight", "get").mockReturnValue(300);
+    lookup.done(LETTER);
+    await settle();
+    expect(card.style.left).toBe(`${beside(now, page, { w: 0, h: 300 }).left}px`);
+    expect(card.style.top).toBe(`${beside(now, page, { w: 0, h: 300 }).top}px`);
+  });
+});
+
+// WebKit and Chromium tell a focused element taken out of the page that it lost the focus, while it
+// is still in the page; jsdom only forgets the focus.
+function blurOnRemoval() {
+  const remove = Element.prototype.remove;
+  vi.spyOn(Element.prototype, "remove").mockImplementation(function (this: Element) {
+    const at = document.activeElement;
+    if (at && this.contains(at)) at.dispatchEvent(new FocusEvent("focusout", { relatedTarget: null, bubbles: true }));
+    remove.call(this);
+  });
+}
+
+describe("the answers of the card of a meeting: the focus after an answer", () => {
+  it("keeps the card when the answer is told before it is sent; «Изменить» takes the focus, and Tab goes back to the meeting", async () => {
+    const sent = deferred<number>();
+    invoke.mockReset().mockReturnValue(sent.promise);
+    const letter = { ...LETTER, message_id: "<m2@example.org>" };
+    await open({ events: [INVITED()], failed: [] }, { letter: async () => letter });
+    await openMeeting("Ретро");
+    blurOnRemoval();
+    cardButton("Принять").focus();
+    cardButton("Принять").click();
+    await answered({ account_id: "a", message_id: letter.message_id, answer: "accepted" });
+    await settle();
+    sent.done(10);
+    await settle();
+    expect(dialog()).not.toBeNull();
+    expect(document.activeElement?.textContent?.trim()).toBe("Изменить");
+    press(document.activeElement!, "Tab");
+    flushSync();
+    expect(dialog()).toBeNull();
+    expect(focusedTitle()).toBe("Ретро");
+  });
+
+  it("takes the focus back to the card from a button taken away with it, and stays open", async () => {
+    const letter = { ...LETTER, message_id: "<m3@example.org>" };
+    await open({ events: [INVITED()], failed: [] }, { letter: async () => letter });
+    await openMeeting("Ретро");
+    const accept = cardButton("Принять");
+    accept.focus();
+    // The engine tells the button it lost the focus as it takes it out, before it is gone.
+    accept.dispatchEvent(new FocusEvent("focusout", { relatedTarget: null, bubbles: true }));
+    await answered({ account_id: "a", message_id: letter.message_id, answer: "accepted" });
+    flushSync();
+    expect(accept.isConnected).toBe(false);
+    await vi.advanceTimersByTimeAsync(20);
+    flushSync();
+    expect(dialog()).not.toBeNull();
+    expect(document.activeElement).toBe(dialog());
+  });
 });
 
 describe("the grid after an answer to an invitation", () => {
@@ -614,10 +724,29 @@ describe("the grid after an answer to an invitation", () => {
 
   it("asks its range again once for a burst of answers told", async () => {
     const { backend, tell } = await open({ events: WEEK, failed: [] });
-    tell("meeting-answered", { account_id: "a", message_id: "<m1@example.org>", answer: "accepted" });
+    for (let i = 0; i < 3; i++) {
+      tell("meeting-answered", { account_id: "a", message_id: "<m1@example.org>", answer: "accepted" });
+      await vi.advanceTimersByTimeAsync(100);
+    }
+    expect(asked(backend)).toBe(1);
+    await settle();
+    expect(asked(backend)).toBe(2);
+  });
+
+  it("keeps the card of a meeting answered and still in the range, with the focus in it", async () => {
+    const events = [INVITED(), WEEK[0]];
+    const { backend, tell } = await open({ events, failed: [] }, { letter: async () => LETTER });
+    await openMeeting("Ретро");
+    cardButton("Принять").focus();
+    cardButton("Принять").click();
+    await vi.advanceTimersByTimeAsync(0);
+    events[0] = INVITED({ mine: "accepted" });
     tell("meeting-answered", { account_id: "a", message_id: "<m1@example.org>", answer: "accepted" });
     await settle();
     expect(asked(backend)).toBe(2);
+    expect(meeting("Ретро")).toBeDefined();
+    expect(dialog()).not.toBeNull();
+    expect(dialog()!.contains(document.activeElement)).toBe(true);
   });
 
   it("closes the card of a meeting declined and sent, and leaves the focus on the grid", async () => {

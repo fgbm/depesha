@@ -9,7 +9,7 @@ import { fileURLToPath } from "node:url";
 const ROOT = join(fileURLToPath(import.meta.url), "..", "..");
 const HANDLER = "src-tauri/src/lib.rs";
 
-/** Commands with no caller in the places above. Empty today; add `name: "why it stays"`. */
+/** Commands with no caller in the places above, each as `name: "why it stays"`. */
 export const EXCEPTIONS = {};
 
 /** Commands in the `generate_handler![ ... ]` list: `{ name, e2e }`, `e2e` for those behind `#[cfg(feature = "e2e")]`. */

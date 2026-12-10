@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { PluginContext } from "@depesha/plugin-api";
-import { calendarConnect, calendarList, calendarStatus, eventsBetween, meetingLetter, onAnswered, type Span } from "./events";
+import { calendarConnect, calendarList, calendarStatus, eventsBetween, hear, meetingLetter, onAnswered, type Span } from "./events";
 
 const span: Span = { events: [], failed: [{ account_id: "a", calendar: null, href: null, error: { kind: "network", message: "нет связи" } }], calendars: [] };
 const backend = vi.fn(async (_command: string, _args?: unknown): Promise<unknown> => span);
@@ -47,5 +47,21 @@ describe("the invitation letter of a meeting", () => {
     heard.forEach((run) => run());
     expect(first).not.toHaveBeenCalled();
     expect(second).toHaveBeenCalledOnce();
+  });
+});
+
+describe("the events of the backend", () => {
+  it("are subscribed once for the plugin to each, and each is heard by its own runs only", () => {
+    const heard = new Map<string, () => void>();
+    const plugin = { onBackend: vi.fn((event: string, run: () => void) => heard.set(event, run)) } as unknown as PluginContext;
+    const [answered, changed, again] = [vi.fn(), vi.fn(), vi.fn()];
+    hear(plugin, "meeting-answered", answered);
+    hear(plugin, "counters-changed", changed);
+    hear(plugin, "counters-changed", again);
+    expect(plugin.onBackend).toHaveBeenCalledTimes(2);
+    heard.get("counters-changed")?.();
+    expect(changed).toHaveBeenCalledOnce();
+    expect(again).toHaveBeenCalledOnce();
+    expect(answered).not.toHaveBeenCalled();
   });
 });

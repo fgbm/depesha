@@ -154,6 +154,8 @@
     (entryEl(id) ?? area).focus({ preventScroll: !scroll });
   }
 
+  const focusTarget = (box: HTMLElement) => box.querySelector<HTMLElement>(".letter") ?? box;
+
   function openCard(id: string, el: HTMLElement) {
     const e = byId.get(id);
     if (!e) return;
@@ -161,7 +163,8 @@
     pos = null;
     const opened: OfMeeting = { id, notice: noticeOf(e), row: { account_id: e.account_id, message_id: "" } };
     card = opened;
-    if (e.uid) void answers(opened, e.uid);
+    // One's own meeting and a cancelled one take no answer: no letter would give them buttons.
+    if (e.uid && e.mine !== "organizer" && !e.cancelled) void answers(opened, e.uid);
   }
 
   // The card answers through the meeting's invitation letter, as the reader does, when the mailbox
@@ -170,7 +173,9 @@
     // A failed lookup only leaves the card without answers, as a meeting with no letter is.
     const letter = await meetingLetter(ctx, opened.row.account_id, uid).catch(() => null);
     if (card !== opened || !letter?.answerable) return;
-    const notice = { ...opened.notice, answerable: true, answer: letter.answer ?? opened.notice.answer };
+    // A letter to answer is an invitation, whatever the calendar says of the meeting: the heading
+    // says what the reader says for it.
+    const notice: Notice = { ...opened.notice, method: "request", answerable: true, answer: letter.answer ?? opened.notice.answer };
     card = { ...opened, notice, row: { ...opened.row, message_id: letter.message_id } };
   }
 
@@ -198,11 +203,24 @@
   }
 
   // The focus gone from the card closes it. A window left for another (Alt+Tab) gives no element
-  // the focus, and the card is there when the user comes back.
+  // the focus, and the card is there when the user comes back. A click on no control gives none
+  // either, and neither does a focused button the card takes away, as an answer told does. The next
+  // frame tells them apart: the card takes back the focus a removed button dropped to the body.
   function leftCard(e: FocusEvent) {
     const to = e.relatedTarget as Node | null;
     if (cardEl?.contains(to) || (!to && !document.hasFocus())) return;
-    card = null;
+    if (to) {
+      card = null;
+      return;
+    }
+    const box = cardEl;
+    const from = e.target as Node;
+    requestAnimationFrame(() => {
+      const at = document.activeElement;
+      if (!box || cardEl !== box || box.contains(at)) return;
+      if ((!at || at === document.body) && !from.isConnected) focusTarget(box).focus({ preventScroll: true });
+      else card = null;
+    });
   }
 
   // The card is last on the page, so Tab out of it would leave the page. Tab goes through the
@@ -225,14 +243,15 @@
   }
 
   // A card is placed again when it grows with the answers of its letter, and the focus stays where it
-  // is. A meeting the grid has drawn anew since leaves the card where it stands.
+  // is. A meeting the grid has drawn anew since is found again by its id.
   $effect(() => {
     if (!card || !cardEl) return;
     const box = cardEl;
     const opening = untrack(() => !pos);
+    if (anchor && !anchor.isConnected) anchor = entryEl(card.id) ?? anchor;
     if (anchor && (opening || anchor.isConnected)) pos = beside(anchor.getBoundingClientRect(), root.getBoundingClientRect(), { w: box.offsetWidth, h: box.scrollHeight });
     // The card is hidden until placed, and a hidden element takes no focus.
-    if (opening) requestAnimationFrame(() => (box.querySelector<HTMLElement>(".letter") ?? box).focus({ preventScroll: true }));
+    if (opening) requestAnimationFrame(() => focusTarget(box).focus({ preventScroll: true }));
   });
 
   // Only while the focus is still the page's, or nowhere: a user who went elsewhere keeps it there.
