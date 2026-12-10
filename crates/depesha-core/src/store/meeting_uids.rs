@@ -1,24 +1,37 @@
-//! The meeting a cached letter invites to or cancels, by the meeting's `UID`: the calendar answers
-//! a meeting through the letter that brought it. The table is made at open, as `snippets` is, so
-//! `user_version` does not move and an older Depesha still opens the cache. Bodies that an older
-//! Depesha saves after the backfill is done get no row until they are saved again.
+//! The meeting a cached letter invites to or cancels, by the meeting's `UID`, and which of the two
+//! it does: the calendar answers a meeting through the letter that brought it, and knows a meeting
+//! as cancelled by its newest letter. The table and its `cancels` are made at open, as `snippets`
+//! is, so `user_version` does not move and an older Depesha still opens the cache. Bodies that an
+//! older Depesha saves after the backfill is done get no row, or one read as an invitation, until
+//! they are saved again.
 //!
 //! A row goes with its letter: the foreign key cascades.
 
+use std::collections::HashSet;
+
 use rusqlite::{Connection, OptionalExtension, params};
 
+use super::{add_column, json_list};
 use crate::Result;
 use crate::calendar::Method;
 
 pub(super) const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS meeting_uids (
     message_id INTEGER PRIMARY KEY REFERENCES messages (id) ON DELETE CASCADE,
-    uid        TEXT NOT NULL
+    uid        TEXT NOT NULL,
+    cancels    INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS meeting_uids_by_uid ON meeting_uids (uid);";
 
+// The backfill's mark in `backfills`. The rows 0.9.0 wrote under its mark `meeting_uids` do not
+// say which letter cancels, so the backfill runs once more under a name of its own.
+const BACKFILL: &str = "meeting_methods";
+const BACKFILL_0_9_0: &str = "meeting_uids";
+
 pub(super) fn schema(conn: &Connection) -> Result<()> {
     conn.execute_batch(SCHEMA)?;
+    // The table of 0.9.0 has no `cancels`.
+    add_column(conn, "meeting_uids", "cancels", "INTEGER NOT NULL DEFAULT 0")?;
     Ok(())
 }
 
@@ -35,26 +48,26 @@ fn may_hold_calendar(raw: &[u8]) -> bool {
         .any(|mark| raw.windows(mark.len()).any(|w| w.eq_ignore_ascii_case(mark.as_bytes())))
 }
 
-/// The `UID` of the meeting or series the letter invites to or cancels. A reply carries the same
-/// `UID` and is left out: the reader's own answer in Sent would otherwise stand for the meeting. So
-/// is a letter about one occurrence of a series: the grid would answer only that occurrence from
-/// the card of any other.
-pub(super) fn uid_of(raw: &[u8]) -> Option<String> {
+/// The `UID` of the meeting or series the letter invites to or cancels, with which of the two it
+/// does. A reply carries the same `UID` and is left out: the reader's own answer in Sent would
+/// otherwise stand for the meeting. So is a letter about one occurrence of a series: the grid would
+/// answer only that occurrence from the card of any other.
+pub(super) fn uid_of(raw: &[u8]) -> Option<(Method, String)> {
     if !may_hold_calendar(raw) {
         return None;
     }
     let (method, uid) = crate::calendar::series_uid(raw)?;
-    matches!(method, Method::Request | Method::Cancel).then_some(uid)
+    matches!(method, Method::Request | Method::Cancel).then_some((method, uid))
 }
 
 /// Keeps the meeting of a letter, or drops the row of a letter with none. A letter gone meanwhile
 /// gets no row.
-pub(super) fn save(conn: &Connection, id: i64, uid: Option<&str>) -> Result<()> {
-    match uid {
-        Some(uid) => conn.execute(
-            "INSERT OR REPLACE INTO meeting_uids (message_id, uid)
-             SELECT ?1, ?2 WHERE EXISTS (SELECT 1 FROM messages WHERE id = ?1)",
-            params![id, uid],
+pub(super) fn save(conn: &Connection, id: i64, meeting: Option<&(Method, String)>) -> Result<()> {
+    match meeting {
+        Some((method, uid)) => conn.execute(
+            "INSERT OR REPLACE INTO meeting_uids (message_id, uid, cancels)
+             SELECT ?1, ?2, ?3 WHERE EXISTS (SELECT 1 FROM messages WHERE id = ?1)",
+            params![id, uid, *method == Method::Cancel],
         )?,
         None => conn.execute("DELETE FROM meeting_uids WHERE message_id = ?1", [id])?,
     };
@@ -82,15 +95,30 @@ pub(super) fn letter(conn: &Connection, account_id: &str, uid: &str) -> Result<O
         .optional()?)
 }
 
+/// Of the meetings `uids`, those whose newest letter in the mailbox, in any folder, cancels them. Of
+/// two letters at one moment the invitation stands: a meeting shown as cancelled by mistake is
+/// missed, one shown as held by mistake costs only a look.
+pub(super) fn cancelled(conn: &Connection, account_id: &str, uids: &[&str]) -> Result<HashSet<String>> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT uid FROM (
+             SELECT u.uid, u.cancels,
+                    ROW_NUMBER() OVER (PARTITION BY u.uid ORDER BY m.date DESC, u.cancels, m.id DESC) AS newest
+             FROM meeting_uids u JOIN messages m ON m.id = u.message_id
+             WHERE u.uid IN (SELECT value FROM json_each(?2)) AND m.account_id = ?1
+         )
+         WHERE newest = 1 AND cancels",
+    )?;
+    let rows = stmt.query_map(params![account_id, json_list(uids)], |r| r.get(0))?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
 /// Where the backfill of the bodies cached before the table stopped, by body id; none when it is
 /// done. The mark is a row of `backfills`, not `user_version`.
 pub(super) fn backfill_cursor(conn: &Connection) -> Result<Option<i64>> {
     let (cursor, done): (i64, bool) = conn
-        .query_row(
-            "SELECT cursor, done FROM backfills WHERE name = 'meeting_uids'",
-            [],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
+        .query_row("SELECT cursor, done FROM backfills WHERE name = ?1", [BACKFILL], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })
         .optional()?
         .unwrap_or((0, false));
     Ok((!done).then_some(cursor))
@@ -110,11 +138,14 @@ pub(super) fn backfill_round(conn: &Connection, cursor: i64, limit: u32) -> Resu
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
+/// Once done, the mark of 0.9.0 is set done too: a 0.9.0 opening the cache would otherwise run its
+/// own backfill and write its rows again without `cancels`.
 pub(super) fn backfill_mark(conn: &Connection, cursor: i64, done: bool) -> Result<()> {
-    conn.execute(
-        "INSERT OR REPLACE INTO backfills (name, cursor, done) VALUES ('meeting_uids', ?1, ?2)",
-        params![cursor, done],
-    )?;
+    let mut mark = conn.prepare_cached("INSERT OR REPLACE INTO backfills (name, cursor, done) VALUES (?1, ?2, ?3)")?;
+    mark.execute(params![BACKFILL, cursor, done])?;
+    if done {
+        mark.execute(params![BACKFILL_0_9_0, cursor, true])?;
+    }
     Ok(())
 }
 
@@ -122,6 +153,7 @@ pub(super) fn backfill_mark(conn: &Connection, cursor: i64, done: bool) -> Resul
 mod tests {
     use rusqlite::params;
 
+    use crate::calendar::Method;
     use crate::domain::{Flags, Folder, FolderRole};
     use crate::message::Summary;
     use crate::store::{NewMessage, Store};
@@ -417,8 +449,175 @@ mod tests {
     #[test]
     fn a_row_for_a_letter_gone_is_not_written() {
         let store = Store::open_in_memory().unwrap();
-        super::save(&store.conn(), 404, Some("meet@x")).unwrap();
+        super::save(&store.conn(), 404, Some(&(Method::Request, "meet@x".to_owned()))).unwrap();
         assert_eq!(indexed(&store, 404), None);
+    }
+
+    /// A letter of `account` in `folder` about the meeting `meeting`, with its body.
+    fn about(store: &Store, account: &str, folder: &str, uid: u32, date: i64, method: &str, meeting: &str) -> i64 {
+        let id = letter(store, account, folder, uid, &format!("{method}-{uid}-{folder}@x"), date);
+        store.save_body(id, &calendar_letter(method, meeting), "").unwrap();
+        id
+    }
+
+    fn cancelled(store: &Store, account: &str, uids: &[&str]) -> Vec<String> {
+        let mut found: Vec<String> = store.cancelled_meetings(account, uids).unwrap().into_iter().collect();
+        found.sort();
+        found
+    }
+
+    fn cancels(store: &Store, id: i64) -> Option<bool> {
+        store
+            .conn()
+            .query_row("SELECT cancels FROM meeting_uids WHERE message_id = ?1", [id], |r| {
+                r.get(0)
+            })
+            .ok()
+    }
+
+    #[test]
+    fn a_cancellation_after_the_invitation_cancels_the_meeting() {
+        let store = Store::open_in_memory().unwrap();
+        folders(&store, "a");
+        about(&store, "a", "INBOX", 1, 1_000, "REQUEST", "meet@x");
+        let cancel = about(&store, "a", "Archive", 1, 2_000, "CANCEL", "meet@x");
+        assert_eq!(cancels(&store, cancel), Some(true));
+        assert_eq!(cancelled(&store, "a", &["meet@x"]), ["meet@x"]);
+    }
+
+    /// The organizer may invite again after a cancellation.
+    #[test]
+    fn an_invitation_after_the_cancellation_brings_the_meeting_back() {
+        let store = Store::open_in_memory().unwrap();
+        folders(&store, "a");
+        about(&store, "a", "INBOX", 1, 1_000, "CANCEL", "meet@x");
+        let request = about(&store, "a", "INBOX", 2, 2_000, "REQUEST", "meet@x");
+        assert_eq!(cancels(&store, request), Some(false));
+        assert!(cancelled(&store, "a", &["meet@x"]).is_empty());
+    }
+
+    #[test]
+    fn a_cancellation_in_another_mailbox_or_none_cancels_nothing() {
+        let store = Store::open_in_memory().unwrap();
+        folders(&store, "a");
+        folders(&store, "b");
+        about(&store, "a", "INBOX", 1, 1_000, "REQUEST", "meet@x");
+        about(&store, "b", "INBOX", 1, 2_000, "CANCEL", "meet@x");
+        assert!(cancelled(&store, "a", &["meet@x", "unknown@x"]).is_empty());
+        assert_eq!(cancelled(&store, "b", &["meet@x"]), ["meet@x"]);
+        assert!(cancelled(&store, "a", &[]).is_empty());
+    }
+
+    #[test]
+    fn of_two_letters_at_one_moment_the_invitation_stands() {
+        let store = Store::open_in_memory().unwrap();
+        folders(&store, "a");
+        about(&store, "a", "INBOX", 2, 1_000, "CANCEL", "meet@x");
+        about(&store, "a", "INBOX", 1, 1_000, "REQUEST", "meet@x");
+        assert!(cancelled(&store, "a", &["meet@x"]).is_empty());
+    }
+
+    #[test]
+    fn a_cancelled_occurrence_does_not_cancel_the_series() {
+        let store = Store::open_in_memory().unwrap();
+        folders(&store, "a");
+        let series = letter(&store, "a", "INBOX", 1, "s@x", 1_000);
+        let cancel = letter(&store, "a", "INBOX", 2, "c@x", 2_000);
+        store
+            .save_body(series, &calendar_letter_of("REQUEST", &event("meet@x", SERIES)), "")
+            .unwrap();
+        store
+            .save_body(cancel, &calendar_letter_of("CANCEL", &event("meet@x", OCCURRENCE)), "")
+            .unwrap();
+        assert!(cancelled(&store, "a", &["meet@x"]).is_empty());
+    }
+
+    /// The table as Depesha 0.9.0 left it: no `cancels`, its rows written, its backfill done.
+    fn as_in_0_9_0(store: &Store, rows: &[(i64, &str)]) {
+        let conn = store.conn();
+        conn.execute_batch(
+            "DROP TABLE meeting_uids;
+             CREATE TABLE meeting_uids (
+                 message_id INTEGER PRIMARY KEY REFERENCES messages (id) ON DELETE CASCADE,
+                 uid        TEXT NOT NULL
+             );
+             CREATE INDEX meeting_uids_by_uid ON meeting_uids (uid);
+             DELETE FROM backfills;
+             INSERT INTO backfills (name, cursor, done) VALUES ('meeting_uids', 0, 1);",
+        )
+        .unwrap();
+        for (id, uid) in rows {
+            conn.execute(
+                "INSERT INTO meeting_uids (message_id, uid) VALUES (?1, ?2)",
+                params![id, uid],
+            )
+            .unwrap();
+        }
+    }
+
+    #[test]
+    fn a_cache_of_0_9_0_gains_the_column_and_keeps_its_rows() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("mail.sqlite");
+        let (request, cancel) = {
+            let store = Store::open(&path).unwrap();
+            folders(&store, "a");
+            let request = about(&store, "a", "INBOX", 1, 1_000, "REQUEST", "meet@x");
+            let cancel = about(&store, "a", "INBOX", 2, 2_000, "CANCEL", "meet@x");
+            as_in_0_9_0(&store, &[(request, "meet@x"), (cancel, "meet@x")]);
+            (request, cancel)
+        };
+        let store = Store::open(&path).unwrap();
+        assert_eq!(indexed(&store, request).as_deref(), Some("meet@x"));
+        assert_eq!(indexed(&store, cancel).as_deref(), Some("meet@x"));
+        assert_eq!(cancels(&store, cancel), Some(false), "not known before the backfill");
+        drop(store);
+        assert!(Store::open(&path).is_ok(), "the column is added once");
+    }
+
+    /// The rows 0.9.0 made do not say which letter cancels: the backfill reads them again, once.
+    #[test]
+    fn the_backfill_tells_the_cancellations_of_rows_made_before_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("mail.sqlite");
+        let cancel = {
+            let store = Store::open(&path).unwrap();
+            folders(&store, "a");
+            let request = about(&store, "a", "INBOX", 1, 1_000, "REQUEST", "meet@x");
+            let cancel = about(&store, "a", "INBOX", 2, 2_000, "CANCEL", "meet@x");
+            as_in_0_9_0(&store, &[(request, "meet@x"), (cancel, "meet@x")]);
+            cancel
+        };
+        let store = Store::open(&path).unwrap();
+        assert!(cancelled(&store, "a", &["meet@x"]).is_empty());
+        assert_eq!(store.backfill_meeting_uids(10).unwrap(), (2, true));
+        assert_eq!(cancels(&store, cancel), Some(true));
+        assert_eq!(cancelled(&store, "a", &["meet@x"]), ["meet@x"]);
+        assert_eq!(store.backfill_meeting_uids(10).unwrap(), (0, true), "done once");
+        drop(store);
+        let store = Store::open(&path).unwrap();
+        assert_eq!(
+            store.backfill_meeting_uids(10).unwrap(),
+            (0, true),
+            "done after a restart"
+        );
+    }
+
+    /// 0.9.0 opening the cache later would run its own backfill and write rows without `cancels`.
+    #[test]
+    fn a_finished_backfill_keeps_0_9_0_from_running_its_own() {
+        let store = Store::open_in_memory().unwrap();
+        folders(&store, "a");
+        let id = letter(&store, "a", "INBOX", 1, "m1@x", 1_000);
+        old_body(&store, id, &calendar_letter("CANCEL", "meet@x"));
+        assert_eq!(store.backfill_meeting_uids(10).unwrap(), (1, true));
+        let old_done: bool = store
+            .conn()
+            .query_row("SELECT done FROM backfills WHERE name = 'meeting_uids'", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert!(old_done);
     }
 
     /// The backfill's `LIKE` and `may_hold_calendar` know the same marks, in any case.

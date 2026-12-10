@@ -2306,6 +2306,12 @@ impl Store {
         meeting_uids::letter(&self.read(), account_id, uid)
     }
 
+    /// Of the calendar's meetings `uids` of the mailbox, those its newest letter about them cancels;
+    /// see `meeting_uids::cancelled`.
+    pub fn cancelled_meetings(&self, account_id: &str, uids: &[&str]) -> Result<HashSet<String>> {
+        meeting_uids::cancelled(&self.read(), account_id, uids)
+    }
+
     /// One round of indexing the meetings of the bodies cached before the index: `batch` bodies
     /// are looked at. Returns how many letters it indexed and whether the cache is done.
     pub fn backfill_meeting_uids(&self, batch: u32) -> Result<(usize, bool)> {
@@ -2314,7 +2320,7 @@ impl Store {
         };
         // Bodies are read and parsed outside the writer's lock; the write is one short transaction.
         let found = meeting_uids::backfill_round(&self.read(), cursor, batch)?;
-        let uids: Vec<(i64, String)> = found
+        let meetings: Vec<(i64, (crate::calendar::Method, String))> = found
             .iter()
             .filter_map(|(id, raw)| Some((*id, meeting_uids::uid_of(raw.as_deref()?)?)))
             .collect();
@@ -2322,12 +2328,12 @@ impl Store {
         let last = found.last().map_or(cursor, |f| f.0);
         let mut conn = self.conn();
         let tx = conn.transaction()?;
-        for (id, uid) in &uids {
-            meeting_uids::save(&tx, *id, Some(uid))?;
+        for (id, meeting) in &meetings {
+            meeting_uids::save(&tx, *id, Some(meeting))?;
         }
         meeting_uids::backfill_mark(&tx, last, done)?;
         tx.commit()?;
-        Ok((uids.len(), done))
+        Ok((meetings.len(), done))
     }
 
     /// The letter's text for the list (#177), or none when it was never read.
@@ -2469,7 +2475,7 @@ impl Store {
         tx.execute("UPDATE search SET body = ?2 WHERE rowid = ?1", params![id, text])?;
         // The list's preview (#177): a letter whose body is here needs no fetch for it.
         snippets::save(&tx, id, &crate::snippet::normalize(text))?;
-        meeting_uids::save(&tx, id, meeting.as_deref())?;
+        meeting_uids::save(&tx, id, meeting.as_ref())?;
         // The headers came with the letter: a letter cached before the importance was kept, or
         // left unknown by the backfill because the body came after it, says it now (#72). Normal
         // fills only an unknown one.

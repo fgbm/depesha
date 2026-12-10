@@ -228,8 +228,9 @@ pub struct Failed {
 pub async fn events(state: &Arc<AppState>, from: i64, to: i64) -> CmdResult<Span> {
     let (from, to) = window(from, to)?;
     let (mailboxes, begun) = sources(state).await;
-    let (span, refused_changed) = ask_all(&state.calendar, mailboxes, &begun, from, to, |_| true).await;
+    let (mut span, refused_changed) = ask_all(&state.calendar, mailboxes, &begun, from, to, |_| true).await;
     tell_refused(state, refused_changed);
+    cancel_by_letters(state, &mut span.events).await;
     Ok(span)
 }
 
@@ -243,9 +244,69 @@ pub async fn background_events(
 ) -> CmdResult<Span> {
     let (from, to) = window(from, to)?;
     let (mailboxes, begun) = sources(state).await;
-    let (span, refused_changed) = ask_background(&state.calendar, mailboxes, &begun, from, to, running).await;
+    let (mut span, refused_changed) = ask_background(&state.calendar, mailboxes, &begun, from, to, running).await;
     tell_refused(state, refused_changed);
+    cancel_by_letters(state, &mut span.events).await;
     Ok(span)
+}
+
+// A meeting is cancelled when its server says so, else when the newest letter about its UID in
+// its mailbox is a cancellation: Exchange may leave a cancelled meeting unmarked. The cache is read
+// off the runtime. When the read fails, the meetings stay as their servers gave them.
+async fn cancel_by_letters(state: &Arc<AppState>, events: &mut [Event]) {
+    let open = open_uids(events);
+    if open.is_empty() {
+        return;
+    }
+    let store = state.store.clone();
+    let found = tokio::task::spawn_blocking(move || {
+        open.into_iter()
+            .filter_map(|(account_id, uids)| {
+                let uids: Vec<&str> = uids.iter().map(String::as_str).collect();
+                match store.cancelled_meetings(&account_id, &uids) {
+                    Ok(cancelled) => Some((account_id, cancelled)),
+                    Err(e) => {
+                        tracing::debug!(
+                            account = %mailbox_tag(&account_id),
+                            kind = e.kind().as_str(),
+                            tag = e.tag(),
+                            "calendar: the cancellations by letter were not read"
+                        );
+                        None
+                    }
+                }
+            })
+            .collect::<HashMap<_, _>>()
+    })
+    .await;
+    match found {
+        Ok(cancelled) => mark_cancelled(events, &cancelled),
+        Err(e) if e.is_panic() => std::panic::resume_unwind(e.into_panic()),
+        // Nothing aborts the task: one that went away went with the runtime.
+        Err(_) => {}
+    }
+}
+
+// The UIDs of the meetings their server does not call cancelled, by mailbox id.
+fn open_uids(events: &[Event]) -> HashMap<String, HashSet<String>> {
+    let mut open: HashMap<String, HashSet<String>> = HashMap::new();
+    for e in events.iter().filter(|e| !e.cancelled) {
+        if let Some(uid) = &e.uid {
+            open.entry(e.account_id.clone()).or_default().insert(uid.clone());
+        }
+    }
+    open
+}
+
+// `cancelled` holds, by mailbox id, the UIDs whose newest letter there is a cancellation.
+fn mark_cancelled(events: &mut [Event], cancelled: &HashMap<String, HashSet<String>>) {
+    for e in events {
+        let by_letter = e
+            .uid
+            .as_ref()
+            .is_some_and(|uid| cancelled.get(&e.account_id).is_some_and(|uids| uids.contains(uid)));
+        e.cancelled |= by_letter;
+    }
 }
 
 // The plugin reads the marks of refused logins through `status` and hears of a change here, once
@@ -1182,6 +1243,61 @@ mod tests {
             cancelled: false,
             calendar: None,
         }
+    }
+
+    fn with_uid(account_id: &str, id: &str, uid: Option<&str>, cancelled: bool) -> Event {
+        Event {
+            uid: uid.map(str::to_owned),
+            cancelled,
+            ..meeting(account_id, id, 9)
+        }
+    }
+
+    fn uids(list: &[&str]) -> HashSet<String> {
+        list.iter().map(|&uid| uid.to_owned()).collect()
+    }
+
+    #[test]
+    fn the_letters_are_asked_of_the_meetings_not_cancelled_by_their_mailbox() {
+        let events = [
+            with_uid("a", "1", Some("held@x"), false),
+            with_uid("a", "2", Some("held@x"), false),
+            with_uid("a", "3", Some("gone@x"), false),
+            with_uid("b", "4", Some("gone@x"), false),
+            with_uid("a", "5", None, false),
+            with_uid("a", "6", Some("said@x"), true),
+        ];
+        assert_eq!(
+            open_uids(&events),
+            HashMap::from([
+                ("a".to_owned(), uids(&["held@x", "gone@x"])),
+                ("b".to_owned(), uids(&["gone@x"])),
+            ])
+        );
+    }
+
+    /// The letters of one mailbox say nothing of another's meeting with the same `UID`.
+    #[test]
+    fn a_meeting_is_cancelled_by_the_letters_of_its_own_mailbox() {
+        let mut events = [
+            with_uid("a", "held", Some("held@x"), false),
+            with_uid("a", "gone", Some("gone@x"), false),
+            with_uid("b", "theirs", Some("gone@x"), false),
+            with_uid("a", "bare", None, false),
+            with_uid("a", "said", Some("said@x"), true),
+        ];
+        mark_cancelled(&mut events, &HashMap::from([("a".to_owned(), uids(&["gone@x"]))]));
+        let marks: Vec<(&str, bool)> = events.iter().map(|e| (e.id.as_str(), e.cancelled)).collect();
+        assert_eq!(
+            marks,
+            [
+                ("held", false),
+                ("gone", true),
+                ("theirs", false),
+                ("bare", false),
+                ("said", true)
+            ]
+        );
     }
 
     fn busy() -> Error {
