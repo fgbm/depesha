@@ -590,6 +590,13 @@
     box-shadow: 0 14px 36px rgb(0 0 0 / 28%);
   }
 
+  /* The three answers stand in one row, as in the reader; a long title wraps at the bound. */
+  .card:has(:global(.cal)) {
+    width: max-content;
+    min-width: min(298px, calc(100vw - 16px));
+    max-width: min(380px, calc(100vw - 16px));
+  }
+
   .card:focus {
     outline: none;
   }

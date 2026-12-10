@@ -246,16 +246,21 @@ describe("the week grid", () => {
   });
 });
 
-// The z-index a browser gives a meeting. jsdom draws no styles and puts an inline style over an
-// `!important` rule, so the last `!important` rule of the grid that matches is read here, with the
-// meeting's custom properties put in; without one, the library's inline value stays.
-function zIndex(el: HTMLElement) {
+// The rules of the grid's style, as a browser reads them: jsdom draws no styles of a component.
+function gridRules(): CSSStyleRule[] {
   const style = document.createElement("style");
   style.textContent = /<style>([\s\S]*)<\/style>/.exec(readFileSync("plugins/calendar/Grid.svelte", "utf8"))![1].replace(/:global\(([^)]*)\)/g, "$1");
   document.head.append(style);
   const rules = [...style.sheet!.cssRules] as CSSStyleRule[];
   style.remove();
-  const set = rules.filter((r) => r.style?.getPropertyPriority("z-index") === "important" && el.matches(r.selectorText)).at(-1)?.style.getPropertyValue("z-index") ?? el.style.zIndex;
+  return rules;
+}
+
+// The z-index a browser gives a meeting. jsdom puts an inline style over an `!important` rule, so
+// the last `!important` rule of the grid that matches is read here, with the meeting's custom
+// properties put in; without one, the library's inline value stays.
+function zIndex(el: HTMLElement) {
+  const set = gridRules().filter((r) => r.style?.getPropertyPriority("z-index") === "important" && el.matches(r.selectorText)).at(-1)?.style.getPropertyValue("z-index") ?? el.style.zIndex;
   const sum = set.replace(/var\((--\w+)\)/g, (_, name: string) => el.style.getPropertyValue(name)).replace(/^calc\((.*)\)$/, "$1");
   return sum.split("+").reduce((total, n) => total + Number(n), 0);
 }
@@ -1332,5 +1337,32 @@ describe("the card of several when the letters are asked again", () => {
     await settle();
     expect(target.querySelector("[role=dialog]")).toBeNull();
     expect(document.activeElement).toBe(target.querySelector(".grid"));
+  });
+});
+
+describe("the width of a card", () => {
+  const ruleOf = (selector: string) => gridRules().find((r) => r.selectorText?.replace(/\s+/g, " ") === selector)!;
+
+  it("is a meeting's as wide as its three answers in one row, within a bound and the window", async () => {
+    await open({ events: [INVITED()], failed: [] }, { letter: async () => LETTER });
+    await openMeeting("Ретро");
+    expect(answers()).toEqual(["Принять", "Под вопросом", "Отклонить"]);
+    const rule = ruleOf(".card:has(.cal)");
+    expect(dialog()!.matches(rule.selectorText)).toBe(true);
+    expect(rule.style.getPropertyValue("width")).toBe("max-content");
+    expect(rule.style.getPropertyValue("min-width")).toBe("min(298px, calc(100vw - 16px))");
+    expect(rule.style.getPropertyValue("max-width")).toBe("min(380px, calc(100vw - 16px))");
+  });
+
+  it("stays as it was for the letters of a pill, which are cut to it", async () => {
+    await open({ events: [], failed: [] }, { rows: LETTERS });
+    pill("3 письма")?.click();
+    flushSync();
+    await vi.advanceTimersByTimeAsync(20);
+    const rule = ruleOf(".card:has(.cal)");
+    expect(dialog()!.matches(rule.selectorText)).toBe(false);
+    const card = ruleOf(".card");
+    expect(card.style.getPropertyValue("width")).toBe("298px");
+    expect(card.style.getPropertyValue("max-width")).toBe("calc(100vw - 16px)");
   });
 });
