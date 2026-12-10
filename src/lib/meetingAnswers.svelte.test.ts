@@ -151,3 +151,15 @@ describe("the menu of the key", () => {
     expect(meetingAnswers.menu).toBeNull();
   });
 });
+
+describe("the menu a plugin opens", () => {
+  it("sends the answer picked even when the opener fails to take the focus back", async () => {
+    api.meetingAnswer.mockResolvedValue(0);
+    meetingAnswers.openFor({ account_id: "a", message_id: "m1@x" }, { x: 1, y: 2 }, () => {
+      throw new Error("the page is gone");
+    });
+    expect(() => meetingAnswers.pick("accepted")).toThrow("the page is gone");
+    await flush();
+    expect(api.meetingAnswer).toHaveBeenCalledWith("a", "m1@x", "accepted");
+  });
+});

@@ -198,6 +198,8 @@
   // the card closes it, as leaving it does.
   function backFromMenu(id: string, fromCard: boolean) {
     asking = false;
+    // The page went while the menu was open: there is nothing to give the focus to.
+    if (!area) return;
     const at = document.activeElement;
     if (at && at !== document.body && at.isConnected) {
       if (fromCard && !cardEl?.contains(at)) card = null;
@@ -230,8 +232,9 @@
     const focus = document.activeElement;
     if (!letter || meetingOf(focus) !== id) return;
     const fromCard = !!cardEl?.contains(focus);
-    asking = fromCard;
+    // Set after the call: a menu it replaces calls its own `onclose`, which clears the flag.
     openAnswerMenu({ letter, at: anchorOf((entryEl(id) ?? area).getBoundingClientRect()), onclose: () => backFromMenu(id, fromCard) });
+    asking = fromCard;
   }
 
   async function answerable(accountId: string, uid: string) {

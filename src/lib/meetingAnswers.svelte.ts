@@ -103,8 +103,9 @@ class MeetingAnswers {
 
   pick(answer: Answer, box?: Element | null) {
     const row = this.menu?.row;
-    this.close(box);
+    // The answer goes first: an opener that fails as the menu goes must not lose it.
     if (row) void this.give(row, answer);
+    this.close(box);
   }
 }
 

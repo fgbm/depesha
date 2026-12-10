@@ -912,6 +912,18 @@ describe("the key of the answer to an invitation in the grid: the grid drawn ane
     expect(heard).toEqual([]);
   });
 
+  it("sends «1» picked after the page went with the menu still open", async () => {
+    await open({ events: [INVITED()], failed: [] }, { letter: async () => LETTER });
+    await answerKey("Ретро");
+    unmount(shown!);
+    shown = undefined;
+    press(menu()!.querySelector("button")!, "1");
+    await vi.advanceTimersByTimeAsync(0);
+    flushSync();
+    expect(menu()).toBeNull();
+    expect(invoke).toHaveBeenCalledWith("meeting_answer", { accountId: "a", messageId: "<m1@example.org>", answer: "accepted" });
+  });
+
   it("gives the focus to the meeting drawn anew after Esc, when a colour changed", async () => {
     const { colors } = await open({ events: [INVITED()], failed: [] }, { letter: async () => LETTER });
     await answerKey("Ретро");
