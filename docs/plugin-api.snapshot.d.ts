@@ -441,7 +441,6 @@ export interface PluginContext {
             display_name: string;
             label?: string;
             waiting?: Waiting;
-            exchange: boolean;
         }[];
         accountColor(id: string): string;
         folders(): FolderInfo[];
@@ -543,6 +542,7 @@ export interface PluginContext {
             };
             page?: string;
         }): void;
+        openSettings(): void;
         overlay(r: Rendered): void;
         fileViewer(v: FileViewer): void;
     };

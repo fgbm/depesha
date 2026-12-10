@@ -28,6 +28,7 @@ const event = (over: Partial<Event> = {}): Event => ({
   organizer: { name: "Анна Соколова", email: "anna@example.org" },
   mine: "accepted",
   cancelled: false,
+  calendar: null,
   ...over,
 });
 
@@ -72,10 +73,19 @@ describe("the card of a meeting in the grid", () => {
     });
   });
 
-  it("keeps a timed meeting in UTC, without a zone name of the organizer's", () => {
+  it("keeps an Exchange meeting in UTC, without a zone name of the organizer's", () => {
     const [m] = noticeOf(event()).events;
     expect(m.start).toEqual({ year: 2026, month: 12, day: 10, hour: 7, minute: 0, all_day: false, zone: null, offset: 0 });
     expect(m.end).toEqual({ year: 2026, month: 12, day: 10, hour: 8, minute: 0, all_day: false, zone: null, offset: 0 });
+  });
+
+  it("keeps the zone and the offset of a CalDAV meeting, and a floating time floating", () => {
+    const moscow: Wall = { year: 2026, month: 12, day: 10, hour: 10, minute: 0, all_day: false, zone: "Europe/Moscow", offset: null };
+    const [m] = noticeOf(event({ calendar: "/a/main/", start: moscow, end: { ...moscow, hour: 11, offset: 3 * 3600 } })).events;
+    expect(m.start).toEqual(moscow);
+    expect(m.end).toEqual({ ...moscow, hour: 11, offset: 3 * 3600 });
+    const floating: Wall = { ...moscow, zone: null };
+    expect(noticeOf(event({ calendar: "/a/main/", start: floating, end: floating })).events[0].start).toEqual(floating);
   });
 
   it("gives an all-day meeting the reader's own dates, the end being the day after", () => {

@@ -1,5 +1,5 @@
-// What a plugin knows of a mailbox besides its name: the colour the sidebar gives it, and whether it
-// is on Exchange.
+// What a plugin knows of a mailbox besides its name: the colour the sidebar gives it. And the way
+// to its own page of Settings.
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { PluginContext } from "../plugin-api";
 import type { AccountView } from "../lib/types";
@@ -41,16 +41,30 @@ describe("a mailbox's colour for a plugin", () => {
 });
 
 describe("the mailboxes a plugin is given", () => {
-  it("say which are on Exchange, and carry no more of the core's account than the contract", () => {
+  it("carry no more of the core's account than the contract", () => {
     app.mailboxes.accounts = [
       { id: "a", email: "a@example.com", display_name: "Анна", label: "Работа", ews: { url: "https://mail.example.com/EWS/Exchange.asmx" } },
       { id: "b", email: "b@example.com", display_name: "", ews: null },
     ] as AccountView[];
     const list = contexts.get("cal")!.mail.accounts();
-    expect(list.map((a) => [a.id, a.exchange])).toEqual([
-      ["a", true],
-      ["b", false],
-    ]);
-    expect(list[0]).toEqual({ id: "a", email: "a@example.com", display_name: "Анна", label: "Работа", exchange: true });
+    expect(list.map((a) => a.id)).toEqual(["a", "b"]);
+    expect(list[0]).toEqual({ id: "a", email: "a@example.com", display_name: "Анна", label: "Работа" });
+  });
+});
+
+describe("Settings opened by a plugin", () => {
+  it("open on the plugin's own page, at its first group", () => {
+    app.ui.settingsOpen = false;
+    contexts.get("cal")!.ui.openSettings();
+    expect([app.ui.settingsOpen, app.ui.settingsPage, app.ui.settingsSection]).toEqual([true, "plugin:cal", "plugin:cal"]);
+  });
+
+  it("stay closed for a plugin switched off, as its other points do", () => {
+    app.ui.settingsOpen = false;
+    const ctx = contexts.get("cal")!;
+    app.settingsCtl.settings = { ...settings(), disabled_plugins: ["cal"] };
+    host.sync();
+    ctx.ui.openSettings();
+    expect(app.ui.settingsOpen).toBe(false);
   });
 });

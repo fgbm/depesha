@@ -16,6 +16,7 @@ export { placeMenu, placeSide, type Anchor, type Placed } from "../lib/anchor";
 export { DEFAULT_WORK_TIME, formatClock, parseClock, type Clock, type WorkTime } from "../lib/workTime";
 export { addrName, listDate, matches, roleLabel, size } from "../lib/format";
 export { keyText } from "../lib/keymap";
+export { instant } from "../lib/meeting";
 export type { FileViewer, ViewedFile } from "../lib/viewer";
 import type { FileViewer } from "../lib/viewer";
 import type { Meeting } from "../lib/types";
@@ -362,8 +363,7 @@ export interface PluginContext {
     opened(): OpenedMessage | null;
     /** Selected messages, or the opened one. */
     selection(): number[];
-    /** The mailboxes; `exchange` marks one on Exchange Web Services, which has a calendar. */
-    accounts(): { id: string; email: string; display_name: string; label?: string; waiting?: Waiting; exchange: boolean }[];
+    accounts(): { id: string; email: string; display_name: string; label?: string; waiting?: Waiting }[];
     /** The colour that marks the mailbox in the sidebar, as `ComposeContext.accountColor` gives it. */
     accountColor(id: string): string;
     folders(): FolderInfo[];
@@ -486,6 +486,8 @@ export interface PluginContext {
       /** @deprecated Ignored: every group stands on the plugins' page. */
       page?: string;
     }): void;
+    /** Shows this plugin's page of Settings with its first group lit, as a search hit is. */
+    openSettings(): void;
     /** Rendered on top of the window, e.g. a command palette. */
     overlay(r: Rendered): void;
     /**

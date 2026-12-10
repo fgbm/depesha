@@ -10,7 +10,7 @@ export interface Wall {
   hour: number;
   minute: number;
   all_day: boolean;
-  /** IANA name; `UTC` for Exchange's instants. */
+  /** IANA name; `UTC` for Exchange's instants and for a CalDAV time written in UTC. */
   zone: string | null;
   /** Seconds east of UTC. */
   offset: number | null;
@@ -35,8 +35,8 @@ export interface Event {
   start: Wall;
   end: Wall;
   /**
-   * Its `start` and `end` are the UTC instants of the mailbox's midnights, with their own
-   * `all_day` false. The days run from the local midnight nearest to `start` to the one nearest
+   * On Exchange its `start` and `end` are the UTC instants of the mailbox's midnights, with their
+   * own `all_day` false. The days run from the local midnight nearest to `start` to the one nearest
    * to `end`. That is a day off when the mailbox's and the reader's zones are 12 h or more apart.
    */
   all_day: boolean;
@@ -44,20 +44,59 @@ export interface Event {
   organizer: Party | null;
   mine: Mine;
   cancelled: boolean;
+  /** The href of the CalDAV calendar it comes from; null on Exchange. */
+  calendar: string | null;
 }
 
 export interface Failed {
   account_id: string;
+  /** The name of the calendar that did not answer; null when the whole mailbox did not. */
+  calendar: string | null;
+  href: string | null;
   error: { kind: string; message: string; cert?: unknown };
+}
+
+export interface CalendarOf {
+  account_id: string;
+  href: string;
+  name: string;
 }
 
 export interface Span {
   events: Event[];
-  /** Mailboxes that did not answer; the meetings of the others are in `events`. */
+  /** Mailboxes and calendars that did not answer; the meetings of the others are in `events`. */
   failed: Failed[];
+  /** Every calendar of the CalDAV mailboxes asked, hidden ones too, in the server's order. */
+  calendars: CalendarOf[];
 }
 
-/** The meetings of every Exchange mailbox between `from` and `to`, unix seconds. */
+export type Kind = "exchange" | "yandex";
+
+/** `refused`: the server refused the app password the last time it was used. */
+export type State = "ready" | "needs_password" | "refused";
+
+export interface Status {
+  account_id: string;
+  kind: Kind;
+  state: State;
+}
+
+/** The meetings between `from` and `to`, unix seconds, of every mailbox whose calendar is connected. */
 export function eventsBetween(ctx: PluginContext, from: number, to: number): Promise<Span> {
   return ctx.backend<Span>("calendar_events", { from, to });
+}
+
+/** The mailboxes that have a calendar; allowed in a window of one letter too. */
+export function calendarStatus(ctx: PluginContext): Promise<Status[]> {
+  return ctx.backend<Status[]>("calendar_status");
+}
+
+/** A Yandex mailbox's calendars, read with the app password given; the password is kept only when it works. */
+export function calendarConnect(ctx: PluginContext, accountId: string, password: string): Promise<CalendarOf[]> {
+  return ctx.backend<CalendarOf[]>("calendar_connect", { accountId, password });
+}
+
+/** None for Exchange; a Yandex mailbox without its password is a `bad-request`. */
+export function calendarList(ctx: PluginContext, accountId: string): Promise<CalendarOf[]> {
+  return ctx.backend<CalendarOf[]>("calendar_list", { accountId });
 }

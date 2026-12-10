@@ -1,5 +1,5 @@
-import type { Lang } from "@depesha/plugin-api";
-import type { Event, Wall } from "./events";
+import { instant as wallInstant, type Lang } from "@depesha/plugin-api";
+import type { CalendarOf, Event, Wall } from "./events";
 
 // An event as EventCalendar takes it (`EventInput`). `sub` is the muted second line: the time and the
 // place, or only the start after the title of a meeting too short for two lines. `level` is the step a
@@ -23,8 +23,10 @@ interface Timed {
   end: number;
 }
 
-// Exchange gives its instants as walls in UTC; `offset` is in seconds east of UTC.
-export const instant = (w: Wall) => Date.UTC(w.year, w.month - 1, w.day, w.hour, w.minute) - (w.offset ?? 0) * 1000;
+// In ms, as the core's card places a wall: by its zone, else its offset, else the reader's clock. So
+// the card and the grid agree on Exchange's walls in UTC, CalDAV's in a zone and floating ones. A
+// wall that is there always gives an instant.
+export const instant = (w: Wall) => wallInstant(w) ?? 0;
 
 const midnight = (ms: number, days = 0) => {
   const d = new Date(ms);
@@ -51,6 +53,27 @@ const isoDay = (ms: number) => {
 // The library joins the styles of an event into its `style` attribute, so anything but a hex
 // colour could add declarations of its own.
 const safeColor = (c: string) => (/^#[0-9a-f]{3,8}$/i.test(c) ? c : "var(--accent)");
+
+// Towards black and white in turn, then further (decision 4.1 А); the cycle starts again past the fifth.
+const SHADES = [-0.35, 0.35, -0.55, 0.55];
+
+// The colour of a mailbox's calendar `index` in the server's order: the first keeps the mailbox's
+// colour, the others are mixed towards black or white in sRGB. Anything but a hex of 3 or 6 digits
+// is left as it is.
+export function shade(color: string, index: number): string {
+  const hex = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.exec(color)?.[1];
+  if (index < 1 || !hex) return color;
+  const full = hex.length === 3 ? [...hex].map((d) => d + d).join("") : hex;
+  const mix = SHADES[(index - 1) % SHADES.length];
+  const to = mix < 0 ? 0 : 255;
+  const channels = [0, 2, 4].map((i) => {
+    const c = parseInt(full.slice(i, i + 2), 16);
+    return Math.round(c + (to - c) * Math.abs(mix))
+      .toString(16)
+      .padStart(2, "0");
+  });
+  return `#${channels.join("")}`;
+}
 
 // The local midnights an all-day meeting runs between, `end` the first after it: the ones nearest
 // to its ends, as Exchange gives the midnights of the mailbox's own zone.
@@ -106,9 +129,11 @@ function hours(clock: Intl.DateTimeFormat, lang: Lang, start: number, end: numbe
 }
 
 // Declined meetings are left out (decision 3.1 А). The order is the grid's: by start, the longer
-// first, so it takes the first column.
-export function shown(events: Event[], colorOf: (accountId: string) => string, lang: Lang): Shown[] {
+// first, so it takes the first column. A meeting takes the shade of its calendar's place among its
+// mailbox's own `calendars`; one of no calendar known takes the mailbox's colour.
+export function shown(events: Event[], colorOf: (accountId: string) => string, lang: Lang, calendars: CalendarOf[] = []): Shown[] {
   const clock = new Intl.DateTimeFormat(lang, { hour: "numeric", minute: "2-digit" });
+  const nth = (e: Event) => (e.calendar ? calendars.filter((c) => c.account_id === e.account_id).findIndex((c) => c.href === e.calendar) : 0);
   const list = events
     .filter((e) => e.mine !== "declined")
     .map((event): Timed => (event.all_day ? { event, ...allDaySpan(event) } : { event, start: instant(event.start), end: instant(event.end) }))
@@ -121,7 +146,7 @@ export function shown(events: Event[], colorOf: (accountId: string) => string, l
     const time = e.all_day ? "" : short ? clock.format(t.start) : hours(clock, lang, t.start, t.end);
     const classNames = e.cancelled ? ["pale"] : e.mine === "unanswered" ? ["ask"] : [];
     if (short) classNames.push("short");
-    const styles = [`--c: ${safeColor(colorOf(e.account_id))}`];
+    const styles = [`--c: ${safeColor(shade(colorOf(e.account_id), nth(e)))}`];
     const on = layer.get(t);
     const level = Math.min(on?.level ?? 0, LAST_LEVEL);
     if (on?.level === 0) classNames.push("under");

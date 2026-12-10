@@ -1,10 +1,12 @@
 import { placeMenu, placeSide, type Answer, type Meeting, type Notice, type Wall } from "@depesha/plugin-api";
-import type { Event, Mine, Wall as ExchangeWall } from "./events";
+import type { Event, Mine, Wall as EventWall } from "./events";
 import { allDaySpan } from "./map";
 
-// Without the zone's name: the card would show the organizer's time in UTC, and Exchange does not
-// say the organizer's zone. The offset stays, as the grid reads it, so both say the same time.
-const timed = (w: ExchangeWall): Wall => ({ year: w.year, month: w.month, day: w.day, hour: w.hour, minute: w.minute, all_day: false, zone: null, offset: w.offset ?? 0 });
+// A wall in UTC loses the zone's name: the card would show the organizer's time in UTC, and neither
+// Exchange nor a CalDAV time written in UTC says the organizer's zone. Its offset of 0 keeps the
+// instant. A real zone, an offset and a floating time stay as they are: the card and the grid read
+// them by the same rule (map.ts).
+const timed = (w: EventWall): Wall => (w.zone === "UTC" ? { ...w, all_day: false, zone: null, offset: 0 } : { ...w, all_day: false });
 
 const localDay = (ms: number): Wall => {
   const d = new Date(ms);

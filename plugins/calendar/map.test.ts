@@ -1,6 +1,6 @@
 import { afterAll, describe, expect, it } from "vitest";
-import type { Event, Wall } from "./events";
-import { shown, shownPills, type Shown } from "./map";
+import type { CalendarOf, Event, Wall } from "./events";
+import { shade, shown, shownPills, type Shown } from "./map";
 
 // The grid is drawn in the reader's own zone: the test takes Moscow and puts the zone back.
 const TZ = process.env.TZ;
@@ -29,6 +29,7 @@ const event = (from: string, to: string, over: Partial<Event> = {}): Event => ({
   organizer: null,
   mine: "accepted",
   cancelled: false,
+  calendar: null,
   ...over,
 });
 
@@ -90,6 +91,12 @@ describe("which meetings the grid shows, and how", () => {
     const [one] = show([{ ...event("2026-12-10T10:00Z", "2026-12-10T11:00Z"), start: moscow, end: { ...moscow, hour: 11 } }]);
     expect(one).toMatchObject({ start: "2026-12-10T07:00:00.000Z", end: "2026-12-10T08:00:00.000Z" });
     expect(one.extendedProps.sub).toBe("10:00–11:00");
+  });
+
+  it("takes a CalDAV wall with a zone name and no offset as the clock of that zone", () => {
+    const moscow = { ...wall("2026-12-10T10:00Z"), zone: "Europe/Moscow", offset: null };
+    const [one] = show([{ ...event("2026-12-10T10:00Z", "2026-12-10T11:00Z"), start: moscow, end: { ...moscow, hour: 11 } }]);
+    expect(one).toMatchObject({ start: "2026-12-10T07:00:00.000Z", end: "2026-12-10T08:00:00.000Z" });
   });
 });
 
@@ -203,5 +210,55 @@ describe("the pill of a letter", () => {
   it("stands at most one step past the last level a meeting takes", () => {
     const meetings = show(["09:00", "08:30", "08:15", "08:00", "07:45"].map((end) => event("2026-12-10T07:00Z", `2026-12-10T${end}Z`)));
     expect(level(pill(msk(10, 0), meetings))).toBe("4");
+  });
+});
+
+describe("the shades of a mailbox's calendars (decision 4.1 А)", () => {
+  it("keeps the mailbox's colour for the first calendar", () => {
+    expect(shade("#4a9a6a", 0)).toBe("#4a9a6a");
+  });
+
+  it("goes darker by 35 % for the second, lighter by 35 % for the third", () => {
+    expect(shade("#4a9a6a", 1)).toBe("#306445");
+    expect(shade("#4a9a6a", 2)).toBe("#89bd9e");
+  });
+
+  it("goes darker and lighter by 55 % next, then starts the cycle again", () => {
+    expect(shade("#4a9a6a", 3)).toBe("#214530");
+    expect(shade("#4a9a6a", 4)).toBe("#aed2bc");
+    expect(shade("#4a9a6a", 5)).toBe(shade("#4a9a6a", 1));
+    expect(shade("#4a9a6a", 8)).toBe(shade("#4a9a6a", 4));
+  });
+
+  it("reads a colour of three digits and answers with six", () => {
+    expect(shade("#fff", 1)).toBe("#a6a6a6");
+    expect(shade("#fff", 0)).toBe("#fff");
+  });
+
+  it("leaves what is not a colour as it is", () => {
+    expect(shade("red; background: url(x)", 1)).toBe("red; background: url(x)");
+  });
+
+  it("paints a meeting of a mailbox's second calendar in the first shade, by the server's order of the mailbox's own calendars", () => {
+    const calendars: CalendarOf[] = [
+      { account_id: "b", href: "/b/main/", name: "Основной" },
+      { account_id: "a", href: "/a/main/", name: "Основной" },
+      { account_id: "a", href: "/a/family/", name: "Семья" },
+    ];
+    const [main, family, exchange, gone] = shown(
+      [
+        event("2026-12-10T07:00Z", "2026-12-10T08:00Z", { calendar: "/a/main/" }),
+        event("2026-12-11T07:00Z", "2026-12-11T08:00Z", { calendar: "/a/family/" }),
+        event("2026-12-12T07:00Z", "2026-12-12T08:00Z"),
+        event("2026-12-13T07:00Z", "2026-12-13T08:00Z", { calendar: "/a/gone/" }),
+      ],
+      (id) => colors[id] ?? "",
+      "ru",
+      calendars,
+    );
+    expect(main.styles).toEqual(["--c: #3f7cc4"]);
+    expect(family.styles).toEqual([`--c: ${shade("#3f7cc4", 1)}`]);
+    expect(exchange.styles).toEqual(["--c: #3f7cc4"]);
+    expect(gone.styles).toEqual(["--c: #3f7cc4"]);
   });
 });

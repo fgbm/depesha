@@ -9,6 +9,8 @@
   import { latest } from "./loader";
   import { SLOT, shown, shownId, shownPills, type Shown } from "./map";
   import { across, entering, pageDate, spots, upcoming, vertical, type Dir } from "./nav";
+  import Quiet from "./Quiet.svelte";
+  import { ready } from "./status.svelte";
   import { S } from "./strings";
 
   let { ctx, view }: { ctx: PluginContext; view: GridView } = $props();
@@ -94,26 +96,25 @@
   // draws each meeting anew for a new object, and the focus on one drops to the body: it goes back.
   $effect(() => {
     const on = area.contains(document.activeElement) ? document.activeElement?.closest<HTMLElement>(ENTRY)?.dataset.id : undefined;
-    const meetings = shown(span?.events ?? [], (id) => ctx.mail.accountColor(id), ctx.lang());
+    const meetings = shown(span?.events ?? [], (id) => ctx.mail.accountColor(id), ctx.lang(), span?.calendars ?? []);
     const moments = pills.map((p) => ({ id: p.id, at: p.at, label: pillLabel(ctx, p) }));
     showing = [...meetings, ...shownPills(moments, meetings, ctx.lang())];
     options.events = showing;
     if (on) void tick().then(() => (!document.activeElement || document.activeElement === document.body) && focusEntry(on, false));
   });
 
-  // An Exchange mailbox added or taken away changes whose meetings the range holds.
-  const boxes = $derived(
-    ctx.mail
-      .accounts()
-      .filter((a) => a.exchange)
-      .map((a) => a.id)
+  // A mailbox's calendar connected or gone, or a calendar hidden or shown again in the settings,
+  // changes which meetings the range holds.
+  const sources = $derived(
+    `${ready()
+      .map((s) => s.account_id)
       .sort()
-      .join(" "),
+      .join(" ")} ${JSON.stringify(ctx.settings.get("hidden", {}))}`,
   );
-  let boxesAsked: string | null = null;
+  let sourcesAsked: string | null = null;
   $effect(() => {
-    if (boxesAsked !== null && boxes !== boxesAsked) loader.again();
-    boxesAsked = boxes;
+    if (sourcesAsked !== null && sources !== sourcesAsked) loader.again();
+    sourcesAsked = sources;
   });
 
   // The line goes once the mailbox answers, and its button with it: the focus waits on the title
@@ -346,9 +347,12 @@
   </div>
   <!-- Always there: a region born with its text is often not read out. -->
   <div class="lines" role="status">
-    {#each failed as f (f.account_id)}
+    <Quiet {ctx} onhide={() => heading.focus()} />
+    {#each failed as f (`${f.account_id} ${f.href ?? ""}`)}
       <p class="muted">
-        {ctx.t(S.failed, { name: name(f.account_id), message: f.error.message })}
+        {f.calendar === null
+          ? ctx.t(S.failed, { name: name(f.account_id), message: f.error.message })
+          : ctx.t(S.failedCalendar, { calendar: f.calendar, name: name(f.account_id), message: f.error.message })}
         <button class="retry" type="button" onclick={retry}>{ctx.t(S.retry)}</button>
       </p>
     {/each}

@@ -162,7 +162,7 @@ function subscribe(disposers: (() => void)[], live: () => boolean, event: string
 const fail = (e: unknown) => app.ui.fail(e);
 
 // No more of the core's account than the contract promises: its server settings stay in the core.
-const mailbox = (a: AccountView) => ({ id: a.id, email: a.email, display_name: a.display_name, label: a.label, waiting: a.waiting, exchange: !!a.ews });
+const mailbox = (a: AccountView) => ({ id: a.id, email: a.email, display_name: a.display_name, label: a.label, waiting: a.waiting });
 
 function context(plugin: Plugin, disposers: (() => void)[], live: () => boolean): PluginContext {
   const id = plugin.manifest.id;
@@ -252,6 +252,7 @@ function context(plugin: Plugin, disposers: (() => void)[], live: () => boolean)
       composeReplacements: (t) => add("composeReplacements", id, t),
       sendCheck: (c) => add("sendChecks", id, c),
       settingsSection: (s) => add("settingsSections", id, s),
+      openSettings: () => live() && app.ui.openSettings(`plugin:${id}`, `plugin:${id}`),
       overlay: (r) => add("overlays", id, r),
       fileViewer: (v) => add("fileViewers", id, v),
     },

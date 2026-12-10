@@ -24,7 +24,7 @@ import Bell from "@lucide/svelte/icons/bell";
 import MeetingCard from "./MeetingCard.svelte";
 import { registry } from "../../plugin-host/registry.svelte";
 import calendar from "../../../plugins/calendar";
-import type { Event, Span, Wall as ExchangeWall } from "../../../plugins/calendar/events";
+import type { Event, Span, Status, Wall as ExchangeWall } from "../../../plugins/calendar/events";
 import type { MeetingAt, PluginContext, PluralForms, Rendered } from "../../plugin-api";
 import { i18n } from "../../lib/i18n.svelte";
 import { settings, resetFakes } from "../../lib/testing";
@@ -505,15 +505,19 @@ describe("a line a plugin adds to the card", () => {
   });
 });
 
+// The calendar of an Exchange mailbox, connected, holds one meeting.
+const utc = (hour: number, minute: number): ExchangeWall => ({ year: 2030, month: 11, day: 6, hour, minute, all_day: false, zone: "UTC", offset: 0 });
+const report: Event = {
+  account_id: "a", id: "r", change_key: null, uid: null, title: "Отчёт по складу", start: utc(11, 30), end: utc(12, 30), all_day: false,
+  location: null, organizer: null, mine: "accepted", cancelled: false, calendar: null,
+};
+const backend = vi.fn(async (): Promise<Span> => ({ events: [report], failed: [], calendars: [] }));
+const ready: Status[] = [{ account_id: "a", kind: "exchange", state: "ready" }];
+let stop: (() => void) | void;
+
 describe("the calendar's line about another meeting at that time", () => {
   // 15:00–16:00 in Moscow, still to come by the pinned clock: the calendar says nothing about a meeting that is over.
   const coming = () => notice({ events: [meeting({ start: wall({ year: 2030 }), end: wall({ year: 2030, hour: 16 }) })] });
-  const utc = (hour: number, minute: number): ExchangeWall => ({ year: 2030, month: 11, day: 6, hour, minute, all_day: false, zone: "UTC", offset: 0 });
-  const report: Event = {
-    account_id: "a", id: "r", change_key: null, uid: null, title: "Отчёт по складу", start: utc(11, 30), end: utc(12, 30), all_day: false,
-    location: null, organizer: null, mine: "accepted", cancelled: false,
-  };
-  const backend = vi.fn(async (): Promise<Span> => ({ events: [report], failed: [] }));
 
   function switchOn() {
     const ctx = {
@@ -523,11 +527,12 @@ describe("the calendar's line about another meeting at that time", () => {
         const set = i18n.lang === "ru" ? forms.ru : forms.en;
         return (set[new Intl.PluralRules(i18n.lang).select(n) as keyof PluralForms] ?? set.other).replace("{n}", String(n));
       },
-      mail: { accounts: () => [{ id: "a", exchange: true }] },
-      backend, onBackend: () => {},
+      mail: { accounts: () => [{ id: "a" }] },
+      backend: (command: string) => (command === "calendar_status" ? Promise.resolve(ready) : backend()),
+      onBackend: () => {},
       ui: { page: () => {}, settingsSection: () => {}, meetingNote: (p: (m: MeetingAt) => Rendered | null) => registry.add("meetingNotes", "calendar", p) },
     } as unknown as PluginContext;
-    calendar.activate(ctx);
+    stop = calendar.activate(ctx);
   }
 
   const line = (t: HTMLElement) => t.querySelector(".clash")?.textContent?.replace(/\s+/g, " ").trim() ?? null;
@@ -545,6 +550,7 @@ describe("the calendar's line about another meeting at that time", () => {
     vi.setSystemTime(new Date("2030-11-01T00:00:00Z"));
   });
   afterEach(() => {
+    stop?.();
     vi.useRealTimers();
     registry.removeOwner("calendar");
     registry.removeOwner("test");

@@ -18,7 +18,7 @@ const wall = (hour: number, minute = 0) => ({ year: 2026, month: 12, day: 9, hou
 
 const event = (title: string, from: number, to: number): Event => ({
   account_id: "a", id: title, change_key: null, uid: null, title, start: wall(Math.floor(from), (from % 1) * 60), end: wall(Math.floor(to), (to % 1) * 60),
-  all_day: false, location: null, organizer: null, mine: "accepted", cancelled: false,
+  all_day: false, location: null, organizer: null, mine: "accepted", cancelled: false, calendar: null,
 });
 
 const at = (startHour: number): MeetingAt => ({
@@ -80,7 +80,7 @@ function held() {
 
 describe("the line about another meeting at that time", () => {
   it("names it in bold with its time, after asking the calendar for the card's hour", async () => {
-    const backend = vi.fn(async () => ({ events: [event("Отчёт по складу", 11.5, 12.5)], failed: [] }));
+    const backend = vi.fn(async () => ({ events: [event("Отчёт по складу", 11.5, 12.5)], failed: [], calendars: [] }));
     await draw(backend, at(12));
     expect(backend).toHaveBeenCalledWith("calendar_events", { from: at(12).start, to: at(12).end });
     expect(line()).toBe("В это время: Отчёт по складу, 14:30–15:30");
@@ -88,7 +88,7 @@ describe("the line about another meeting at that time", () => {
   });
 
   it("draws nothing when nothing else is on", async () => {
-    await draw(async () => ({ events: [event("Раньше", 10, 12)], failed: [{ account_id: "b", error: { kind: "network", message: "нет связи" } }] }), at(12));
+    await draw(async () => ({ events: [event("Раньше", 10, 12)], failed: [{ account_id: "b", calendar: null, href: null, error: { kind: "network", message: "нет связи" } }], calendars: [] }), at(12));
     expect(target.innerHTML.replace(/<!---->/g, "").trim()).toBe("");
   });
 
@@ -99,9 +99,9 @@ describe("the line about another meeting at that time", () => {
     flushSync();
     expect(backend).toHaveBeenCalledTimes(2);
     expect(backend).toHaveBeenLastCalledWith("calendar_events", { from: at(14).start, to: at(14).end });
-    await give(0, { events: [event("Старое", 11, 16)], failed: [] });
+    await give(0, { events: [event("Старое", 11, 16)], failed: [], calendars: [] });
     expect(line()).toBe("");
-    await give(1, { events: [event("Новое", 14.5, 15.5)], failed: [] });
+    await give(1, { events: [event("Новое", 14.5, 15.5)], failed: [], calendars: [] });
     expect(line()).toBe("В это время: Новое, 17:30–18:30");
   });
 
@@ -110,7 +110,7 @@ describe("the line about another meeting at that time", () => {
     await draw(backend, at(12));
     unmount(shown!);
     shown = undefined;
-    await give(0, { events: [event("Отчёт по складу", 11.5, 12.5)], failed: [] });
+    await give(0, { events: [event("Отчёт по складу", 11.5, 12.5)], failed: [], calendars: [] });
     expect(target.innerHTML.replace(/<!---->/g, "").trim()).toBe("");
   });
 });

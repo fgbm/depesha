@@ -361,7 +361,12 @@
   // The cursor is in the search when the window opens (4.3 А); opened at a row, it is on the row.
   const openedAtRow = !!(app.ui.settingsSection || app.ui.settingsKeys);
   onMount(() => {
-    if (!openedAtRow) void tick().then(() => searchInput?.focus());
+    // A plugin's group is lit here, as a search hit is; a mailbox's page takes its section itself.
+    const at = app.ui.settingsSection;
+    if (at?.startsWith("plugin:")) {
+      app.ui.settingsSection = null;
+      void reveal(at);
+    } else if (!openedAtRow) void tick().then(() => searchInput?.focus());
   });
 </script>
 

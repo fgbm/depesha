@@ -16,7 +16,8 @@ import { i18n } from "../../src/lib/i18n.svelte";
 import { row } from "../../src/lib/testing";
 import Grid from "./Grid.svelte";
 import Page from "./Page.svelte";
-import type { Event, Span, Wall } from "./events";
+import type { Event, Failed, Span, Status, Wall } from "./events";
+import { followStatus } from "./status.svelte";
 
 // The observers of sizes, kept so a test can tell the page its width changed.
 const watched: [ResizeObserverCallback, Element][] = [];
@@ -40,7 +41,7 @@ const wall = (iso: string): Wall => {
 
 const event = (id: string, from: string, to: string, over: Partial<Event> = {}): Event => ({
   account_id: "a", id, change_key: null, uid: null, title: id, start: wall(from), end: wall(to), all_day: false,
-  location: null, organizer: null, mine: "accepted", cancelled: false, ...over,
+  location: null, organizer: null, mine: "accepted", cancelled: false, calendar: null, ...over,
 });
 
 interface Box {
@@ -48,52 +49,78 @@ interface Box {
   email: string;
   display_name: string;
   label?: string;
-  exchange: boolean;
 }
+
+// What the tests give of an answer: the calendars of the mailboxes only where they matter.
+type Given = Omit<Span, "calendars"> & Partial<Pick<Span, "calendars">>;
+
+const down = (account_id: string, message = "нет связи", calendar: string | null = null): Failed => ({
+  account_id,
+  calendar,
+  href: calendar && `/${account_id}/${calendar}/`,
+  error: { kind: "network", message },
+});
 
 // The letters of the two lists: snoozed ones, and the waits still waiting.
 function listed(rows: MessageRow[], query: ListQuery) {
   return rows.filter((r) => (query.snoozed_only ? r.snoozed_until !== null : r.followup?.status === "waiting"));
 }
 
-// The backend answers with the meetings that start in the range asked, as Exchange does, and with the
-// letters of a list. The colours, the mailboxes, the language and the plugins switched on change under
-// the grid as the core's do.
-function fakeContext(span: Span, rows: MessageRow[] = []) {
+// The backend answers with the meetings that start in the range asked, as Exchange does, with the
+// letters of a list and with the calendars of the mailboxes. The colours, the mailboxes, the settings,
+// the language and the plugins switched on change under the grid as the core's do.
+function fakeContext(given: Given, rows: MessageRow[] = []) {
+  const span: Span = { calendars: [], ...given };
+  let statuses: Status[] = [{ account_id: "a", kind: "exchange", state: "ready" }];
   const inRange = (e: Event, from: number, to: number) => {
     const at = Date.UTC(e.start.year, e.start.month - 1, e.start.day, e.start.hour, e.start.minute) / 1000;
     return from <= at && at < to;
   };
   const backend = vi.fn(async (command: string, args?: { from: number; to: number; query?: ListQuery }) =>
-    command === "messages" ? listed(rows, args!.query!) : { ...span, events: span.events.filter((e) => args && inRange(e, args.from, args.to)) },
+    command === "messages"
+      ? listed(rows, args!.query!)
+      : command === "calendar_status"
+        ? statuses
+        : { ...span, events: span.events.filter((e) => args && inRange(e, args.from, args.to)) },
   );
   const colors = new SvelteMap([["a", "#3f7cc4"]]);
-  const boxes = new SvelteMap<string, Box>([["a", { id: "a", email: "me@example.com", display_name: "", label: "Работа", exchange: true }]]);
+  const boxes = new SvelteMap<string, Box>([["a", { id: "a", email: "me@example.com", display_name: "", label: "Работа" }]]);
   const plugins = new SvelteSet(["snooze", "followups"]);
+  const kept = new SvelteMap<string, unknown>();
   const changed: (() => void)[] = [];
+  const calendarsChanged: (() => void)[] = [];
   const opened = vi.fn(async (_id: number, _view?: string) => {});
   const ctx = {
     lang: () => i18n.lang,
-    t: (text: { ru: string }, params: Record<string, string> = {}) => text.ru.replace(/\{(\w+)\}/g, (_, k) => params[k]),
+    t: (text: { ru: string }, params: Record<string, string> = {}) => text.ru.replace(/\{(\w+)\}/g, (m, k) => params[k] ?? m),
     plural: (n: number, forms: { ru: Record<string, string> }) => (forms.ru[new Intl.PluralRules("ru").select(n)] ?? forms.ru.other).replace("{n}", String(n)),
     workTime: () => ({ day: { h: 9, m: 0 }, evening: { h: 18, m: 0 }, days: [1, 2, 3, 4, 5] }),
     backend,
-    onBackend: (event: string, run: () => void) => event === "counters-changed" && changed.push(run),
+    onBackend: (event: string, run: () => void) => (event === "counters-changed" ? changed : calendarsChanged).push(run),
     fail: vi.fn(),
     plugins: { enabled: (id: string) => plugins.has(id) },
     mail: { accountColor: (id: string) => colors.get(id) ?? "", accounts: () => [...boxes.values()], open: opened },
+    settings: { get: <T>(key: string, fallback: T) => (kept.has(key) ? (kept.get(key) as T) : fallback), set: (key: string, value: unknown) => kept.set(key, value) },
+    ui: { openSettings: vi.fn() },
   } as unknown as PluginContext;
-  return { ctx, backend, colors, boxes, plugins, opened, changed: () => changed.forEach((run) => run()) };
+  const calendars = (next: Status[]) => {
+    statuses = next;
+    calendarsChanged.forEach((run) => run());
+  };
+  return { ctx, backend, colors, boxes, plugins, opened, kept, calendars, changed: () => changed.forEach((run) => run()) };
 }
 
 let target: HTMLElement;
 let shown: ReturnType<typeof mount> | undefined;
+let stopStatus: (() => void) | undefined;
 const heard: string[] = [];
 const hear = (e: KeyboardEvent) => heard.push(e.key);
 window.addEventListener("keydown", hear);
 afterEach(() => {
   if (shown) unmount(shown);
   shown = undefined;
+  stopStatus?.();
+  stopStatus = undefined;
   target?.remove();
   heard.length = 0;
   watched.length = 0;
@@ -102,10 +129,14 @@ afterEach(() => {
 });
 
 // `width` opens the whole page, which picks the view by the width it measures.
-async function open(span: Span, { focused = false, width = 0, rows = [] as MessageRow[] } = {}) {
+async function open(span: Given, { focused = false, width = 0, rows = [] as MessageRow[] } = {}) {
   vi.useFakeTimers({ now: new Date(2026, 11, 9, 12, 0), toFake: ["setTimeout", "clearTimeout", "Date", "requestAnimationFrame"] });
   i18n.lang = "ru";
   const made = fakeContext(span, rows);
+  // The plugin follows the calendars of the mailboxes from its start, before the page opens.
+  stopStatus = followStatus(made.ctx);
+  flushSync();
+  await vi.advanceTimersByTimeAsync(0);
   // The page area of the main window, which takes the focus when a page opens.
   target = document.createElement("section");
   target.tabIndex = -1;
@@ -170,7 +201,7 @@ describe("the week grid", () => {
   });
 
   it("says which mailbox did not answer in a region read out, and asks again with the focus on the title", async () => {
-    const { backend } = await open({ events: WEEK, failed: [{ account_id: "a", error: { kind: "network", message: "нет связи" } }] });
+    const { backend } = await open({ events: WEEK, failed: [down("a")] });
     const lines = target.querySelector(".lines");
     expect(lines?.getAttribute("role")).toBe("status");
     expect(lines?.textContent).toContain("Ящик Работа не ответил: нет связи");
@@ -249,24 +280,59 @@ describe("the grid while it is shown", () => {
     expect(asked(backend)).toBe(1);
   });
 
-  it("asks the range again when an Exchange mailbox is added, and not for another mailbox", async () => {
-    const { backend, boxes } = await open({ events: WEEK, failed: [] });
-    boxes.set("h", { id: "h", email: "home@example.com", display_name: "", exchange: false });
-    await settle();
-    expect(asked(backend)).toBe(1);
-    boxes.set("b", { id: "b", email: "boss@example.com", display_name: "", exchange: true });
-    await settle();
-    expect(asked(backend)).toBe(2);
-  });
-
   it("leaves the focus where the arrows took it before the mailbox asked again answers", async () => {
-    await open({ events: WEEK, failed: [{ account_id: "a", error: { kind: "network", message: "нет связи" } }] });
+    await open({ events: WEEK, failed: [down("a")] });
     [...target.querySelectorAll("button")].find((b) => b.textContent === "Повторить")!.click();
     press(document.activeElement!, "ArrowDown");
     press(document.activeElement!, "ArrowRight");
     expect(focusedTitle()).toBe("Ретро");
     await settle();
     expect(focusedTitle()).toBe("Ретро");
+  });
+});
+
+describe("the grid and the calendars of the mailboxes", () => {
+  it("asks the range again when a mailbox's calendar is connected, and not while it waits", async () => {
+    const { backend, boxes, calendars } = await open({ events: WEEK, failed: [] });
+    const exchange: Status = { account_id: "a", kind: "exchange", state: "ready" };
+    boxes.set("y", { id: "y", email: "ivan@yandex.ru", display_name: "", label: "Яндекс" });
+    calendars([exchange, { account_id: "y", kind: "yandex", state: "needs_password" }]);
+    await settle();
+    expect(asked(backend)).toBe(1);
+    calendars([exchange, { account_id: "y", kind: "yandex", state: "ready" }]);
+    await settle();
+    expect(asked(backend)).toBe(2);
+  });
+
+  it("asks the range again when a calendar is hidden or shown again", async () => {
+    const { backend, ctx } = await open({ events: WEEK, failed: [] });
+    ctx.settings.set("hidden", { a: ["/a/holidays/"] });
+    await settle();
+    expect(asked(backend)).toBe(2);
+    ctx.settings.set("hidden", { a: [] });
+    await settle();
+    expect(asked(backend)).toBe(3);
+  });
+
+  it("names the calendar that did not answer and its mailbox, apart from a mailbox that did not", async () => {
+    await open({ events: WEEK, failed: [down("a", "нет связи", "Семья"), down("a", "слишком много запросов", "Праздники"), down("b")] });
+    const lines = [...target.querySelectorAll(".lines p")].map((p) => p.textContent?.replace(/\s+/g, " ").trim());
+    expect(lines).toEqual([
+      "Календарь «Семья» ящика Работа не ответил: нет связи Повторить",
+      "Календарь «Праздники» ящика Работа не ответил: слишком много запросов Повторить",
+      "Ящик b не ответил: нет связи Повторить",
+    ]);
+  });
+
+  it("puts the line of the mailboxes not connected above the failures, in the region read out", async () => {
+    const { boxes, calendars } = await open({ events: WEEK, failed: [down("a")] });
+    boxes.set("y", { id: "y", email: "ivan@yandex.ru", display_name: "", label: "Яндекс" });
+    calendars([{ account_id: "a", kind: "exchange", state: "ready" }, { account_id: "y", kind: "yandex", state: "needs_password" }]);
+    await settle();
+    const region = target.querySelector(".lines")!;
+    expect(region.firstElementChild?.classList.contains("quiet")).toBe(true);
+    expect(region.firstElementChild?.textContent).toContain("Не подключён календарь ящика Яндекс.");
+    expect(region.lastElementChild?.textContent).toContain("Ящик Работа не ответил");
   });
 });
 

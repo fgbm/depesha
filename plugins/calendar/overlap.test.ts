@@ -18,7 +18,7 @@ const wall = (hhmm: string): Wall => {
 
 const event = (title: string, from: string, to: string, over: Partial<Event> = {}): Event => ({
   account_id: "a", id: title, change_key: null, uid: null, title, start: wall(from), end: wall(to), all_day: false,
-  location: null, organizer: null, mine: "accepted", cancelled: false, ...over,
+  location: null, organizer: null, mine: "accepted", cancelled: false, calendar: null, ...over,
 });
 
 const seconds = (hhmm: string) => {

@@ -426,6 +426,21 @@ describe("the search over the plugins' groups (0.8.2)", () => {
   });
 });
 
+describe("a plugin's own page opened by the plugin (ctx.ui.openSettings)", () => {
+  pluginGroups();
+
+  it("opens lit at the plugin's first group, as a search hit does, and does not take the cursor to the search", async () => {
+    const scroll = vi.mocked(Element.prototype.scrollIntoView);
+    app.ui.settingsSection = "plugin:followups";
+    open("plugin:followups");
+    const grp = () => target.querySelector<HTMLElement>("section[data-plugin='followups']")!;
+    await vi.waitFor(() => expect(scroll.mock.contexts).toContain(grp()));
+    await vi.waitFor(() => expect(grp().classList.contains("flash")).toBe(true));
+    expect(app.ui.settingsSection).toBeNull();
+    expect(document.activeElement).not.toBe(target.querySelector(".psearch input"));
+  });
+});
+
 const mailbox = (id: string, label: string, email: string, color: string) =>
   ({ id, label, email, color, display_name: "Анна", username: email, imap: { host: "i", port: 993, security: "tls" }, smtp: { host: "s", port: 465, security: "tls" }, save_sent_copy: true, status: null }) as unknown as AccountView;
 const mailboxes = [mailbox("a", "Работа", "anna@example.org", "#3f7fca"), mailbox("b", "Личный", "anna.k@mail.example", "")];

@@ -107,11 +107,11 @@ describe("a page that says when it is there (`shown`)", () => {
   it("takes the window home when it stops holding while the page is shown", async () => {
     app.mailboxes.accounts = [{ id: "a", email: "a@example.com", ews }] as AccountView[];
     const mail = ctx("cal").mail;
-    ctx("cal").ui.page({ ...week, shown: () => mail.accounts().some((a) => a.exchange) });
+    ctx("cal").ui.page({ ...week, shown: () => mail.accounts().some((a) => a.id === "a") });
     await app.selection.setView({ kind: "page", id: "cal.week" });
     await flush();
     expect(app.list.view).toEqual({ kind: "page", id: "cal.week" });
-    app.mailboxes.accounts = [{ id: "a", email: "a@example.com", ews: null }] as AccountView[];
+    app.mailboxes.accounts = [{ id: "b", email: "b@example.com", ews: null }] as AccountView[];
     await flush();
     expect(app.list.view).toEqual(app.mailboxes.home());
   });
