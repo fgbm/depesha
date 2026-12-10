@@ -5,6 +5,7 @@ use depesha_core::{
     store::{MessageRow, Reader},
 };
 use serde::Serialize;
+use serde_json::{Map, Value};
 use tokio_util::sync::CancellationToken;
 
 use crate::access::{Client, Grant};
@@ -51,6 +52,54 @@ pub trait Host: Send + Sync + 'static {
     fn draft(&self, client: &Grant, letter: NewLetter) -> BoxFuture<Result<Drafted, String>>;
     /// A link the user can open to see this letter in Depesha; `None` when the letter has no Message-ID.
     fn link(&self, row: &MessageRow) -> Option<String>;
+    /// The open settings and the built-in plugins as they are now; the error is a phrase for the agent.
+    fn settings(&self, client: &Grant) -> BoxFuture<Result<SettingsView, String>>;
+    /// Applies a change the server has checked, all of it or nothing, and answers what really changed.
+    fn change_settings(&self, client: &Grant, change: SettingsChange) -> BoxFuture<Result<SettingsDone, String>>;
+}
+
+/// What an agent with `Right::Settings` may see of the settings.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SettingsView {
+    /// Only the keys `is_open` names, as `Settings` stores them.
+    pub values: Map<String, Value>,
+    /// Every built-in plugin in the order of `builtin_plugins`, and whether it is on.
+    pub plugins: Vec<(String, bool)>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct SettingsChange {
+    /// Open keys with checked values, as `Settings` stores them.
+    pub settings: Vec<(String, Value)>,
+    /// Built-in plugins other than the agents' own, and whether to switch each on.
+    pub plugins: Vec<(String, bool)>,
+}
+
+/// What a change of settings did; empty when everything already was so.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SettingsDone {
+    /// What `undo` takes back, when something changed.
+    pub action: Option<u64>,
+    /// Only the keys whose value really changed, in the order asked.
+    pub settings: Vec<String>,
+    /// The plugins that were switched, and whether each is on now.
+    pub plugins: Vec<(String, bool)>,
+}
+
+/// What a call set apart from the mail, as the journal and the window tell it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(tag = "what", rename_all = "snake_case")]
+pub enum SetNote {
+    Settings {
+        settings: Vec<String>,
+        plugins: Vec<PluginSwitch>,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct PluginSwitch {
+    pub id: String,
+    pub on: bool,
 }
 
 /// A draft an agent asked for; the app writes it with the mailbox's signature, quote and format.
@@ -183,6 +232,8 @@ pub struct Call {
     pub took: Duration,
     /// Whom a letter the call sent went to.
     pub to: Option<SentTo>,
+    /// What the call set apart from the mail.
+    pub set: Option<SetNote>,
 }
 
 /// The recipients of a sent letter as the journal keeps them: the first address and how many others.

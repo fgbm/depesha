@@ -11,7 +11,7 @@ use depesha_core::store::{MessageRow, Reader};
 use depesha_core::{Error, ErrorKind, message};
 use depesha_mcp::{
     BoxFuture, Call, CancellationToken, Change, Changed, Client, Drafted, Grant, Host, Mailbox, NewLetter, NotDone,
-    Outcome, Right, Sender, Sent, SentTo, Server,
+    Outcome, Right, Sender, Sent, SentTo, Server, SetNote, SettingsChange, SettingsDone, SettingsView,
 };
 use serde::Serialize;
 use tauri::{AppHandle, Manager};
@@ -27,6 +27,7 @@ mod drafts;
 mod erasing;
 mod questions;
 mod sending;
+mod settings;
 
 pub use drafts::DraftCopy;
 
@@ -138,6 +139,8 @@ pub struct McpEntry {
     pub undo: Option<u64>,
     /// Whom the letter of a done `send_draft` went to.
     pub to: Option<SentTo>,
+    /// The settings and plugins a done `change_settings` changed.
+    pub set: Option<SetNote>,
 }
 
 /// The token is shown to the user once; it has no `Debug` so it cannot reach a log.
@@ -316,6 +319,7 @@ impl Host for AppHost {
                 outcome: call.outcome.into(),
                 undo: call.action,
                 to: call.to,
+                set: call.set,
             },
         );
         state.emit_main("mcp-changed", serde_json::json!({}));
@@ -393,6 +397,15 @@ impl Host for AppHost {
     fn link(&self, row: &MessageRow) -> Option<String> {
         let mid = row.message_id.as_deref()?;
         Some(crate::desktop_notify::letter_link(&row.account_id, row.id, mid))
+    }
+
+    fn settings(&self, client: &Grant) -> BoxFuture<Result<SettingsView, String>> {
+        let answer = settings::view(&self.app, client);
+        Box::pin(async move { answer })
+    }
+
+    fn change_settings(&self, client: &Grant, change: SettingsChange) -> BoxFuture<Result<SettingsDone, String>> {
+        Box::pin(settings::change(self.app.clone(), client.clone(), change))
     }
 
     fn sender(&self, row: &MessageRow, raw: &[u8]) -> Sender {
@@ -600,6 +613,7 @@ mod tests {
             outcome: McpOutcome::Done,
             undo: None,
             to: None,
+            set: None,
         }
     }
 
@@ -736,10 +750,32 @@ mod tests {
             serde_json::to_value(&sent).unwrap(),
             serde_json::json!({
                 "id": 0, "at": 5, "client": "c", "tool": "send_draft", "mailbox": null, "letters": 0,
-                "outcome": "allowed", "undo": null, "to": { "first": "bob@example.org", "more": 2 }
+                "outcome": "allowed", "undo": null, "to": { "first": "bob@example.org", "more": 2 }, "set": null
             })
         );
         assert_eq!(serde_json::to_value(entry(5)).unwrap()["to"], serde_json::Value::Null);
+    }
+
+    #[test]
+    fn a_change_of_settings_is_journaled_with_what_it_set() {
+        let mut set = entry(5);
+        set.tool = "change_settings".into();
+        set.undo = Some(3);
+        set.set = Some(SetNote::Settings {
+            settings: vec!["notify".into()],
+            plugins: vec![depesha_mcp::PluginSwitch {
+                id: "typography".into(),
+                on: true,
+            }],
+        });
+        assert_eq!(
+            serde_json::to_value(&set).unwrap(),
+            serde_json::json!({
+                "id": 0, "at": 5, "client": "c", "tool": "change_settings", "mailbox": null, "letters": 0,
+                "outcome": "done", "undo": 3, "to": null,
+                "set": { "what": "settings", "settings": ["notify"], "plugins": [{ "id": "typography", "on": true }] }
+            })
+        );
     }
 
     #[test]

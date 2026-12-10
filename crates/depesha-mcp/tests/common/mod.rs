@@ -19,7 +19,7 @@ use depesha_core::{
 };
 use depesha_mcp::{
     BoxFuture, Call, CancellationToken, Change, Changed, Client, Drafted, Grant, Host, Mailbox, NewLetter, NotDone,
-    Right, Sender, Sent, Server, hash,
+    Right, Sender, Sent, Server, SettingsChange, SettingsDone, SettingsView, builtin_plugins, hash,
 };
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
@@ -72,7 +72,33 @@ pub struct Fake {
     pub drafted: Mutex<Option<Result<Drafted, String>>>,
     /// On: the host gives `depesha://test/<mailbox>/<row number>` for any letter; off: none.
     pub links: Mutex<bool>,
+    /// What `settings` answers; it holds closed keys too, which the server must not show.
+    pub view: Mutex<SettingsView>,
+    /// What `change_settings` was asked: the client, the change.
+    pub setting_changes: Mutex<Vec<(String, SettingsChange)>>,
+    /// The answer of `change_settings`; `None`: everything asked changed, as action 3.
+    pub settings_done: Mutex<Option<Result<SettingsDone, String>>>,
     _dir: tempfile::TempDir,
+}
+
+/// A secret of a closed setting, which no answer may carry.
+pub const CLOSED_SECRET: &str = "hunter2-oauth";
+
+fn settings_view() -> SettingsView {
+    let values = serde_json::json!({
+        "undo_send_secs": 10, "notify": "people", "dnd_until": 0, "threads": true, "bulk_ask_above": 20,
+        "theme": "system", "default_account_id": null, "day_start": "9:00", "work_days": [1, 2, 3, 4, 5],
+        "quota_levels": [90, 95], "oauth_clients": { "google": { "secret": CLOSED_SECRET } },
+        "attachments_dir": "/home/user/secret", "updates": "auto"
+    });
+    SettingsView {
+        values: values.as_object().unwrap().clone(),
+        plugins: builtin_plugins()
+            .unwrap()
+            .iter()
+            .map(|p| (p.id.clone(), !p.default_off))
+            .collect(),
+    }
 }
 
 fn folder(name: &str, role: Option<FolderRole>) -> Folder {
@@ -94,6 +120,11 @@ impl Fake {
 
     pub fn writer(accounts: &[&str]) -> Arc<Self> {
         Self::with(accounts, &[Right::Read, Right::Order, Right::Drafts])
+    }
+
+    /// A client with only the right to settings, besides reading.
+    pub fn settings(accounts: &[&str]) -> Arc<Self> {
+        Self::with(accounts, &[Right::Read, Right::Settings])
     }
 
     /// Mailboxes have Drafts and Snoozed too when the client has a right beyond reading.
@@ -155,6 +186,9 @@ impl Fake {
             drafts: Mutex::new(Vec::new()),
             drafted: Mutex::new(None),
             links: Mutex::new(true),
+            view: Mutex::new(settings_view()),
+            setting_changes: Mutex::new(Vec::new()),
+            settings_done: Mutex::new(None),
             _dir: dir,
         })
     }
@@ -349,6 +383,24 @@ impl Host for Fake {
     }
     fn link(&self, row: &MessageRow) -> Option<String> {
         (*self.links.lock().unwrap()).then(|| format!("depesha://test/{}/{}", row.account_id, row.id))
+    }
+    fn settings(&self, _client: &Grant) -> BoxFuture<Result<SettingsView, String>> {
+        let view = self.view.lock().unwrap().clone();
+        Box::pin(async move { Ok(view) })
+    }
+    fn change_settings(&self, client: &Grant, change: SettingsChange) -> BoxFuture<Result<SettingsDone, String>> {
+        let answer = self.settings_done.lock().unwrap().clone().unwrap_or_else(|| {
+            Ok(SettingsDone {
+                action: Some(3),
+                settings: change.settings.iter().map(|(key, _)| key.clone()).collect(),
+                plugins: change.plugins.clone(),
+            })
+        });
+        self.setting_changes
+            .lock()
+            .unwrap()
+            .push((client.client_id.clone(), change));
+        Box::pin(async move { answer })
     }
     fn sender(&self, row: &MessageRow, _raw: &[u8]) -> Sender {
         match &row.from {

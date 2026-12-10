@@ -8,9 +8,10 @@ use rmcp::schemars::JsonSchema;
 use serde::Deserialize;
 
 use crate::{
-    access::Right,
+    changing::take_back,
     host::{NewLetter, OldDraft},
     reading::{Env, NO_MAILBOX, Out, text},
+    tools::may_call,
 };
 
 const TEXT_MOST: usize = 50_000;
@@ -246,7 +247,7 @@ impl Env {
         if let Some(OldDraft::Trashed(action)) = saved.old {
             self.note.action(action);
         }
-        let old = old_draft(saved.old, self.grant.may(Right::Order));
+        let old = old_draft(saved.old, may_call(&self.grant, "undo"));
         let email = self.email_of(&account_id);
         text(match saved.row {
             Some(row) => {
@@ -269,9 +270,7 @@ fn old_draft(old: Option<OldDraft>, undo: bool) -> String {
     match old {
         None => String::new(),
         Some(OldDraft::Trashed(action)) => {
-            let back = action.filter(|_| undo).map_or_else(String::new, |action| {
-                format!(" To take it back, call undo with action {action}.")
-            });
+            let back = action.filter(|_| undo).map_or_else(String::new, take_back);
             format!(" The old version went to the Trash.{back}")
         }
         Some(OldDraft::Kept) => " The old version could not be moved to the Trash and stayed in Drafts.".to_owned(),

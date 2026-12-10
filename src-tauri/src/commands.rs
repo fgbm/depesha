@@ -2483,6 +2483,14 @@ pub fn settings_set(state: St<'_>, settings: Settings) -> CmdResult<()> {
     Ok(())
 }
 
+/// The settings with the keys `patch` names replaced; a value of the wrong type refuses the patch.
+pub(crate) fn merged_settings(settings: &Settings, patch: serde_json::Value) -> CmdResult<Settings> {
+    let mut value =
+        serde_json::to_value(settings).map_err(|e| CmdError::new(depesha_core::ErrorKind::Other, e.to_string()))?;
+    crate::config::merge(&mut value, patch);
+    serde_json::from_value(value).map_err(|e| CmdError::new(depesha_core::ErrorKind::BadRequest, e.to_string()))
+}
+
 /// A patch over the current settings: only the keys it names change, so a save from one
 /// window's memory does not roll back what another window or the tray wrote meanwhile. The
 /// merge and the write happen under the config lock, so two patches cannot lose each other.
@@ -2490,11 +2498,7 @@ pub fn settings_set(state: St<'_>, settings: Settings) -> CmdResult<()> {
 pub fn settings_patch(state: St<'_>, patch: serde_json::Value) -> CmdResult<()> {
     let before = state.settings();
     let after = state.update_settings(|settings| {
-        let mut value = serde_json::to_value(&*settings)
-            .map_err(|e| CmdError::new(depesha_core::ErrorKind::Other, e.to_string()))?;
-        crate::config::merge(&mut value, patch);
-        let merged: Settings = serde_json::from_value(value)
-            .map_err(|e| CmdError::new(depesha_core::ErrorKind::BadRequest, e.to_string()))?;
+        let merged = merged_settings(settings, patch)?;
         check_save_folder(state.inner(), &settings.attachments_dir, &merged.attachments_dir)?;
         *settings = merged;
         Ok(())
@@ -2550,7 +2554,7 @@ pub fn mcp_answer(state: St<'_>, id: u64, allow: bool) -> bool {
 
 /// Does what follows a change of the settings: the language, the autostart, the event and the
 /// offline window. The settings themselves are already saved (under the lock).
-fn apply_side_effects(state: &AppState, before: Settings, settings: Settings) {
+pub(crate) fn apply_side_effects(state: &AppState, before: Settings, settings: Settings) {
     let offline_changed =
         before.offline != settings.offline || before.offline_attachments != settings.offline_attachments;
     state.apply_language();

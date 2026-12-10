@@ -20,6 +20,8 @@ pub enum Right {
     Send,
     /// Erasing letters with no way back, each call with the user's yes.
     DeleteForever,
+    /// Reading and changing the open settings and switching built-in plugins; each change can be undone.
+    Settings,
 }
 
 impl Right {
@@ -226,6 +228,20 @@ mod tests {
             serde_json::to_string(&Right::DeleteForever).unwrap(),
             r#""delete_forever""#
         );
+    }
+
+    #[test]
+    fn the_right_to_settings_is_kept_after_delete_forever_and_brings_nothing_else() {
+        assert_eq!(Right::normalized(vec![Right::Settings]), [Right::Read, Right::Settings]);
+        assert_eq!(
+            Right::normalized(vec![Right::Settings, Right::DeleteForever, Right::Order]),
+            [Right::Read, Right::Order, Right::DeleteForever, Right::Settings]
+        );
+        assert_eq!(
+            stored(r#""rights":["settings"],"#).rights,
+            [Right::Read, Right::Settings]
+        );
+        assert_eq!(serde_json::to_string(&Right::Settings).unwrap(), r#""settings""#);
     }
 
     #[test]

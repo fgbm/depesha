@@ -1,4 +1,5 @@
-//! What an agent with the right to write does to the mail: the work of `Host::change` and `Host::undo`.
+//! What an agent with the right to write does to the mail: the work of `Host::change`, and of `Host::undo` for the
+//! mail and the settings.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
@@ -8,7 +9,7 @@ use depesha_core::domain::{FlagChange, FolderRole};
 use depesha_core::snooze;
 use depesha_core::store::MessageRow;
 use depesha_mcp::{Change, Changed, Grant, Target};
-use serde_json::json;
+use serde_json::{Value, json};
 use tauri::{AppHandle, Manager};
 
 use super::{McpEntry, McpOutcome, PAUSED};
@@ -24,12 +25,24 @@ pub(super) const REVOKED: &str = "The user revoked your access.";
 const NOTHING_TO_TAKE_BACK: &str = "There is nothing to take back under that number.";
 const MOVED_AGAIN: &str = "The letters are no longer where the move put them. Nothing was taken back.";
 const SNOOZING_OFF: &str = "The user has snoozing switched off.";
+const CHANGED_SINCE: &str = "It was changed since; nothing was taken back.";
+const NOT_SAVED: &str = "The settings could not be saved. Try again later.";
 
-/// What an agent's move did, kept so the agent or the user can take it back.
+/// What an agent's action did, kept so the agent or the user can take it back.
 pub(super) struct Undo {
     id: u64,
     client_id: String,
-    moved: Vec<Moved>,
+    what: Undoable,
+}
+
+pub(super) enum Undoable {
+    Moved(Vec<Moved>),
+    Settings {
+        /// Each key with its value before the change and the one the agent set.
+        settings: Vec<(String, Value, Value)>,
+        /// Each plugin with whether it was on before the change.
+        plugins: Vec<(String, bool)>,
+    },
 }
 
 #[derive(Default)]
@@ -40,12 +53,12 @@ pub struct Undos {
 }
 
 impl Undos {
-    fn push(&mut self, client_id: &str, moved: Vec<Moved>) -> u64 {
+    pub(super) fn push(&mut self, client_id: &str, what: Undoable) -> u64 {
         self.last += 1;
         self.list.push_back(Undo {
             id: self.last,
             client_id: client_id.to_owned(),
-            moved,
+            what,
         });
         self.trim();
         self.last
@@ -228,7 +241,7 @@ pub(super) async fn run(
     }
     moved.retain(|m| !m.message_ids.is_empty());
     let kept = moved.clone();
-    let action = (!moved.is_empty()).then(|| lock(&state.mcp.undos).push(&client.client_id, moved));
+    let action = (!moved.is_empty()).then(|| lock(&state.mcp.undos).push(&client.client_id, Undoable::Moved(moved)));
     if letters > 0 && toast != Toast::Silent {
         tell(
             &state,
@@ -393,6 +406,10 @@ pub(super) enum NotUndone {
     Paused,
     Interrupted,
     Failed(CmdError),
+    /// No setting and no plugin is still as the agent set it.
+    Changed,
+    /// Writing the config failed; a later try may work.
+    Unsaved(CmdError),
 }
 
 impl NotUndone {
@@ -404,6 +421,11 @@ impl NotUndone {
             Self::Interrupted => INTERRUPTED.to_owned(),
             Self::Failed(e) if e.kind == ErrorKind::NotFound => MOVED_AGAIN.to_owned(),
             Self::Failed(e) => reason(e),
+            Self::Changed => CHANGED_SINCE.to_owned(),
+            Self::Unsaved(e) => {
+                tracing::debug!(kind = e.kind.as_str(), "mcp: the settings were not put back");
+                NOT_SAVED.to_owned()
+            }
         }
     }
 
@@ -417,6 +439,14 @@ impl NotUndone {
             Self::Paused => CmdError::new(ErrorKind::Paused, tr!("the mailbox is paused", "ящик на паузе")),
             Self::Interrupted => CmdError::new(ErrorKind::Other, tr!("the undo was interrupted", "отмена оборвалась")),
             Self::Failed(e) => e,
+            Self::Changed => CmdError::new(
+                ErrorKind::NotFound,
+                tr!(
+                    "the settings were changed since: there is nothing to undo",
+                    "настройки с тех пор изменили: отменять нечего"
+                ),
+            ),
+            Self::Unsaved(e) => e,
         }
     }
 }
@@ -442,11 +472,25 @@ async fn undo_now(app: &AppHandle, id: u64, client: Option<&str>) -> Result<(), 
     let state = app.try_state::<Arc<AppState>>().ok_or(NotUndone::Interrupted)?;
     let state = state.inner().clone();
     let undo = lock(&state.mcp.undos).take(id, client).ok_or(NotUndone::Nothing)?;
-    if client.is_some() && !undo.moved.iter().all(|m| running(&state, &m.account_id)) {
+    let moved = match &undo.what {
+        Undoable::Moved(moved) => moved.clone(),
+        Undoable::Settings { settings, plugins } => {
+            let restored = super::settings::restore(&state, settings, plugins);
+            match &restored {
+                Ok(()) => mark_undone(&mut lock(&state.mcp.journal), id),
+                // A failed write may work on the next try.
+                Err(NotUndone::Unsaved(_)) => lock(&state.mcp.undos).put_back(undo),
+                Err(_) => {}
+            }
+            state.emit_main("mcp-changed", json!({}));
+            return restored;
+        }
+    };
+    if client.is_some() && !moved.iter().all(|m| running(&state, &m.account_id)) {
         lock(&state.mcp.undos).put_back(undo);
         return Err(NotUndone::Paused);
     }
-    match commands::undo(app.state::<Arc<AppState>>(), undo.moved.clone()).await {
+    match commands::undo(app.state::<Arc<AppState>>(), moved).await {
         Ok(()) => {
             mark_undone(&mut lock(&state.mcp.journal), id);
             state.emit_main("mcp-changed", json!({}));
@@ -484,13 +528,13 @@ pub(super) fn sample_row(id: i64, uid: u32, mid: Option<&str>) -> MessageRow {
 mod tests {
     use super::*;
 
-    fn moved(mid: &str) -> Vec<Moved> {
-        vec![
+    fn moved(mid: &str) -> Undoable {
+        Undoable::Moved(vec![
             serde_json::from_value(json!({
                 "account_id": "a", "from": "INBOX", "to": "Archive", "message_ids": [mid]
             }))
             .unwrap(),
-        ]
+        ])
     }
 
     #[test]
@@ -547,6 +591,7 @@ mod tests {
             outcome: McpOutcome::Done,
             undo,
             to: None,
+            set: None,
         };
         let mut journal = VecDeque::from([entry(Some(7)), entry(Some(8)), entry(None)]);
         mark_undone(&mut journal, 7);
@@ -592,6 +637,10 @@ mod tests {
         assert_eq!(NotUndone::Nothing.for_agent(), NOTHING_TO_TAKE_BACK);
         assert_eq!(NotUndone::Paused.for_agent(), PAUSED);
         assert_eq!(NotUndone::Interrupted.for_agent(), INTERRUPTED);
+        assert_eq!(
+            NotUndone::Changed.for_agent(),
+            "It was changed since; nothing was taken back."
+        );
         assert_eq!(failed(ErrorKind::NotFound).for_agent(), MOVED_AGAIN);
         assert_eq!(
             failed(ErrorKind::NoRights).for_agent(),
@@ -600,6 +649,9 @@ mod tests {
         assert_eq!(NotUndone::Nothing.for_user().kind, ErrorKind::NotFound);
         assert_eq!(NotUndone::Paused.for_user().kind, ErrorKind::Paused);
         assert_eq!(NotUndone::Interrupted.for_user().kind, ErrorKind::Other);
+        assert_eq!(NotUndone::Changed.for_user().kind, ErrorKind::NotFound);
+        let unsaved = NotUndone::Unsaved(CmdError::new(ErrorKind::Io, "disk full"));
+        assert_eq!(unsaved.for_agent(), NOT_SAVED);
         let own = failed(ErrorKind::NoRights).for_user();
         assert_eq!((own.kind, own.message.as_str()), (ErrorKind::NoRights, "text"));
     }

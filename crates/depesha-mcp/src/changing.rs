@@ -10,11 +10,11 @@ use rmcp::schemars::JsonSchema;
 use serde::Deserialize;
 
 use crate::{
-    access::Right,
     drafting::in_drafts,
     host::{Change, Changed, NotDone, Outcome, Sent, Target},
     letters,
     reading::{Env, Out, blocking, failed, text},
+    tools::may_call,
 };
 
 const MOST_LETTERS: usize = 50;
@@ -133,6 +133,11 @@ fn drafts(n: usize) -> String {
     }
 }
 
+/// The sentence that ends the answer of a change `undo` can take back.
+pub(crate) fn take_back(action: u64) -> String {
+    format!(" To take it back, call undo with action {action}.")
+}
+
 /// `undo` is named only to an agent that may call it.
 fn deleted(total: usize, changed: &Changed, undo: bool) -> String {
     let mut out = match (changed.letters, &changed.left) {
@@ -143,7 +148,7 @@ fn deleted(total: usize, changed: &Changed, undo: bool) -> String {
         (n, None) => format!("Moved {n} of {} to the Trash.", drafts(total)),
     };
     if let Some(action) = changed.action.filter(|_| undo) {
-        out.push_str(&format!(" To take it back, call undo with action {action}."));
+        out.push_str(&take_back(action));
     }
     out
 }
@@ -158,14 +163,14 @@ fn report(verb: &str, total: usize, changed: &Changed, until: Option<&str>) -> S
         (n, None) => format!("{verb} {n} of {}{when}. The rest were already there.", count(total)),
     };
     if let Some(action) = changed.action {
-        out.push_str(&format!(" To take it back, call undo with action {action}."));
+        out.push_str(&take_back(action));
     }
     out
 }
 
-/// Local time, to the minute, as unix seconds.
-fn parse_until(wanted: &str, now: i64) -> Result<i64, String> {
-    let bad = || "until must be local time like 2026-12-12 09:00.".to_owned();
+/// Local time, to the minute, as unix seconds; `name` is the argument the refusals name.
+pub(crate) fn parse_until(wanted: &str, now: i64, name: &str) -> Result<i64, String> {
+    let bad = || format!("{name} must be local time like 2026-12-12 09:00.");
     let naive =
         NaiveDateTime::parse_from_str(&wanted.trim().replacen('T', " ", 1), "%Y-%m-%d %H:%M").map_err(|_| bad())?;
     let at = match Local.from_local_datetime(&naive) {
@@ -173,10 +178,10 @@ fn parse_until(wanted: &str, now: i64) -> Result<i64, String> {
         LocalResult::None => return Err("That time does not exist on the user's clock. Choose another.".to_owned()),
     };
     if at < now + SOONEST {
-        return Err("until must be at least a minute ahead.".to_owned());
+        return Err(format!("{name} must be at least a minute ahead."));
     }
     if at > now + LATEST {
-        return Err("until must be within a year.".to_owned());
+        return Err(format!("{name} must be within a year."));
     }
     Ok(at)
 }
@@ -336,7 +341,7 @@ impl Env {
     }
 
     pub async fn snooze_letters(&self, args: SnoozeArgs) -> Out {
-        let until = parse_until(&args.until, Utc::now().timestamp())?;
+        let until = parse_until(&args.until, Utc::now().timestamp(), "until")?;
         let reader = self.reader()?;
         let rows = self.rows_of(&reader, &args.ids, Kept::OutOfDrafts(NOT_MOVABLE)).await?;
         let shown = visible::line(&letters::date(until));
@@ -358,7 +363,7 @@ impl Env {
                 if changed.asked {
                     self.note.outcome(Outcome::Allowed);
                 }
-                text(deleted(total, &changed, self.grant.may(Right::Order)))
+                text(deleted(total, &changed, may_call(&self.grant, "undo")))
             }
             Err(why) => Err(self.not_done(total, why, NOTHING_DELETED)),
         }
@@ -497,11 +502,14 @@ mod tests {
                 .format("%Y-%m-%d %H:%M")
                 .to_string()
         };
-        assert!(parse_until(&local(-86400), now).is_err());
-        assert!(parse_until(&local(30), now).is_err());
-        assert!(parse_until(&local(2 * 365 * 86400), now).is_err());
-        assert!(parse_until("tomorrow", now).is_err());
-        assert!(parse_until(&local(86400), now).is_ok());
-        assert!(parse_until(&local(86400).replacen(' ', "T", 1), now).is_ok());
+        assert!(parse_until(&local(-86400), now, "until").is_err());
+        assert!(parse_until(&local(30), now, "until").is_err());
+        assert!(parse_until(&local(2 * 365 * 86400), now, "until").is_err());
+        assert_eq!(
+            parse_until("tomorrow", now, "until"),
+            Err("until must be local time like 2026-12-12 09:00.".to_owned())
+        );
+        assert!(parse_until(&local(86400), now, "until").is_ok());
+        assert!(parse_until(&local(86400).replacen(' ', "T", 1), now, "until").is_ok());
     }
 }

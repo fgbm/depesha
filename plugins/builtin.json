@@ -1,0 +1,12 @@
+[
+  { "id": "command-palette" },
+  { "id": "account-color", "defaultOff": true },
+  { "id": "snooze" },
+  { "id": "followups" },
+  { "id": "newsletters" },
+  { "id": "send-later" },
+  { "id": "templates" },
+  { "id": "typography", "defaultOff": true },
+  { "id": "preflight" },
+  { "id": "mcp", "defaultOff": true }
+]

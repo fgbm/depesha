@@ -21,7 +21,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{
     access::Grant,
-    host::{Host, Mailbox, Outcome, Sender, SentTo},
+    host::{Host, Mailbox, Outcome, Sender, SentTo, SetNote},
     letters::{self, PART, THREAD_PART},
 };
 
@@ -52,6 +52,7 @@ pub struct Noted {
     /// Takes the place of the outcome that the answer of the call implies.
     pub outcome: Option<Outcome>,
     pub to: Option<SentTo>,
+    pub set: Option<SetNote>,
 }
 
 impl Note {
@@ -85,6 +86,10 @@ impl Note {
             more: u32::try_from(others.len()).unwrap_or(u32::MAX),
         };
         self.with(|noted| noted.to = Some(sent));
+    }
+
+    pub(crate) fn set(&self, set: SetNote) {
+        self.with(|noted| noted.set = Some(set));
     }
 
     pub fn taken(&self) -> Noted {
