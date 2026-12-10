@@ -45,6 +45,10 @@ const TEAMS_URL: &str = "SkypeTeamsMeetingUrl";
 // Bodies kept for a mailbox, its calendars together: a busy week is a few hundred meetings.
 const KEPT: usize = 2_000;
 
+// Days a body is kept after its meeting ends: longer than the week the grid shows, so a read of
+// another window does not forget the week's past days.
+const KEPT_DAYS: i64 = 8;
+
 // The cancelled bit of `AppointmentState`, a bit set (MS-OXOCAL `asfCanceled`). Exchange may set
 // it on a meeting whose `IsCancelled` stays false.
 const CANCELLED: u32 = 4;
@@ -131,8 +135,8 @@ struct Body {
 impl Bodies {
     // After a read of `calendar` between `from` and `to` gave `events`, forgets in that calendar
     // the meetings of the window the read did not give: deleted or moved. In every calendar it
-    // forgets the meetings that ended a day before `now`, unless this read gave them. Past `KEPT`,
-    // the meetings that end first go first.
+    // forgets the meetings that ended `KEPT_DAYS` before `now`, unless this read gave them. Past
+    // `KEPT`, the meetings that end first go first.
     fn forget(
         &mut self,
         calendar: &str,
@@ -142,7 +146,7 @@ impl Bodies {
     ) {
         let given: HashSet<&str> = events.iter().map(|e| e.id.as_str()).collect();
         let old = now
-            .checked_sub_signed(TimeDelta::days(1))
+            .checked_sub_signed(TimeDelta::days(KEPT_DAYS))
             .unwrap_or(DateTime::<Utc>::MIN_UTC);
         for (folder, known) in &mut self.0 {
             let read = folder == calendar;
@@ -296,22 +300,26 @@ async fn read_bodies(
             let Some(event) = events.get_mut(n) else {
                 continue;
             };
-            let (body, teams) = match answer {
-                Got::Item { body, teams } => (body, teams),
-                // The meeting is as the view gave it; only its notes are missing, and they are
-                // asked again next time.
-                Got::Refused(code) => {
+            let kept = match answer {
+                Got::Item { body, teams } => {
+                    let texts = [event.location.as_deref(), Some(body.as_str())];
+                    event.link = meeting_link(teams.as_deref(), texts.into_iter().flatten());
+                    event.description = description(&body);
+                    true
+                }
+                // The meeting is as the view gave it; only its notes are missing. A refusal that
+                // lasts is kept for this version, as a body is, so that a delegate refused every
+                // body does not ask them at every read.
+                Got::Refused { code, lasting } => {
                     refused.push(code);
                     event.link = meeting_link([], event.location.as_deref());
                     event.description = None;
-                    continue;
+                    lasting
                 }
             };
-            let texts = [event.location.as_deref(), Some(body.as_str())];
-            event.link = meeting_link(teams.as_deref(), texts.into_iter().flatten());
-            event.description = description(&body);
             // A meeting without a version is asked again next time.
-            if let Some(change_key) = &event.change_key
+            if kept
+                && let Some(change_key) = &event.change_key
                 && let (Some(start), Some(end)) = (instant(&event.start), instant(&event.end))
             {
                 let body = Body {
@@ -400,7 +408,8 @@ fn get_body(ids: &[&str]) -> String {
 enum Got {
     Item { body: String, teams: Option<String> },
     // The code of a refusal of this item alone: deleted since the view, broken, and the like.
-    Refused(String),
+    // `lasting` when the same version of the item would get it again.
+    Refused { code: String, lasting: bool },
 }
 
 // The answer for each of the `asked` items of a `GetItem`, in the order asked: EWS gives one
@@ -425,8 +434,15 @@ fn answers(text_: &str, asked: usize) -> Result<Vec<Got>> {
                     teams: item.and_then(teams_link),
                 }
             }
-            Err(Error::Ews { code, .. }) => Got::Refused(code),
-            Err(e) => Got::Refused(e.tag().to_owned()),
+            // A meeting deleted since the view leaves with the next view, so its refusal is not
+            // kept.
+            Err(e) => Got::Refused {
+                lasting: !e.is_transient() && !matches!(&e, Error::Ews { code, .. } if code == GONE),
+                code: match e {
+                    Error::Ews { code, .. } => code,
+                    e => e.tag().to_owned(),
+                },
+            },
         })
         .collect())
 }

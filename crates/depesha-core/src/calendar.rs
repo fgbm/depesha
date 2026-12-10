@@ -1115,30 +1115,110 @@ pub fn description(text: &str) -> Option<String> {
     })
 }
 
-// Google writes a description as HTML. A text with `<br>` or a closing tag is taken for it: a
-// plain one may hold `<https://…>` or `<name@host>`, but hardly `</b>`.
+// Google writes a description as HTML. A text with `<br>`, a closing tag or an entity is taken
+// for it: a plain one may hold `<https://…>` or `<name@host>`, but hardly `</b>` or `&amp;`.
 fn is_html(text: &str) -> bool {
     let lower = text.to_ascii_lowercase();
-    lower.match_indices('<').any(|(at, _)| {
-        let tag = lower.get(at + 1..).unwrap_or_default();
-        let br = tag
-            .strip_prefix("br")
-            .is_some_and(|rest| rest.starts_with(['>', '/', ' ']));
-        let closing = tag
-            .strip_prefix('/')
-            .is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_alphabetic()));
-        br || closing
-    })
+    let entity = ["&amp;", "&lt;", "&gt;", "&nbsp;", "&quot;", "&#"]
+        .iter()
+        .any(|entity| lower.contains(entity));
+    entity
+        || lower.match_indices('<').any(|(at, _)| {
+            let tag = lower.get(at + 1..).unwrap_or_default();
+            let br = tag
+                .strip_prefix("br")
+                .is_some_and(|rest| rest.starts_with(['>', '/', ' ']));
+            let closing = tag
+                .strip_prefix('/')
+                .is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_alphabetic()));
+            br || closing
+        })
 }
 
 // The text of a description written as HTML: a block or `<br>` ends a line, and a link keeps its
-// address, which may be the way into the call.
+// address, which may be the way into the call. Google appends the block of its call to the HTML
+// as text with `\n`, so a line end among words ends a line too.
 fn plain(text: &str) -> Cow<'_, str> {
-    if is_html(text) {
-        Cow::Owned(plain_text(&anchors(text)))
-    } else {
-        Cow::Borrowed(text)
+    if !is_html(text) {
+        return Cow::Borrowed(text);
     }
+    let words = plain_text(&text_lines(&anchors(&bracketed(text))));
+    let mut lines = Vec::new();
+    let mut empty = 0;
+    // A line end between two tags is a space to HTML, so a line may start with one.
+    for line in words.lines().map(str::trim) {
+        empty = if line.is_empty() { empty + 1 } else { 0 };
+        if empty <= 2 {
+            lines.push(line);
+        }
+    }
+    Cow::Owned(lines.join("\n"))
+}
+
+// `<https://…>` and `<name@host>` with their brackets as entities, so that the HTML pass keeps
+// them: no tag has `://` or `@` in its name.
+fn bracketed(html: &str) -> Cow<'_, str> {
+    let mut out = String::new();
+    let (mut at, mut from) = (0, 0);
+    while let Some(open) = html.get(from..).and_then(|rest| rest.find('<')).map(|i| from + i) {
+        from = open + 1;
+        let rest = html.get(from..).unwrap_or_default();
+        let end = rest
+            .find(|c: char| c.is_whitespace() || matches!(c, '<' | '>' | '"' | '\''))
+            .unwrap_or(rest.len());
+        let address = rest.get(..end).unwrap_or_default();
+        let closed = rest.get(end..).is_some_and(|tail| tail.starts_with('>'));
+        if !closed || (scheme_end(address).is_none() && !address.contains('@')) {
+            continue;
+        }
+        out.push_str(html.get(at..open).unwrap_or_default());
+        out.push_str("&lt;");
+        out.push_str(address);
+        out.push_str("&gt;");
+        at = from + end + 1;
+        from = at;
+    }
+    if out.is_empty() {
+        return Cow::Borrowed(html);
+    }
+    out.push_str(html.get(at..).unwrap_or_default());
+    Cow::Owned(out)
+}
+
+// Each line end among words as `<br>`. White space alone between two tags is the HTML's own. A
+// tag is what `plain_text` takes for one: `<` with a letter, `/`, `!` or `?`, up to `>`, or a
+// comment up to `-->`.
+fn text_lines(html: &str) -> String {
+    let push_words = |out: &mut String, words: &str| match words.trim().is_empty() {
+        true => out.push_str(words),
+        false => out.push_str(&words.replace("\r\n", "<br>").replace('\n', "<br>")),
+    };
+    let mut out = String::with_capacity(html.len());
+    let (mut at, mut from) = (0, 0);
+    // A mark not found once is not further on either.
+    let (mut no_end, mut no_comment_end) = (false, false);
+    while let Some(open) = html.get(from..).and_then(|rest| rest.find('<')).map(|i| from + i) {
+        from = open + 1;
+        let rest = html.get(from..).unwrap_or_default();
+        if !rest.starts_with(|c: char| c.is_ascii_alphabetic() || matches!(c, '/' | '!' | '?')) {
+            continue;
+        }
+        let (mark, missing) = match rest.starts_with("!--") {
+            true => ("-->", &mut no_comment_end),
+            false => (">", &mut no_end),
+        };
+        let found = if *missing { None } else { rest.find(mark) };
+        let Some(end) = found else {
+            *missing = true;
+            continue;
+        };
+        let close = from + end + mark.len();
+        push_words(&mut out, html.get(at..open).unwrap_or_default());
+        out.push_str(html.get(open..close).unwrap_or_default());
+        (at, from) = (close, close);
+    }
+    push_words(&mut out, html.get(at..).unwrap_or_default());
+    out
 }
 
 // `<a href="X">T</a>` as `T (X)`, or as `X` when `T` says the same.
@@ -1160,7 +1240,13 @@ fn anchors(html: &str) -> String {
         };
         let inner = html.get(head_end + 1..close).unwrap_or_default();
         out.push_str(html.get(at..open).unwrap_or_default());
-        match html.get(open..head_end).and_then(|tag| tag_attribute(tag, "href")) {
+        // A bracket of the address would open a tag in the HTML `plain_text` reads. Its `&` stays:
+        // the attribute is HTML already.
+        let href = html
+            .get(open..head_end)
+            .and_then(|tag| tag_attribute(tag, "href"))
+            .map(|href| href.replace('<', "&lt;").replace('>', "&gt;"));
+        match href {
             Some(href) if plain_text(inner).trim() == plain_text(&href).trim() => out.push_str(&href),
             Some(href) => {
                 out.push_str(inner);
@@ -2218,5 +2304,55 @@ mod tests {
             Some("Zoom: <https://zoom.us/j/1>\nАнна <anna@corp.example>")
         );
         assert_eq!(meeting.link.as_deref(), Some("https://zoom.us/j/1"));
+    }
+
+    #[test]
+    fn a_plain_text_block_after_an_html_description_keeps_its_lines() {
+        // Google appends the block of its call to an HTML description as text with `\n`.
+        let mixed = concat!(
+            "DESCRIPTION:<ul>\\n<li>Первое</li>\\n<li>Второе</li>\\n</ul>\\n<p>Повестка</p>Итоги\\n\\n",
+            "-::~:~::~:~::-\\n",
+            "Подключиться к Google Meet: https://meet.google.com/abc-defg-hij\\n",
+            "Позвонить: +7 495 000-00-00\\n\\n\\n\\n\\n",
+            "Не меняйте этот раздел.",
+        );
+        let meeting = meeting_of_lines(&[mixed]);
+        assert_eq!(
+            meeting.description.as_deref(),
+            Some(concat!(
+                "Первое\nВторое\nПовестка\nИтоги\n\n-::~:~::~:~::-\n",
+                "Подключиться к Google Meet: https://meet.google.com/abc-defg-hij\n",
+                "Позвонить: +7 495 000-00-00\n\n\nНе меняйте этот раздел."
+            ))
+        );
+        assert_eq!(meeting.link.as_deref(), Some("https://meet.google.com/abc-defg-hij"));
+    }
+
+    #[test]
+    fn an_address_in_angle_brackets_inside_an_html_description_stays() {
+        let html = "DESCRIPTION:<p>Повестка</p>Zoom: <https://zoom.us/j/1>\\nАнна <anna@corp.example>";
+        let meeting = meeting_of_lines(&[html]);
+        assert_eq!(
+            meeting.description.as_deref(),
+            Some("Повестка\nZoom: <https://zoom.us/j/1>\nАнна <anna@corp.example>")
+        );
+        assert_eq!(meeting.link.as_deref(), Some("https://zoom.us/j/1"));
+    }
+
+    #[test]
+    fn a_bracket_in_a_link_s_address_keeps_the_text_after_the_link() {
+        let html = r#"DESCRIPTION:<a href="https://wiki.corp.example/?q=<b">Вики</a> и после<br>Конец"#;
+        assert_eq!(
+            meeting_of_lines(&[html]).description.as_deref(),
+            Some("Вики (https://wiki.corp.example/?q=<b) и после\nКонец")
+        );
+    }
+
+    #[test]
+    fn a_description_with_entities_and_no_tags_is_read_as_html() {
+        let escaped = meeting_of_lines(&["DESCRIPTION:Q&amp\\;A: итоги\\nВторая строка"]);
+        assert_eq!(escaped.description.as_deref(), Some("Q&A: итоги\nВторая строка"));
+        let plain = meeting_of_lines(&["DESCRIPTION:Q&A: итоги & планы"]);
+        assert_eq!(plain.description.as_deref(), Some("Q&A: итоги & планы"));
     }
 }

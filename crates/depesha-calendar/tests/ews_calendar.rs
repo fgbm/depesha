@@ -1199,12 +1199,17 @@ fn hours(day: u32, from: u32, to: u32) -> (DateTime<Utc>, DateTime<Utc>) {
     )
 }
 
-async fn read_window(
+async fn read_window(session: &mut Session, bodies: &mut Bodies, window: (DateTime<Utc>, DateTime<Utc>)) -> Vec<Event> {
+    read_at(session, bodies, window, now()).await
+}
+
+async fn read_at(
     session: &mut Session,
     bodies: &mut Bodies,
     (from, to): (DateTime<Utc>, DateTime<Utc>),
+    now: DateTime<Utc>,
 ) -> Vec<Event> {
-    ews::events(session, bodies, ACCOUNT, CALENDAR, from, to, now())
+    ews::events(session, bodies, ACCOUNT, CALENDAR, from, to, now)
         .await
         .unwrap()
 }
@@ -1246,22 +1251,49 @@ async fn a_meeting_missing_from_a_window_it_falls_in_is_forgotten() {
     assert_eq!(asked_bodies(&server), [vec!["noon", "friday"], vec!["noon", "friday"]]);
 }
 
+/// The grid reads the week; a day later the reminders read the next two hours, then the grid the
+/// week again.
 #[tokio::test]
-async fn the_bodies_of_meetings_over_for_a_day_are_forgotten() {
-    // Two days before the reads, and 22 hours before.
-    let monday = at("monday", 7, 9, 10);
-    let tuesday = at("tuesday", 8, 13, 14);
-    let both = [monday, tuesday].concat();
-    let (server, mut session) = exchange_with(&both, &[]).await;
+async fn the_past_days_of_the_week_keep_their_bodies_through_the_reminders() {
+    let week_items = [
+        at("monday", 7, 9, 10),
+        at("tuesday", 8, 13, 14),
+        at("noon", 9, 12, 13),
+        at("friday", 11, 9, 10),
+    ]
+    .concat();
+    let (server, mut session) = exchange_with(&week_items, &[]).await;
     let mut bodies = Bodies::default();
     read(&mut session, &mut bodies, CALENDAR).await;
-    // A read keeps the bodies of the meetings it gave, however old.
-    read(&mut session, &mut bodies, CALENDAR).await;
+    let thursday = now() + TimeDelta::days(1);
     server.lock().unwrap().find = Find::Items(String::new());
-    read_window(&mut session, &mut bodies, hours(9, 12, 14)).await;
+    read_at(&mut session, &mut bodies, hours(10, 12, 14), thursday).await;
+    server.lock().unwrap().find = Find::Items(week_items);
+    read_at(&mut session, &mut bodies, week(), thursday).await;
+    assert_eq!(asked_bodies(&server), [vec!["monday", "tuesday", "noon", "friday"]]);
+}
+
+#[tokio::test]
+async fn the_bodies_of_meetings_over_for_eight_days_are_forgotten() {
+    // Nine days and seven days before the reads.
+    let old = at("old", 2, 9, 10);
+    let recent = at("recent", 4, 9, 10);
+    let both = [old, recent].concat();
+    let days = (
+        Utc.with_ymd_and_hms(2026, 12, 1, 0, 0, 0).unwrap(),
+        Utc.with_ymd_and_hms(2026, 12, 5, 0, 0, 0).unwrap(),
+    );
+    let later = Utc.with_ymd_and_hms(2026, 12, 11, 12, 0, 0).unwrap();
+    let (server, mut session) = exchange_with(&both, &[]).await;
+    let mut bodies = Bodies::default();
+    read_at(&mut session, &mut bodies, days, later).await;
+    // A read keeps the bodies of the meetings it gave, however old.
+    read_at(&mut session, &mut bodies, days, later).await;
+    server.lock().unwrap().find = Find::Items(String::new());
+    read_at(&mut session, &mut bodies, hours(11, 12, 14), later).await;
     server.lock().unwrap().find = Find::Items(both);
-    read(&mut session, &mut bodies, CALENDAR).await;
-    assert_eq!(asked_bodies(&server), [vec!["monday", "tuesday"], vec!["monday"]]);
+    read_at(&mut session, &mut bodies, days, later).await;
+    assert_eq!(asked_bodies(&server), [vec!["old", "recent"], vec!["old"]]);
 }
 
 #[tokio::test]
@@ -1319,9 +1351,31 @@ async fn a_meeting_whose_body_is_refused_keeps_its_place_s_link_and_the_calendar
             ("last", Some(TEAMS), true),
         ]
     );
-    // Only the refused body is asked again.
+    // The refusal is kept for this version of the meeting, its place's link with it.
+    let again = read(&mut session, &mut bodies, CALENDAR).await;
+    assert_eq!(again, events);
+    assert_eq!(asked_bodies(&server), [vec!["first", "broken", "last"]]);
+}
+
+#[tokio::test]
+async fn a_lasting_refusal_is_asked_again_only_for_a_new_version_and_a_passing_one_every_time() {
+    let denied = meeting("denied", START, END, "");
+    let busy = meeting("busy", START, END, "");
+    let (server, mut session) = exchange_with(&[denied.clone(), busy.clone()].concat(), &[]).await;
+    server.lock().unwrap().refused = vec![
+        ("denied".to_owned(), "ErrorAccessDenied"),
+        ("busy".to_owned(), "ErrorServerBusy"),
+    ];
+    let mut bodies = Bodies::default();
     read(&mut session, &mut bodies, CALENDAR).await;
-    assert_eq!(asked_bodies(&server), [vec!["first", "broken", "last"], vec!["broken"]]);
+    read(&mut session, &mut bodies, CALENDAR).await;
+    let changed = denied.replace(r#"ChangeKey="CK-denied""#, r#"ChangeKey="CK-denied-2""#);
+    server.lock().unwrap().find = Find::Items([changed, busy].concat());
+    read(&mut session, &mut bodies, CALENDAR).await;
+    assert_eq!(
+        asked_bodies(&server),
+        [vec!["denied", "busy"], vec!["busy"], vec!["denied", "busy"]]
+    );
 }
 
 #[tokio::test]
