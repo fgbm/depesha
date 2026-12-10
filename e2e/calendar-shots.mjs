@@ -4,7 +4,10 @@
 // overlap in an invitation in the reader, the reminders' settings, a mailbox that does not answer,
 // the connecting of Yandex and Google calendars, the shades of two mailboxes' calendars, the
 // answers to an invitation from the grid by a click and by a key, and the page while the only
-// mailbox of a calendar waits for its Yandex password, in the light and the dark «Чернила».
+// mailbox of a calendar waits for its Yandex password, in the light and the dark «Чернила». Of
+// 0.9.1: the working time shaded and fitted by «Рабочие часы», the menu «Календари», the page's
+// bar in narrow windows, the card of a meeting with a call and a description, and a cancelled
+// meeting taken out of the calendar from the grid and from its letter.
 // The stand has no Exchange: the meetings come from e2e/fake-ews.mjs. The stand's mailbox is added
 // by the wizard, the Exchange one by the app's command in the first session.
 //
@@ -14,7 +17,8 @@
 // `--features e2e` (e2e/README.md). SHOTS_HTML is one page with every frame inside and its caption
 // under it (default <SHOTS_OUT>/calendar-frames.html). The letters stand on Thursday and Friday of
 // the week, and after Thursday 09:10 their frames are left out. The invitation's meeting is on
-// Friday at 16:00: run it before then.
+// Friday at 16:00: run it before then. SHOTS_ONLY takes the frames named, without their theme and
+// comma-separated (`calendar-card-call,calendar-removed-toast`); a part with none of them is skipped.
 
 import { execFileSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
@@ -38,6 +42,20 @@ const PETR = { name: "Пётр Волков", email: "p.volkov@corp.example" };
 const HR = { name: "Отдел кадров", email: "hr@corp.example" };
 const ASKED = "AAMkRetro";
 const ASKED_UID = "retro-sprint@corp.example";
+const CALL = "AAMkMockups";
+const INTERVIEW = "AAMkInterview";
+// The place has no link. Of the two in the description, only the Telemost one leads into the call.
+const CALL_BODY = [
+  "Смотрим макеты недели вместе с поддержкой: что пользователи спрашивают о календаре чаще всего и какие из этих вопросов макеты закрывают, а какие остаются на следующий выпуск.",
+  "",
+  "Повестка:",
+  "1. Сетка недели и рабочее время.",
+  "2. Меню календарей в полосе страницы.",
+  "3. Карточка встречи и её описание.",
+  "",
+  "Макеты: https://wiki.example.org/design/calendar-week",
+  "Подключиться из дома: https://telemost.yandex.ru/j/12345678901234",
+].join("\r\n");
 
 // The meetings of this week, Monday to Friday, in local time. One of each kind the grid draws
 // apart: all day, an overlap, unanswered, declined (not drawn), cancelled, one's own.
@@ -50,13 +68,13 @@ const MEETINGS = [
   { subject: "Планёрка отдела", start: at(0, 10), end: at(0, 10, 30), location: "Переговорная 3", organizer: IRINA, response: "Accept" },
   { subject: "Разбор выпуска 0.9", start: at(0, 14), end: at(0, 15, 30), location: "Переговорная 2", organizer: PETR, response: "Accept" },
   { subject: "Звонок с поставщиком", start: at(1, 9, 30), end: at(1, 10, 30), location: "Teams", organizer: ME, response: "Organizer" },
-  { subject: "Обзор макетов календаря", start: at(1, 11), end: at(1, 12), location: "Переговорная 1", organizer: IRINA, response: "Accept" },
+  { id: CALL, subject: "Обзор макетов календаря", start: at(1, 11), end: at(1, 12), location: "Переговорная 1", organizer: IRINA, response: "Accept", body: CALL_BODY },
   { subject: "Согласование бюджета", start: at(1, 11, 30), end: at(1, 12, 30), location: "Переговорная 4", organizer: PETR, response: "Tentative" },
   { subject: "Планёрка отдела", start: at(2, 10), end: at(2, 10, 30), location: "Переговорная 3", organizer: IRINA, response: "Accept" },
   { subject: "Обед с партнёрами", start: at(2, 13), end: at(2, 14), location: "Ресторан «Север»", organizer: PETR, response: "Decline" },
   { id: ASKED, uid: ASKED_UID, subject: "Ретроспектива спринта", start: at(2, 15), end: at(2, 16), location: "Переговорная 2", organizer: IRINA, response: "NoResponseReceived" },
   { subject: "Выездная конференция", start: at(3, 0), end: at(4, 0), allDay: true, location: "Технопарк", organizer: PETR, response: "Accept" },
-  { subject: "Собеседование: фронтенд", start: at(3, 16), end: at(3, 17), location: "Переговорная 1", organizer: HR, response: "Accept", cancelled: true },
+  { id: INTERVIEW, subject: "Собеседование: фронтенд", start: at(3, 16), end: at(3, 17), location: "Переговорная 1", organizer: HR, response: "Accept", cancelled: true },
   { subject: "Итоги недели", start: at(4, 10), end: at(4, 11, 30), location: "Переговорная 3", organizer: ME, response: "Organizer" },
   { subject: "Демо для заказчика", start: at(4, 16, 30), end: at(4, 17, 30), location: "Zoom", organizer: PETR, response: "Accept" },
 ];
@@ -103,9 +121,36 @@ function deliverInvite() {
   execFileSync("python3", ["-c", py, join(root, "e2e"), INVITE, day, String(msk.getUTCHours())]);
 }
 
+// The cancellation of a meeting of next Monday in the stand's mailbox, with its own UID, as a
+// Russian Exchange titles it. It goes in read too.
+const CANCEL = { subject: "Отменено: Разбор заявок поддержки", uid: "support-review@corp.example", start: at(7, 11), end: at(7, 12) };
+function deliverCancel() {
+  const msk = new Date(CANCEL.start.getTime() + 3 * 3600 * 1000);
+  const day = msk.toISOString().slice(0, 10).replaceAll("-", "");
+  const py = [
+    "import sys",
+    "sys.path.insert(0, sys.argv[1])",
+    "import imap_helper as h",
+    "subject, uid, day, hour = sys.argv[2], sys.argv[3], sys.argv[4], int(sys.argv[5])",
+    "ics = h.invitation(hour=hour, method='CANCEL', status='CANCELLED').replace('20261106', day)",
+    "title = 'Canceled: Планёрка по выпуску: сроки, заявки'",
+    "assert title in ics and h.INVITE_UID in ics",
+    "ics = ics.replace(title, subject).replace(h.INVITE_UID, uid)",
+    "c = h.conn()",
+    "h.append(c, 'INBOX', h.invite_letter(subject, h.invite_mid(subject), ics), r'(\\Seen)')",
+    "c.logout()",
+  ].join("\n");
+  execFileSync("python3", ["-c", py, join(root, "e2e"), CANCEL.subject, CANCEL.uid, day, String(msk.getUTCHours())]);
+}
+
+const only = process.env.SHOTS_ONLY?.split(",").map((s) => s.trim()).filter(Boolean) ?? null;
+const wants = (...names) => !only || names.some((n) => only.includes(n));
+const baseName = (name) => name.replace(/-(light|dark)$/, "");
+
 const frames = [];
-async function take(name, caption) {
-  await shot(name);
+async function take(name, caption, opts) {
+  if (!wants(baseName(name))) return;
+  await shot(name, opts);
   frames.push({ name, caption });
 }
 
@@ -147,10 +192,20 @@ async function openCalendar() {
   await settled("the week", (t) => t.includes("—"));
 }
 
-async function openCard() {
-  const el = await d.find(`.week .ec-event[data-id="${EXCHANGE}:${ASKED}"]`);
+const cardShown = () => d.until("card", () => d.exec("const c = document.querySelector('.week .card'); return !!c && c.style.visibility === 'visible'"), 10000);
+
+async function openCard(id = ASKED) {
+  const el = await d.find(`.week .ec-event[data-id="${EXCHANGE}:${id}"]`);
   await d.click(el);
-  await d.until("card", () => d.exec("const c = document.querySelector('.week .card'); return !!c && c.style.visibility === 'visible'"), 10000);
+  await cardShown();
+  await sleep(600);
+}
+
+// By Enter on the meeting: a click in its middle may land on a meeting shifted over it.
+async function openCardByKey(id) {
+  await d.exec("[...document.querySelectorAll('.week .ec-event')].find((e) => e.dataset.id === arguments[0]).focus()", `${EXCHANGE}:${id}`);
+  await d.pressKey("");
+  await cardShown();
   await sleep(600);
 }
 
@@ -488,6 +543,232 @@ async function connectShots() {
   }
 }
 
+// The frames of 0.9.1, by name without the theme.
+const NEW = [
+  "calendar-work-time",
+  "calendar-work-hours-on",
+  "calendar-bar-650",
+  "calendar-calendars-menu",
+  "calendar-bar-narrowest",
+  "calendar-card-call",
+  "calendar-card-call-open",
+  "calendar-cancelled-card",
+  "calendar-removed-toast",
+  "calendar-letter-removed",
+];
+const isNew = (name) => NEW.includes(baseName(name));
+const lookOf = (scheme) => (scheme === "dark" ? "тёмные «Чернила»" : "светлая тема");
+const [DOWN, ESC] = ["", ""];
+
+const workPressed = () => d.exec("return [...document.querySelectorAll('.week .bar .btn')].find((b) => b.innerText.trim() === 'Рабочие часы')?.getAttribute('aria-pressed') ?? null");
+
+// A setting's «09:00» as «9:00», `shift` hours later.
+function clockOf(text, shift = 0) {
+  const [h, m = "00"] = text.split(":");
+  return `${Number(h) + shift}:${m}`;
+}
+
+async function workTimeFrames() {
+  const { day_start: from, evening_start: to } = await invoke("settings_get");
+  const span = `${clockOf(from)}–${clockOf(to)}`;
+  for (const scheme of ["light", "dark"]) {
+    await theme(scheme);
+    await take(
+      `calendar-work-time-${scheme}`,
+      `рабочее время в сетке недели, «Рабочие часы» выключено: на рабочих днях затенены часы до и после рабочего дня профиля (${span}, Настройки → «Отложить и ожидание»), суббота и воскресенье затенены целиком; сетка открыта с часа до начала рабочего дня; ${lookOf(scheme)}.`,
+    );
+  }
+  await d.chord([""], "0");
+  await d.until("«Рабочие часы» on", async () => (await workPressed()) === "true", 5000);
+  await sleep(1000);
+  for (const scheme of ["light", "dark"]) {
+    await theme(scheme);
+    await take(
+      `calendar-work-hours-on-${scheme}`,
+      `Ctrl+0 включил «Рабочие часы» (кнопка нажата): рабочий день с часом до и после, ${clockOf(from, -1)}–${clockOf(to, 1)}, вписан в высоту окна, часы стали выше; ${lookOf(scheme)}.`,
+    );
+  }
+  await d.chord([""], "0");
+  await d.until("«Рабочие часы» off", async () => (await workPressed()) === "false", 5000);
+  await sleep(800);
+}
+
+const menuAt = () =>
+  d.exec("const a = document.activeElement; return a?.getAttribute('role') === 'menuitemcheckbox' ? `${a.innerText.trim()} ${a.getAttribute('aria-checked')}` : null");
+const menuButton = () => textOf(".week .bar button[aria-haspopup='menu']");
+const projectsShown = () => d.exec("return [...document.querySelectorAll('.week .ec-event')].some((e) => arguments[0].some((s) => e.innerText.includes(s)))", PROJECTS.meetings.map((m) => m.subject));
+
+// The rows of the page's bar, top to bottom: the texts of its title and buttons, by the middles of their boxes.
+const barRows = () =>
+  d.exec(
+    `const items = [...document.querySelector('.week .bar').children].map((c) => { const r = c.getBoundingClientRect(); return { y: (r.top + r.bottom) / 2, x: r.left, text: c.innerText.trim().replace(/\\s+/g, ' ') }; }).sort((a, b) => a.y - b.y);
+    const rows = [];
+    for (const it of items) { const last = rows.at(-1); if (last && it.y - last.y <= 8) last.items.push(it); else rows.push({ y: it.y, items: [it] }); }
+    return rows.map((r) => r.items.sort((a, b) => a.x - b.x).map((i) => i.text));`,
+  );
+const ROWS = ["", "одну строку", "две строки", "три строки", "четыре строки"];
+const CONSENT = "вид полосы в узком окне — на согласие оператора";
+
+// Today may have no meetings: the bar is waited for by its title alone.
+async function narrowBar(width, name, what) {
+  await d.setRect(width, 860);
+  await d.until("one day", async () => !(await title()).includes("—"), 20000);
+  await sleep(1500);
+  const [rows, inner] = [await barRows(), await d.exec("return window.innerWidth")];
+  const shape = rows.map((r) => r.map((t) => `«${t}»`).join(" ")).join(" / ");
+  for (const scheme of ["light", "dark"]) {
+    await theme(scheme);
+    await take(`${name}-${scheme}`, `окно ${inner}×860, один день: полоса страницы в ${ROWS[rows.length] ?? `${rows.length} строк`} (${shape}), ${what}; ${CONSENT}; ${lookOf(scheme)}.`);
+  }
+}
+
+// The menu opened by «v» from the grid; ↓ and a space hide «Проекты», and the menu stays open.
+async function calendarsMenuFrames() {
+  for (const scheme of ["light", "dark"]) {
+    await theme(scheme);
+    await d.exec("document.querySelector('.week .grid').focus()");
+    await d.pressKey("v");
+    await d.until("the menu on «Календарь»", async () => (await menuAt()) === "Календарь true", 5000);
+    await d.pressKey(DOWN);
+    await d.until(`«${PROJECTS.name}»`, async () => (await menuAt())?.startsWith(PROJECTS.name), 5000);
+    if ((await menuAt()) === `${PROJECTS.name} true`) await d.pressKey(" ");
+    await d.until(
+      `«${PROJECTS.name}» hidden`,
+      async () => (await menuAt()) === `${PROJECTS.name} false` && (await menuButton()).includes("скрыт 1") && !(await projectsShown()),
+      10000,
+    );
+    await sleep(600);
+    await take(
+      `calendar-calendars-menu-${scheme}`,
+      `v открыл меню «Календари» у кнопки в полосе страницы, ↓ и пробел сняли галочку с «${PROJECTS.name}»: меню осталось открытым, курсор клавиатуры (фон выбора) — на «${PROJECTS.name}», у «Календарь» галочка; кнопка — «${(await menuButton()).trim()}», встреч «${PROJECTS.name}» (${projectNames}) в сетке нет; ${lookOf(scheme)}.`,
+    );
+    await d.pressKey(ESC);
+    await d.until("the menu closed", async () => (await d.findAll(".week [role='menu']")).length === 0, 5000);
+  }
+}
+
+async function barFrames() {
+  await narrowBar(650, "calendar-bar-650", "все календари показаны");
+  await d.setRect(1280, 860);
+  await settled("the week", (t) => t.includes("—"));
+  await calendarsMenuFrames();
+  await narrowBar(520, "calendar-bar-narrowest", `самое узкое окно приложения (minWidth 520), календарь «${PROJECTS.name}» скрыт, у кнопки «Календари» число скрытых`);
+  const { hidden, ...calendar } = (await invoke("settings_get")).plugin_settings.calendar;
+  await settingsOf({ ...calendar, hidden: { ...hidden, [EXCHANGE]: [] } });
+  await d.setRect(1280, 860);
+  await settled("the week", (t) => t.includes("—"));
+  await d.until(`«${PROJECTS.name}» back`, projectsShown, 20000);
+}
+
+async function callCardFrames() {
+  for (const scheme of ["light", "dark"]) {
+    await theme(scheme);
+    await openCardByKey(CALL);
+    await d.until("«Ещё» under the description", async () => (await d.findAll(".week .card .cal-d .more")).length === 1, 10000);
+    await sleep(400);
+    await take(
+      `calendar-card-call-${scheme}`,
+      `карточка встречи «Обзор макетов календаря» (Enter на встрече в сетке): «Подключиться» своей строкой под местом «Переговорная 1» — ссылка Телемоста из описания встречи; описание с поддельного Exchange (GetItem, item:Body) свёрнуто до трёх строк, под ним «Ещё»; ${lookOf(scheme)}.`,
+    );
+    await d.exec("document.querySelector('.week .card .cal-d .more').click()");
+    await d.until("the description unfolded", () => d.exec("return document.querySelector('.week .card .cal-d .more')?.getAttribute('aria-expanded') === 'true'"), 5000);
+    await sleep(400);
+    await take(
+      `calendar-card-call-open-${scheme}`,
+      `та же карточка после «Ещё»: описание целиком — повестка и две ссылки, на вики с макетами и на Телемост; ссылки — ссылки, «Ещё» стало «Свернуть»; ${lookOf(scheme)}.`,
+    );
+    await closeCard();
+  }
+}
+
+const shownIn = (id) => d.exec("return [...document.querySelectorAll('.week .ec-event')].some((e) => e.dataset.id === arguments[0])", `${EXCHANGE}:${id}`);
+const pressIn = (css, text) => d.exec("const b = [...document.querySelectorAll(arguments[0])].find((x) => x.innerText.includes(arguments[1])); b?.click(); return !!b", css, text);
+const DONE = "Встреча удалена из календаря";
+const toastShown = () => d.exec("return [...document.querySelectorAll('.toasts .toast')].some((t) => t.innerText.includes(arguments[0]))", DONE);
+const undoRemoval = () => d.exec("[...document.querySelectorAll('.toasts .toast')].find((t) => t.innerText.includes(arguments[0]))?.querySelector('.act')?.click()", DONE);
+
+// The toast «Отменено» of an undo before would stand in the next frame.
+const noToasts = () => d.until("the toasts gone", () => d.exec("return document.querySelectorAll('.toasts .toast').length === 0"), 30000);
+
+// Each removal is undone before its toast runs out: the fake Exchange keeps the meeting.
+async function cancelledFrames() {
+  for (const scheme of ["light", "dark"]) {
+    await theme(scheme);
+    await openCardByKey(INTERVIEW);
+    await d.until("«Удалить из календаря»", () => d.exec("return [...document.querySelectorAll('.week .card button')].some((b) => b.innerText.includes('Удалить из календаря'))"), 10000);
+    await sleep(400);
+    await take(
+      `calendar-cancelled-card-${scheme}`,
+      `карточка отменённой встречи «Собеседование: фронтенд» (Enter на встрече в сетке): пометка «Отменена», время и место зачёркнуты, строка об отмене организатором, внизу «Удалить из календаря»; ${lookOf(scheme)}.`,
+    );
+    await noToasts();
+    await pressIn(".week .card button", "Удалить из календаря");
+    await d.until("the meeting gone and the toast", async () => !(await shownIn(INTERVIEW)) && (await toastShown()), 5000);
+    await sleep(300);
+    await take(
+      `calendar-removed-toast-${scheme}`,
+      `сразу после «Удалить из календаря»: карточка закрылась, встречи в четверг в 16:00 в сетке нет, внизу тост «${DONE}» с «Отменить»; сервер спрашивается, только когда тост уйдёт, — здесь нажато «Отменить», и встреча вернулась; ${lookOf(scheme)}.`,
+      { toasts: true },
+    );
+    await undoRemoval();
+    await d.until("the meeting back", () => shownIn(INTERVIEW), 20000);
+  }
+  if (ews.removed.length) throw new Error(`Exchange удалил встречу до конца тоста: ${ews.removed}`);
+}
+
+const letterButton = (text) => d.exec("return [...document.querySelectorAll('.reader .cal button')].some((b) => b.innerText.includes(arguments[0]))", text);
+
+// The fake Exchange has no letters: the stand's mailbox stands for a Yandex one with the cancelled
+// meeting in its calendar, by `answerHere`. The page is reloaded after, which drops those answers.
+async function letterRemovedFrames() {
+  const stand = (await invoke("accounts")).find((a) => a.id !== EXCHANGE).id;
+  await d.button("Входящие");
+  await d.until("the page closed", async () => (await d.findAll(".week")).length === 0, 10000);
+  const event = {
+    account_id: stand,
+    id: "support-review",
+    change_key: null,
+    uid: CANCEL.uid,
+    title: "Разбор заявок поддержки",
+    start: wall(CANCEL.start),
+    end: wall(CANCEL.end),
+    all_day: false,
+    location: "Переговорная 2",
+    link: null,
+    description: null,
+    organizer: null,
+    mine: "accepted",
+    cancelled: true,
+    calendar: CALENDARS[0].href,
+  };
+  await answerHere({
+    status: [{ account_id: stand, kind: "yandex", state: "ready" }],
+    lists: {},
+    calendars: [],
+    events: [{ from: unix(CANCEL.start), to: unix(CANCEL.end), event }],
+    letter: { uid: null },
+  });
+  await invoke("plugin:event|emit", { event: "calendar-changed", payload: {} });
+  await openBySubject(CANCEL.subject);
+  for (const scheme of ["light", "dark"]) {
+    await theme(scheme);
+    await d.until("«Удалить из календаря» in the letter", () => letterButton("Удалить из календаря"), 20000);
+    await noToasts();
+    await pressIn(".reader .cal button", "Удалить из календаря");
+    await d.until("the line in the card and the toast", async () => (await textOf(".reader .cal")).includes("Удалена из календаря") && (await toastShown()), 5000);
+    await sleep(300);
+    await take(
+      `calendar-letter-removed-${scheme}`,
+      `письмо об отмене встречи в ящике стенда, нажато «Удалить из календаря» в карточке письма: карточка осталась открытой, на месте кнопки — строка «Удалена из календаря», внизу тост «${DONE}» с «Отменить» (нажато после кадра); ${lookOf(scheme)}. Календарь ящика стенда и отменённая встреча в нём (calendar_status, calendar_events) ${scripted}, у поддельного Exchange нет писем.`,
+      { toasts: true },
+    );
+    await undoRemoval();
+    await d.until("the button back", () => letterButton("Удалить из календаря"), 10000);
+  }
+  await reloadWindow(d);
+  await d.until("calendar entry", async () => (await sidebarText()).includes("Календарь"), 30000);
+}
+
 const escHtml = (s) => s.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
 
 function writeHtml() {
@@ -500,8 +781,18 @@ function writeHtml() {
   const style =
     "body{font:15px/1.45 system-ui,sans-serif;max-width:1320px;margin:24px auto;padding:0 16px;background:#f3f1ec;color:#222}" +
     "figure{margin:0 0 40px}img{max-width:100%;border:1px solid #c9c5bd;border-radius:6px}figcaption{margin-top:8px}";
-  const head = `<!doctype html><html lang="ru"><head><meta charset="utf-8"><title>Календарь: кадры</title><style>${style}</style></head><body>`;
-  const intro = `<h1>Календарь: кадры из настоящего приложения</h1><p>Ящик «Работа» — поддельный Exchange (e2e/fake-ews.mjs) с двумя календарями, «Календарь» и «${PROJECTS.name}», неделя с ${monday.toLocaleDateString("ru-RU")}. Второй ящик — стенд GreenMail: письма в сетке отложены и отправлены командами приложения, приглашение — письмо стенда deliver-invite с датой этой недели. Напоминания о встречах в профиле кадров выключены, кроме кадров настроек. В кадрах подключения ящики «Дом» (первый ящик стенда, переименованный командой приложения), «Яндекс» и «Gmail» — ящики стенда; что за них ответил сценарий, сказано под каждым кадром. В последних кадрах ящик «Работа» убран командой приложения.</p>`;
+  const onlyNew = frames.every((f) => isNew(f.name));
+  const head = `<!doctype html><html lang="ru"><head><meta charset="utf-8"><title>Календарь${onlyNew ? " 0.9.1" : ""}: кадры</title><style>${style}</style></head><body>`;
+  const intro = [
+    `<h1>Календарь${onlyNew ? " 0.9.1" : ""}: кадры из настоящего приложения</h1><p>Ящик «Работа» — поддельный Exchange (e2e/fake-ews.mjs) с двумя календарями, «Календарь» и «${PROJECTS.name}», неделя с ${monday.toLocaleDateString("ru-RU")}. Второй ящик — стенд GreenMail.`,
+    onlyNew
+      ? ""
+      : ` Письма в сетке отложены и отправлены командами приложения, приглашение — письмо стенда deliver-invite с датой этой недели. Напоминания о встречах в профиле кадров выключены, кроме кадров настроек. В кадрах подключения ящики «Дом» (первый ящик стенда, переименованный командой приложения), «Яндекс» и «Gmail» — ящики стенда; что за них ответил сценарий, сказано под каждым кадром. В последних кадрах ящик «Работа» убран командой приложения.`,
+    "</p>",
+    frames.some((f) => isNew(f.name))
+      ? "<p>Не снято: напоминание на рабочем столе с «Подключиться» — это уведомление системы, а не окно приложения; профиль кадров запускается без уведомлений (DEPESHA_NO_NOTIFICATIONS=1), и снимок окна его не видит.</p>"
+      : "",
+  ].join("");
   writeFileSync(htmlPath, `${head}${intro}\n${figures}\n</body></html>\n`);
   console.log(`HTML: ${htmlPath}`);
 }
@@ -510,7 +801,8 @@ function writeHtml() {
 const lettersFit = Date.now() < BACK_GROUP.getTime();
 const ews = await startFakeEws({ meetings: MEETINGS, calendars: [PROJECTS] });
 try {
-  deliverInvite();
+  if (wants("calendar-overlap")) deliverInvite();
+  if (wants("calendar-letter-removed")) deliverCancel();
   await kit.boot({
     prepare: async () => {
       const settings = await invoke("settings_get");
@@ -524,79 +816,106 @@ try {
   await d.setRect(1280, 860);
   await sleep(1500);
 
-  await openCalendar();
-  for (const scheme of ["light", "dark"]) {
-    const dark = scheme === "dark";
-    await theme(scheme);
-    await take(
-      `calendar-week-${scheme}`,
-      `неделя, ${dark ? "тёмные «Чернила»" : "светлая тема"}: встречи ящика Exchange с понедельника по пятницу из двух его календарей — «Календарь» цветом ящика, «${PROJECTS.name}» (${projectNames}) оттенком этого цвета, ${dark ? "светлее" : "темнее"}; «Выездная конференция» — на весь день в четверг; во вторник накладка; пунктир — «Ретроспектива спринта» без ответа; «Собеседование» в четверг отменено; отклонённого «Обеда с партнёрами» в среду нет.`,
-    );
-    await openCard();
-    await take(`calendar-card-${scheme}`, `карточка встречи без ответа («Ретроспектива спринта»), открыта щелчком, ${dark ? "тёмные «Чернила»" : "светлая тема"}.`);
-    await closeCard();
+  if (wants("calendar-week", "calendar-card")) {
+    await openCalendar();
+    for (const scheme of ["light", "dark"]) {
+      const dark = scheme === "dark";
+      await theme(scheme);
+      await take(
+        `calendar-week-${scheme}`,
+        `неделя, ${dark ? "тёмные «Чернила»" : "светлая тема"}: встречи ящика Exchange с понедельника по пятницу из двух его календарей — «Календарь» цветом ящика, «${PROJECTS.name}» (${projectNames}) оттенком этого цвета, ${dark ? "светлее" : "темнее"}; «Выездная конференция» — на весь день в четверг; во вторник накладка; пунктир — «Ретроспектива спринта» без ответа; «Собеседование» в четверг отменено; отклонённого «Обеда с партнёрами» в среду нет.`,
+      );
+      await openCard();
+      await take(`calendar-card-${scheme}`, `карточка встречи без ответа («Ретроспектива спринта»), открыта щелчком, ${dark ? "тёмные «Чернила»" : "светлая тема"}.`);
+      await closeCard();
+    }
   }
-  await exchangeCalendarsFrames();
+  if (wants("calendar-settings-exchange")) await exchangeCalendarsFrames();
 
-  await theme("light");
-  if (lettersFit) await lettersFrames();
-  else console.log("Письма в сетке не сняты: четверг 09:10 этой недели прошёл.");
+  if (wants("calendar-letters", "calendar-group")) {
+    await theme("light");
+    if (lettersFit) {
+      await openCalendar();
+      await lettersFrames();
+    } else console.log("Письма в сетке не сняты: четверг 09:10 этой недели прошёл.");
+  }
 
   // The page under 700 px shows one day: today.
-  await d.setRect(600, 860);
-  await settled("one day", (t) => !t.includes("—"));
-  for (const scheme of ["light", "dark"]) {
-    await theme(scheme);
-    await take(`calendar-day-narrow-${scheme}`, `узкое окно 600×860: один день, сегодня; ${scheme === "dark" ? "тёмные «Чернила»" : "светлая тема"}.`);
+  if (wants("calendar-day-narrow")) {
+    await openCalendar();
+    await d.setRect(600, 860);
+    await settled("one day", (t) => !t.includes("—"));
+    for (const scheme of ["light", "dark"]) {
+      await theme(scheme);
+      await take(`calendar-day-narrow-${scheme}`, `узкое окно 600×860: один день, сегодня; ${scheme === "dark" ? "тёмные «Чернила»" : "светлая тема"}.`);
+    }
+    await d.setRect(1280, 860);
   }
 
   // The invitation in the reader: its meeting overlaps one of the Exchange mailbox.
-  await d.setRect(1280, 860);
-  await theme("light");
-  await d.button("Входящие");
-  await d.until("the page closed", async () => (await d.findAll(".week")).length === 0, 10000);
-  await openBySubject(INVITE);
-  await d.until("overlap line", async () => (await textOf(".reader .cal")).includes("В это время"), 20000);
-  await sleep(600);
-  const clash = (await textOf(".reader .clash")).trim();
-  for (const scheme of ["light", "dark"]) {
-    await theme(scheme);
-    await take(
-      `calendar-overlap-${scheme}`,
-      `приглашение в ящике стенда (письмо deliver-invite, его встреча перенесена на пятницу этой недели): строка «${clash}» о встрече ящика Exchange; ${scheme === "dark" ? "тёмные «Чернила»" : "светлая тема"}.`,
-    );
+  if (wants("calendar-overlap")) {
+    await theme("light");
+    await d.button("Входящие");
+    await d.until("the page closed", async () => (await d.findAll(".week")).length === 0, 10000);
+    await openBySubject(INVITE);
+    await d.until("overlap line", async () => (await textOf(".reader .cal")).includes("В это время"), 20000);
+    await sleep(600);
+    const clash = (await textOf(".reader .clash")).trim();
+    for (const scheme of ["light", "dark"]) {
+      await theme(scheme);
+      await take(
+        `calendar-overlap-${scheme}`,
+        `приглашение в ящике стенда (письмо deliver-invite, его встреча перенесена на пятницу этой недели): строка «${clash}» о встрече ящика Exchange; ${scheme === "dark" ? "тёмные «Чернила»" : "светлая тема"}.`,
+      );
+    }
   }
 
   // The shots keep the reminders off; the section is shown as a new user has it.
-  const { remind: off, ...calendar } = (await invoke("settings_get")).plugin_settings.calendar;
-  await settingsOf(calendar);
-  for (const scheme of ["light", "dark"]) {
-    await theme(scheme);
-    await reminderSettings();
-    await take(
-      `calendar-reminders-${scheme}`,
-      `Настройки → Плагины → Календарь: раздел «Напоминания о встречах» как по умолчанию — «Напоминать о встречах» включено, «За сколько минут» — 10 минут; ${scheme === "dark" ? "тёмные «Чернила»" : "светлая тема"}.`,
-    );
-    await closeSettings();
+  if (wants("calendar-reminders")) {
+    const { remind: off, ...calendar } = (await invoke("settings_get")).plugin_settings.calendar;
+    await settingsOf(calendar);
+    for (const scheme of ["light", "dark"]) {
+      await theme(scheme);
+      await reminderSettings();
+      await take(
+        `calendar-reminders-${scheme}`,
+        `Настройки → Плагины → Календарь: раздел «Напоминания о встречах» как по умолчанию — «Напоминать о встречах» включено, «За сколько минут» — 10 минут; ${scheme === "dark" ? "тёмные «Чернила»" : "светлая тема"}.`,
+      );
+      await closeSettings();
+    }
+    await settingsOf({ ...calendar, remind: off });
   }
-  await settingsOf({ ...calendar, remind: off });
+
+  if (wants(...NEW)) {
+    await theme("light");
+    await openCalendar();
+    // The pointer and the focus the start left on the sidebar's «Входящие» show its star.
+    await d.moveTo(await d.find(".week .bar h2"));
+    await d.exec("document.querySelector('.week .grid').focus()");
+    if (wants("calendar-work-time", "calendar-work-hours-on")) await workTimeFrames();
+    if (wants("calendar-bar-650", "calendar-calendars-menu", "calendar-bar-narrowest")) await barFrames();
+    if (wants("calendar-card-call", "calendar-card-call-open")) await callCardFrames();
+    if (wants("calendar-cancelled-card", "calendar-removed-toast")) await cancelledFrames();
+    if (wants("calendar-letter-removed")) await letterRemovedFrames();
+  }
 
   // The mailbox stops answering, and the page opened again asks it first thing.
-  await theme("light");
-  await openFolder("Календарь");
-  await settled("the week again", (t) => t.includes("—"));
-  await ews.stop();
-  await d.button("Входящие");
-  await d.until("the page closed", async () => (await d.findAll(".week")).length === 0, 10000);
-  await openFolder("Календарь");
-  await d.until("failed line", async () => (await title()).includes("—") && (await d.findAll(".week .lines p")).length > 0, 30000);
-  await sleep(1500);
-  for (const scheme of ["light", "dark"]) {
-    await theme(scheme);
-    await take(`calendar-failed-${scheme}`, `ящик Exchange не отвечает (поддельный сервер остановлен), страница открыта заново: строка об ошибке над сеткой${lettersFit ? ", письма в сетке остались" : ""}; ${scheme === "dark" ? "тёмные «Чернила»" : "светлая тема"}.`);
+  if (wants("calendar-failed")) {
+    await theme("light");
+    await openCalendar();
+    await ews.stop();
+    await d.button("Входящие");
+    await d.until("the page closed", async () => (await d.findAll(".week")).length === 0, 10000);
+    await openFolder("Календарь");
+    await d.until("failed line", async () => (await title()).includes("—") && (await d.findAll(".week .lines p")).length > 0, 30000);
+    await sleep(1500);
+    for (const scheme of ["light", "dark"]) {
+      await theme(scheme);
+      await take(`calendar-failed-${scheme}`, `ящик Exchange не отвечает (поддельный сервер остановлен), страница открыта заново: строка об ошибке над сеткой${lettersFit ? ", письма в сетке остались" : ""}; ${scheme === "dark" ? "тёмные «Чернила»" : "светлая тема"}.`);
+    }
   }
 
-  await connectFrames();
+  if (wants("calendar-connect-quiet", "calendar-connect-settings", "calendar-week-shades", "calendar-grid-answers", "calendar-grid-key-menu", "calendar-waiting")) await connectFrames();
 } finally {
   if (frames.length) writeHtml();
   console.log(`EWS: ${[...new Set(ews.ops)].join(", ")}`);
