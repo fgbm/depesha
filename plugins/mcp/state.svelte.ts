@@ -44,12 +44,14 @@ interface Asked {
 }
 
 // An action the agent asks the user about first. `subjects` holds the first five drafts and `letters`
-// the first three letters, "" for no subject; `folder` is the name as the server knows it.
+// the first three letters, "" for no subject; `folder` is the name as the server knows it; `outbox`
+// counts the letters of the mailbox to remove that wait in the Outbox and go with it.
 export type Question = Asked &
   (
     | { kind: "delete_drafts"; count: number; subjects: string[] }
     | { kind: "delete_forever"; count: number; account_id: string; folder: string; letters: { subject: string; from: string }[] }
     | { kind: "send_draft"; account_id: string; copy: { id: number; message_id: string } }
+    | { kind: "remove_mailbox"; account_id: string; email: string; outbox: number }
   );
 
 // Seconds. An allowed letter waits at least a minute in the Outbox, where the user can still cancel it, and at most a day.

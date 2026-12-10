@@ -313,6 +313,7 @@ impl AppState {
     pub fn remove_account(&self, id: &str) -> CmdResult<()> {
         let mut config = lock(&self.config);
         config.accounts.retain(|a| a.id != id);
+        crate::mcp::forget_account(&mut config, id);
         config::save(&self.config_path, &config)?;
         Ok(())
     }

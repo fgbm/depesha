@@ -264,6 +264,11 @@ export const S = {
     ru: "Вернуть его будет нельзя. {client} ждёт ответа.",
   },
   askSend: { en: "{client} wants to send a letter", ru: "{client} хочет отправить письмо" },
+  askRemove: { en: "{client} wants to remove the mailbox {email} from Depesha", ru: "{client} хочет удалить ящик {email} из Депеши" },
+  askRemoveNote: { en: "The mail on the server stays.", ru: "Письма на сервере останутся." },
+  askRemoveOutbox: { en: "{count} in the “Outbox” will be lost.", ru: "В «Исходящих» {count} — они пропадут." },
+  askRemoveOutboxOne: { en: "{count} in the “Outbox” will be lost.", ru: "В «Исходящих» {count} — оно пропадёт." },
+  removeMailbox: { en: "Remove mailbox", ru: "Удалить ящик" },
   askSendWaits: {
     en: "{client} is waiting for the answer. After “Allow” the letter leaves in {secs} s; until then it can be cancelled.",
     ru: "{client} ждёт ответа. После «Разрешить» письмо уйдёт через {secs} с, до этого его можно отменить.",

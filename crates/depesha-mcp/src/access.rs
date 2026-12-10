@@ -22,8 +22,8 @@ pub enum Right {
     DeleteForever,
     /// Reading and changing the open settings and switching built-in plugins; each change can be undone.
     Settings,
-    /// Reading the agent's own mailboxes, changing their own fields with undo, adding a mailbox and changing a sign-in;
-    /// a password is only typed in, never shown.
+    /// Reading the agent's own mailboxes, changing their own fields with undo, adding a mailbox, changing a sign-in and
+    /// removing a mailbox with the user's yes; a password is only typed in, never shown.
     Mailboxes,
 }
 

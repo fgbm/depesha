@@ -41,6 +41,12 @@ pub enum Question {
         account_id: String,
         copy: DraftCopy,
     },
+    RemoveMailbox {
+        account_id: String,
+        email: String,
+        // The letters of the mailbox waiting in the Outbox: they go with it.
+        outbox: u32,
+    },
 }
 
 /// A letter as the question names it.
@@ -106,6 +112,7 @@ impl Question {
             Self::DeleteDrafts { .. } => "delete_drafts",
             Self::DeleteForever { .. } => "delete_forever",
             Self::SendDraft { .. } => "send_draft",
+            Self::RemoveMailbox { .. } => "remove_mailbox",
         }
     }
 }
@@ -623,10 +630,16 @@ mod tests {
         let mut row = sample_row(9, 1, Some("d@x.test"));
         row.folder = "Drafts".into();
         let rows = std::slice::from_ref(&row);
+        let removing = Question::RemoveMailbox {
+            account_id: "a".into(),
+            email: "a@x.test".into(),
+            outbox: 0,
+        };
         for what in [
             Question::delete_drafts(rows),
             Question::delete_forever(rows),
             Question::send_draft(&row).unwrap(),
+            removing,
         ] {
             assert_eq!(serde_json::to_value(&what).unwrap()["kind"], what.kind());
         }
@@ -670,6 +683,24 @@ mod tests {
             })
         );
         assert_eq!(Question::send_draft(&sample_row(9, 1, None)), None);
+    }
+
+    #[test]
+    fn a_question_about_removing_a_mailbox_names_it_and_counts_its_outbox() {
+        let mut posed = Questions::default();
+        let what = Question::RemoveMailbox {
+            account_id: "a".into(),
+            email: "a@x.test".into(),
+            outbox: 2,
+        };
+        posed.add(&agent("c1", "Codex"), what, 10, 310);
+        assert_eq!(
+            serde_json::to_value(&posed.listed()[0]).unwrap(),
+            json!({
+                "id": 1, "client": "Codex", "kind": "remove_mailbox", "account_id": "a", "email": "a@x.test",
+                "outbox": 2, "at": 10, "until": 310
+            })
+        );
     }
 
     const OPEN: &str = "open";

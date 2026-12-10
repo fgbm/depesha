@@ -19,7 +19,7 @@ use crate::{
     changing::{DeleteArgs, ForeverArgs, MarkArgs, MoveArgs, SendArgs, SnoozeArgs, UndoArgs},
     drafting::DraftArgs,
     host::{Call, Host, Outcome},
-    mailboxes::{ChangeMailboxArgs, ReadMailboxArgs},
+    mailboxes::{ChangeMailboxArgs, ReadMailboxArgs, RemoveMailboxArgs},
     reading::{AttachmentArgs, Env, LetterArgs, Note, SearchArgs, ThreadArgs, done},
     rules::ContactRuleArgs,
     settings::ChangeSettingsArgs,
@@ -52,6 +52,7 @@ const RIGHTS: &[(&str, &[Right])] = &[
     ("change_mailbox", &[Right::Mailboxes]),
     ("add_mailbox", &[Right::Mailboxes]),
     ("change_mailbox_sign_in", &[Right::Mailboxes]),
+    ("remove_mailbox", &[Right::Mailboxes]),
 ];
 
 const CALL_LIMIT: Duration = Duration::from_secs(120);
@@ -166,6 +167,12 @@ login, IMAP or SMTP server, or the Exchange server to find it from again. Give o
 the new sign-in first and changes nothing when the server refuses it; do not try a refused password again, ask the \
 user. A mailbox that signs in through the browser is signed in by the user in Depesha. It cannot be undone with \
 undo.";
+
+// The app waits 5 minutes for the user's answer: QUESTION_WAIT.
+const REMOVE_MAILBOX_DESCRIPTION: &str = "Remove one of your mailboxes from Depesha, when the user asked. Every call \
+asks the user in Depesha and waits up to 5 minutes for the answer; nothing is removed without the user's yes. Let your \
+tool timeout allow those 5 minutes: a cancelled call withdraws the question. The mail on the server stays; letters of \
+the mailbox waiting in the Outbox are lost. It cannot be undone with undo.";
 
 const SEARCH_DESCRIPTION: &str = "Search the user's letters, newest first. Query operators: from: to: subject: \
 in:<folder or inbox|sent|drafts|archive> label: is:unread is:flagged is:important has:attachment \
@@ -467,6 +474,19 @@ impl Tools {
     ) -> Result<CallToolResult, ErrorData> {
         Ok(done(self.env(&context)?.change_mailbox_sign_in(args).await))
     }
+
+    #[tool(
+        title = "Remove a mailbox",
+        description = REMOVE_MAILBOX_DESCRIPTION,
+        annotations(destructive_hint = true, idempotent_hint = false, open_world_hint = false)
+    )]
+    async fn remove_mailbox(
+        &self,
+        Parameters(args): Parameters<RemoveMailboxArgs>,
+        context: RequestContext<RoleServer>,
+    ) -> Result<CallToolResult, ErrorData> {
+        Ok(done(self.env(&context)?.remove_mailbox(args).await))
+    }
 }
 
 impl ServerHandler for Tools {
@@ -600,7 +620,7 @@ mod tests {
 
     #[test]
     fn each_tool_needs_the_right_of_its_group() {
-        let expected: [(&str, &[Right]); 22] = [
+        let expected: [(&str, &[Right]); 23] = [
             ("list_mailboxes", &[Right::Read]),
             ("search_letters", &[Right::Read]),
             ("read_letter", &[Right::Read]),
@@ -623,6 +643,7 @@ mod tests {
             ("change_mailbox", &[Right::Mailboxes]),
             ("add_mailbox", &[Right::Mailboxes]),
             ("change_mailbox_sign_in", &[Right::Mailboxes]),
+            ("remove_mailbox", &[Right::Mailboxes]),
         ];
         assert_eq!(RIGHTS, expected);
     }
@@ -664,6 +685,7 @@ mod tests {
             "send_draft",
             "write_signature",
             "delete_signature",
+            "remove_mailbox",
         ] {
             let tool = Tools::tool_router()
                 .list_all()

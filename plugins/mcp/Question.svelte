@@ -33,6 +33,7 @@
   function title(ask: Question): string {
     if (ask.kind === "send_draft") return ctx.t(S.askSend, { client: ask.client });
     if (ask.kind === "delete_forever") return ctx.t(S.askForever, { client: ask.client, count: ctx.plural(ask.count, S.letters) });
+    if (ask.kind === "remove_mailbox") return ctx.t(S.askRemove, { client: ask.client, email: ask.email });
     if (ask.count === 1) return ctx.t(S.askDraft, { client: ask.client, subject: subject(ask.subjects[0] ?? "") });
     return ctx.t(S.askDrafts, { client: ask.client, count: ask.count });
   }
@@ -52,7 +53,16 @@
   function note(ask: Question): string {
     if (ask.kind === "send_draft") return ctx.t(S.askSendWaits, { client: ask.client, secs: sendDelay(ctx) });
     if (ask.kind === "delete_drafts") return ctx.t(S.askWaits, { client: ask.client });
+    if (ask.kind === "remove_mailbox") return ctx.t(S.askRemoveNote);
     return ctx.t(ask.count === 1 ? S.askForeverWaitsOne : S.askForeverWaits, { client: ask.client });
+  }
+
+  // The parts of the dialog a screen reader reads after the title, in their order.
+  function described(ask: Question): string {
+    if (ask.kind === "delete_forever") return "mcp-ask-where mcp-ask-letters mcp-ask-note";
+    if (ask.kind === "send_draft") return "mcp-ask-letter mcp-ask-note";
+    if (ask.kind === "remove_mailbox" && ask.outbox > 0) return "mcp-ask-note mcp-ask-outbox";
+    return "mcp-ask-note";
   }
 
   // The next question takes the focus as the first one did; the last one gives it back.
@@ -134,7 +144,7 @@
       role="alertdialog"
       aria-modal="true"
       aria-labelledby="mcp-ask-title"
-      aria-describedby={q.kind === "delete_forever" ? "mcp-ask-where mcp-ask-letters mcp-ask-note" : q.kind === "send_draft" ? "mcp-ask-letter mcp-ask-note" : "mcp-ask-note"}
+      aria-describedby={described(q)}
     >
       <h3 id="mcp-ask-title" class="selectable">{title(q)}</h3>
       {#if q.kind === "delete_forever"}
@@ -150,17 +160,20 @@
         </ul>
       {:else if q.kind === "send_draft"}
         {#key q.id}<SendLetter {ctx} ask={q} from={mailbox(q.account_id)} onready={ready} bind:box={letter} />{/key}
-      {:else if q.count > 1}
+      {:else if q.kind === "delete_drafts" && q.count > 1}
         <ul class="items selectable">
           {#each q.subjects as s, i (i)}<li>{subject(s)}</li>{/each}
           {@render more(q.subjects.length, q.count)}
         </ul>
       {/if}
       <p id="mcp-ask-note" class="note">{note(q)}</p>
+      {#if q.kind === "remove_mailbox" && q.outbox > 0}
+        <p id="mcp-ask-outbox" class="note">{ctx.t(q.outbox === 1 ? S.askRemoveOutboxOne : S.askRemoveOutbox, { count: ctx.plural(q.outbox, S.letters) })}</p>
+      {/if}
       <div class="buttons">
         <!-- aria-disabled, not disabled: a disabled button loses the focus, and it must stay on «Отклонить». -->
         <button class="btn" type="button" bind:this={decline} aria-disabled={busy || held} onclick={() => answer(false)}>{ctx.t(S.decline)}</button>
-        <button class="btn primary" type="button" bind:this={allow} aria-disabled={busy || held || blocked} onclick={() => answer(true)}>{ctx.t(S.allow)}</button>
+        <button class="btn primary" type="button" bind:this={allow} aria-disabled={busy || held || blocked} onclick={() => answer(true)}>{ctx.t(q.kind === "remove_mailbox" ? S.removeMailbox : S.allow)}</button>
       </div>
     </div>
   </div>

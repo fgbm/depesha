@@ -386,8 +386,15 @@ fn same_login(stored: &Account, saved: &Account) -> bool {
 
 #[tauri::command]
 pub async fn account_remove(state: St<'_>, id: String) -> CmdResult<()> {
-    state.set_worker(&id, None);
-    state.tasks_forget_account(&id);
+    remove_mailbox(&state, &id).await?;
+    Ok(())
+}
+
+// Takes a mailbox out of Depesha as its page does, an agent's removal too, and answers how many of its letters left
+// the Outbox with it. The mail on its server stays.
+pub(crate) async fn remove_mailbox(state: &AppState, id: &str) -> CmdResult<usize> {
+    state.set_worker(id, None);
+    state.tasks_forget_account(id);
     // What the app remembers of this mailbox's queued letters goes with them: a reused row id
     // must not carry a «send now» or a run of connect timeouts into another mailbox's letter.
     let queued: Vec<i64> = state
@@ -397,19 +404,19 @@ pub async fn account_remove(state: St<'_>, id: String) -> CmdResult<()> {
         .filter(|item| item.account_id == id)
         .map(|item| item.id)
         .collect();
-    for letter in queued {
-        crate::outbox::forget_letter(&state, letter);
+    for letter in &queued {
+        crate::outbox::forget_letter(state, *letter);
     }
     // The cache first: while the account is in the settings, a failed removal can be
     // repeated; after that nothing would remove its leftovers.
-    state.store.forget_account(&id)?;
-    state.remove_account(&id)?;
+    state.store.forget_account(id)?;
+    state.remove_account(id)?;
     // The removed mailbox cannot be the default any more: a stale id would leave the
     // settings with nothing to show and would live on through every save. Under the lock,
     // so a patch written at the same time is not rolled back by a stale copy of the rest.
     let mut cleared = false;
     state.update_settings(|settings| {
-        if settings.default_account_id.as_deref() == Some(id.as_str()) {
+        if settings.default_account_id.as_deref() == Some(id) {
             settings.default_account_id = None;
             cleared = true;
         }
@@ -418,9 +425,9 @@ pub async fn account_remove(state: St<'_>, id: String) -> CmdResult<()> {
     if cleared {
         state.emit("settings-changed", serde_json::json!({}));
     }
-    state.forget_token(&id);
-    secrets::delete(&id).await?;
-    Ok(())
+    state.forget_token(id);
+    secrets::delete(id).await?;
+    Ok(queued.len())
 }
 
 #[derive(Serialize)]

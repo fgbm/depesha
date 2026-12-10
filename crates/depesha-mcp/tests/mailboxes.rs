@@ -5,15 +5,16 @@ mod common;
 use common::{Fake, NO_MAILBOX, call_stateless, json_of, start, tool};
 use depesha_core::account::{Security, ServerConfig};
 use depesha_mcp::{
-    MailboxChange, MailboxDone, NewServers, Outcome, Server, SetNote, SignInChange, UNENCRYPTED, WaitingChange,
+    MailboxChange, MailboxDone, NewServers, NotDone, Outcome, Server, SetNote, SignInChange, UNENCRYPTED, WaitingChange,
 };
 use serde_json::{Value, json};
 
-const TOOLS: [&str; 4] = [
+const TOOLS: [&str; 5] = [
     "read_mailbox",
     "change_mailbox",
     "add_mailbox",
     "change_mailbox_sign_in",
+    "remove_mailbox",
 ];
 /// A password no answer, journal entry or `Debug` may carry.
 const PASSWORD: &str = "Tr0ub4dor-&3-sample";
@@ -37,6 +38,7 @@ fn nothing_asked(fake: &Fake) {
     assert!(fake.mailbox_changes.lock().unwrap().is_empty());
     assert!(fake.mailbox_adds.lock().unwrap().is_empty());
     assert!(fake.sign_ins.lock().unwrap().is_empty());
+    assert!(fake.mailbox_removes.lock().unwrap().is_empty());
 }
 
 async fn add(server: &Server, arguments: &Value) -> common::Tool {
@@ -45,6 +47,10 @@ async fn add(server: &Server, arguments: &Value) -> common::Tool {
 
 async fn sign_in(server: &Server, arguments: &Value) -> common::Tool {
     tool(server.addr(), "change_mailbox_sign_in", &arguments.to_string()).await
+}
+
+async fn remove(server: &Server, arguments: &Value) -> common::Tool {
+    tool(server.addr(), "remove_mailbox", &arguments.to_string()).await
 }
 
 fn imap(security: &str) -> Value {
@@ -79,6 +85,7 @@ async fn the_tools_are_hidden_without_the_right_to_mailboxes() {
         "change_mailbox",
         "add_mailbox",
         "change_mailbox_sign_in",
+        "remove_mailbox",
         "undo",
         "list_mailboxes",
     ] {
@@ -107,6 +114,9 @@ async fn a_mailbox_out_of_reach_is_refused_without_asking_the_host() {
         assert!(said.error, "{outside}");
         assert_eq!(said.text, NO_MAILBOX, "{outside}");
         let said = change(&server, &json!({ "mailbox": outside, "label": "Work" })).await;
+        assert!(said.error, "{outside}");
+        assert_eq!(said.text, NO_MAILBOX, "{outside}");
+        let said = remove(&server, &json!({ "mailbox": outside })).await;
         assert!(said.error, "{outside}");
         assert_eq!(said.text, NO_MAILBOX, "{outside}");
     }
@@ -546,5 +556,89 @@ async fn a_changed_sign_in_names_the_fields_and_never_the_password() {
             .as_deref(),
         Some("mail.example.org")
     );
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn a_removal_names_its_mailbox_even_when_there_is_one() {
+    let fake = Fake::mailboxes(&["a"]);
+    let server = start(&fake).await;
+    let list = call_stateless(server.addr(), "tools/list", "").await;
+    let tools = json_of(&list)["result"]["tools"].as_array().unwrap().clone();
+    let found = tools.iter().find(|t| t["name"] == "remove_mailbox").unwrap();
+    assert_eq!(found["inputSchema"]["required"], json!(["mailbox"]), "{found}");
+    assert_eq!(
+        (
+            &found["annotations"]["destructiveHint"],
+            &found["annotations"]["idempotentHint"]
+        ),
+        (&json!(true), &json!(false)),
+        "{found}"
+    );
+    let said = remove(&server, &json!({})).await;
+    assert!(said.error);
+    assert!(said.text.ends_with("missing field `mailbox`"), "{}", said.text);
+    nothing_asked(&fake);
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn a_removed_mailbox_is_journaled_by_its_address_and_cannot_be_undone() {
+    let fake = Fake::mailboxes(&["a", "b"]);
+    let server = start(&fake).await;
+    let said = remove(&server, &json!({ "mailbox": "Box b" })).await;
+    assert!(!said.error, "{}", said.text);
+    assert_eq!(
+        said.text,
+        "Removed b@example.org from Depesha. The mail on its server stays. It cannot be undone with undo; \
+         add_mailbox can add it again."
+    );
+    assert_eq!(
+        *fake.mailbox_removes.lock().unwrap(),
+        [("c1".to_owned(), "b".to_owned())]
+    );
+    let call = fake.calls.lock().unwrap().pop().unwrap();
+    assert_eq!(
+        (call.tool.as_str(), call.outcome, call.action, call.mailbox.as_deref()),
+        ("remove_mailbox", Outcome::Allowed, None, Some("b"))
+    );
+    assert_eq!(
+        serde_json::to_value(call.set.unwrap()).unwrap(),
+        json!({ "what": "mailbox_removed", "mailbox": "b@example.org" })
+    );
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn a_removal_declined_unanswered_or_refused_removes_nothing_and_says_so() {
+    let fake = Fake::mailboxes(&["a"]);
+    let server = start(&fake).await;
+    for (answer, outcome, text) in [
+        (
+            NotDone::Declined,
+            Outcome::Declined,
+            "The user did not allow removing a@example.org. Nothing was removed.",
+        ),
+        (
+            NotDone::Unanswered,
+            Outcome::Unanswered,
+            "The user did not answer in 5 minutes. Nothing was removed.",
+        ),
+        (
+            NotDone::Refused("The user revoked your access.".into()),
+            Outcome::Failed,
+            "The user revoked your access.",
+        ),
+    ] {
+        *fake.mailbox_removed.lock().unwrap() = Some(Err(answer));
+        let said = remove(&server, &json!({ "mailbox": "a@example.org" })).await;
+        assert!(said.error, "{}", said.text);
+        assert_eq!(said.text, text);
+        let call = fake.calls.lock().unwrap().pop().unwrap();
+        assert_eq!(
+            (call.tool.as_str(), call.outcome, call.set, call.mailbox.as_deref()),
+            ("remove_mailbox", outcome, None, Some("a"))
+        );
+    }
     server.stop().await;
 }

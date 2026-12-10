@@ -81,6 +81,14 @@ pub trait Host: Send + Sync + 'static {
     /// Changes how a mailbox of the client signs in, only after its server lets it in; the error is a phrase for the
     /// agent.
     fn change_sign_in(&self, client: &Grant, change: SignInChange) -> BoxFuture<Result<(), String>>;
+    /// Takes a mailbox of the client out of Depesha as the window does, after the user's yes, and answers its address;
+    /// `cancelled` withdraws the question.
+    fn remove_mailbox(
+        &self,
+        client: &Grant,
+        account_id: String,
+        cancelled: CancellationToken,
+    ) -> BoxFuture<Result<String, NotDone>>;
 }
 
 /// A password an agent typed: it has no `Serialize` and no `Display`, and its `Debug` hides it.
@@ -449,6 +457,10 @@ pub enum SetNote {
         mailbox: String,
         /// The names of the arguments given; a password is named, never shown.
         fields: Vec<String>,
+    },
+    MailboxRemoved {
+        /// An email: the id of a removed mailbox names nothing.
+        mailbox: String,
     },
 }
 

@@ -33,6 +33,8 @@ const FOLDERS = [
   { account_id: "a", name: "INBOX", display_name: "INBOX", role: "inbox" },
   { account_id: "a", name: "&BB8EQAQ+BDUEOgRCBEs-", display_name: "Проекты", role: null },
 ];
+type Removing = Extract<Asked, { kind: "remove_mailbox" }>;
+const removing = (patch: Partial<Removing> = {}): Removing => ({ id: 1, client: "Codex", kind: "remove_mailbox", account_id: "a", email: "ivan@example.com", outbox: 0, at: 0, until: 300, ...patch });
 type Sending = Extract<Asked, { kind: "send_draft" }>;
 const sending = (patch: Partial<Sending> = {}): Sending => ({ id: 1, client: "Claude Code", kind: "send_draft", account_id: "a", copy: { id: 9, message_id: "m9" }, at: 0, until: 300, ...patch });
 const DRAFT = {
@@ -192,6 +194,41 @@ describe("the question about deleting letters permanently", () => {
     key("Enter");
     await settle();
     expect(answers()).toEqual([{ id: 21, allow: false }]);
+    expect(document.activeElement).toBe(outside);
+  });
+});
+
+describe("the question about removing a mailbox", () => {
+  const notes = () => [...dialog()!.querySelectorAll(".note")].map((p) => p.textContent);
+  const described = () => dialog()!.getAttribute("aria-describedby")!.split(" ").map((id) => document.getElementById(id)?.textContent);
+
+  it("names the mailbox, says the mail on the server stays, and counts the letters of the Outbox", async () => {
+    await show(removing());
+    expect(dialog()!.querySelector("h3")?.textContent).toBe("Codex хочет удалить ящик ivan@example.com из Депеши");
+    expect(notes()).toEqual(["Письма на сервере останутся."]);
+    expect(described()).toEqual(["Письма на сервере останутся."]);
+    const lost = (outbox: number) => {
+      mcp.view = state([removing({ id: outbox + 1, outbox })]);
+      flushSync();
+      return notes()[1];
+    };
+    expect([1, 3, 5].map(lost)).toEqual(["В «Исходящих» 1 письмо — оно пропадёт.", "В «Исходящих» 3 письма — они пропадут.", "В «Исходящих» 5 писем — они пропадут."]);
+    expect(described()).toEqual(["Письма на сервере останутся.", "В «Исходящих» 5 писем — они пропадут."]);
+  });
+
+  it("asks with «Удалить ящик» and keeps the keys and the focus of the other questions", async () => {
+    await open(removing({ id: 41 }));
+    expect(focused()).toBe("Отклонить");
+    expect(button("Разрешить")).toBeUndefined();
+    key("Enter");
+    await settle();
+    expect(answers()).toEqual([]);
+    wait(HOLD);
+    key("Tab");
+    expect(focused()).toBe("Удалить ящик");
+    key("Enter");
+    await settle();
+    expect(answers()).toEqual([{ id: 41, allow: true }]);
     expect(document.activeElement).toBe(outside);
   });
 });

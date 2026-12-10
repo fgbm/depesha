@@ -111,6 +111,10 @@ pub struct Fake {
     pub sign_ins: Mutex<Vec<(String, SignInChange)>>,
     /// The answer of `change_sign_in`; `None`: changed.
     pub signed_in: Mutex<Option<Result<(), String>>>,
+    /// What `remove_mailbox` was asked: the client, the mailbox.
+    pub mailbox_removes: Mutex<Vec<(String, String)>>,
+    /// The answer of `remove_mailbox`; `None`: removed, its address `<id>@example.org`.
+    pub mailbox_removed: Mutex<Option<Result<String, NotDone>>>,
     _dir: tempfile::TempDir,
 }
 
@@ -341,6 +345,8 @@ impl Fake {
             mailbox_added: Mutex::new(None),
             sign_ins: Mutex::new(Vec::new()),
             signed_in: Mutex::new(None),
+            mailbox_removes: Mutex::new(Vec::new()),
+            mailbox_removed: Mutex::new(None),
             _dir: dir,
         })
     }
@@ -664,6 +670,24 @@ impl Host for Fake {
     fn change_sign_in(&self, client: &Grant, change: SignInChange) -> BoxFuture<Result<(), String>> {
         let answer = self.signed_in.lock().unwrap().clone().unwrap_or(Ok(()));
         self.sign_ins.lock().unwrap().push((client.client_id.clone(), change));
+        Box::pin(async move { answer })
+    }
+    fn remove_mailbox(
+        &self,
+        client: &Grant,
+        account_id: String,
+        _cancelled: CancellationToken,
+    ) -> BoxFuture<Result<String, NotDone>> {
+        let answer = self
+            .mailbox_removed
+            .lock()
+            .unwrap()
+            .clone()
+            .unwrap_or_else(|| Ok(format!("{account_id}@example.org")));
+        self.mailbox_removes
+            .lock()
+            .unwrap()
+            .push((client.client_id.clone(), account_id));
         Box::pin(async move { answer })
     }
     fn sender(&self, row: &MessageRow, _raw: &[u8]) -> Sender {

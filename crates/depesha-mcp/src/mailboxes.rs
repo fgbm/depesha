@@ -6,8 +6,11 @@ use rmcp::schemars::JsonSchema;
 use serde::Deserialize;
 
 use crate::{
-    changing::take_back,
-    host::{MailboxChange, MailboxDone, MailboxLink, MailboxOwn, MailboxState, MailboxView, SetNote, WaitingChange},
+    changing::{UNANSWERED, take_back},
+    host::{
+        MailboxChange, MailboxDone, MailboxLink, MailboxOwn, MailboxState, MailboxView, NotDone, Outcome, SetNote,
+        WaitingChange,
+    },
     letters,
     reading::{Env, Out, text},
     settings::{NOTHING_CHANGED, either},
@@ -26,12 +29,20 @@ letter_view, waiting, trust_by_address, quota_warn and quota_limit_mb.";
 const NO_WAITING_PART: &str = "waiting needs park, folder or stop_to_archive.";
 const NO_WAITING_FOLDER: &str = "waiting.folder must be a folder of this mailbox without a role, by its name from \
 list_mailboxes, or empty for the default one.";
+const NOTHING_REMOVED: &str = "Nothing was removed.";
 
 #[derive(Deserialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
 pub struct ReadMailboxArgs {
     /// The id, address or name of a mailbox from list_mailboxes. May be left out when you have one mailbox.
     pub mailbox: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[schemars(crate = "rmcp::schemars")]
+pub struct RemoveMailboxArgs {
+    /// The id, address or name of a mailbox from list_mailboxes.
+    pub mailbox: String,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -353,6 +364,13 @@ fn shown(view: &MailboxView) -> String {
     )
 }
 
+fn removed(address: &str) -> String {
+    format!(
+        "Removed {address} from Depesha. The mail on its server stays. It cannot be undone with undo; add_mailbox can \
+         add it again."
+    )
+}
+
 fn changed(email: &str, done: &MailboxDone) -> String {
     let mut out = format!("Changed {email}: {}.", done.fields.join(", "));
     if let Some(action) = done.action {
@@ -415,6 +433,31 @@ impl Env {
             fields: done.fields.clone(),
         });
         text(changed(&letters::field(&email), &done))
+    }
+
+    pub async fn remove_mailbox(&self, args: RemoveMailboxArgs) -> Out {
+        let account_id = self.resolve(&args.mailbox)?;
+        self.note.mailbox(&account_id);
+        let email = letters::field(&self.email_of(&account_id));
+        let answer = self
+            .host
+            .remove_mailbox(&self.grant, account_id, self.cancelled.clone())
+            .await;
+        let (outcome, why) = match answer {
+            Ok(address) => {
+                let address = visible::line(&address);
+                self.note.outcome(Outcome::Allowed);
+                self.note.set(SetNote::MailboxRemoved {
+                    mailbox: address.clone(),
+                });
+                return text(removed(&letters::field(&address)));
+            }
+            Err(NotDone::Refused(why)) => return Err(why),
+            Err(NotDone::Declined) => (Outcome::Declined, format!("The user did not allow removing {email}.")),
+            Err(NotDone::Unanswered) => (Outcome::Unanswered, UNANSWERED.to_owned()),
+        };
+        self.note.outcome(outcome);
+        Err(format!("{why} {NOTHING_REMOVED}"))
     }
 }
 
@@ -582,6 +625,15 @@ mod tests {
             "{text}"
         );
         assert!(text.ends_with("State: error"), "{text}");
+    }
+
+    #[test]
+    fn a_removed_mailbox_is_named_with_what_stays_and_how_to_add_it_again() {
+        assert_eq!(
+            removed("a@example.org"),
+            "Removed a@example.org from Depesha. The mail on its server stays. It cannot be undone with undo; \
+             add_mailbox can add it again."
+        );
     }
 
     #[test]

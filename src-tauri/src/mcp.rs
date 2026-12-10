@@ -29,6 +29,7 @@ mod drafts;
 mod erasing;
 mod mailboxes;
 mod questions;
+mod removing;
 mod rules;
 mod sending;
 mod settings;
@@ -444,6 +445,20 @@ impl Host for AppHost {
         Box::pin(sign_in::change_sign_in(self.app.clone(), client.clone(), change))
     }
 
+    fn remove_mailbox(
+        &self,
+        client: &Grant,
+        account_id: String,
+        cancelled: CancellationToken,
+    ) -> BoxFuture<Result<String, NotDone>> {
+        Box::pin(removing::remove_mailbox(
+            self.app.clone(),
+            client.clone(),
+            account_id,
+            cancelled,
+        ))
+    }
+
     fn sender(&self, row: &MessageRow, raw: &[u8]) -> Sender {
         let Some(state) = self.state() else {
             return Sender::Unconfirmed;
@@ -550,6 +565,13 @@ fn revoke(config: &mut Config, id: &str) -> CmdResult<()> {
         ));
     }
     Ok(())
+}
+
+/// Takes a mailbox that left Depesha out of every connection: none keeps a grant to an id that names nothing.
+pub fn forget_account(config: &mut Config, account_id: &str) {
+    for client in &mut config.mcp.clients {
+        client.accounts.retain(|a| a != account_id);
+    }
 }
 
 /// Changes the config under its lock and writes it; a write that fails leaves the memory as the disk has it.
@@ -924,6 +946,40 @@ mod tests {
             serde_json::to_value(&signed).unwrap()["set"],
             serde_json::json!({ "what": "mailbox_sign_in", "mailbox": "a@example.org", "fields": ["password", "username"] })
         );
+    }
+
+    #[test]
+    fn a_removed_mailbox_is_journaled_and_told_by_its_address() {
+        let mut removed = entry(5);
+        removed.tool = "remove_mailbox".into();
+        removed.mailbox = Some("a".into());
+        removed.outcome = McpOutcome::Allowed;
+        let note = SetNote::MailboxRemoved {
+            mailbox: "a@example.org".into(),
+        };
+        removed.set = Some(note.clone());
+        assert_eq!(
+            serde_json::to_value(&removed).unwrap(),
+            serde_json::json!({
+                "id": 0, "at": 5, "client": "c", "tool": "remove_mailbox", "mailbox": "a", "letters": 0,
+                "outcome": "allowed", "undo": null, "to": null,
+                "set": { "what": "mailbox_removed", "mailbox": "a@example.org" }
+            })
+        );
+        assert_eq!(
+            settings::event(&note, "Agent", None),
+            serde_json::json!({ "what": "mailbox_removed", "mailbox": "a@example.org", "action": null, "client": "Agent" })
+        );
+    }
+
+    #[test]
+    fn a_removed_mailbox_leaves_every_connection_and_the_others_stay() {
+        let mut config = config();
+        connect(&mut config, "one", vec![Right::Read], vec!["a".into(), "b".into()], 0).unwrap();
+        connect(&mut config, "two", vec![Right::Mailboxes], vec!["a".into()], 0).unwrap();
+        forget_account(&mut config, "a");
+        let left: Vec<&[String]> = config.mcp.clients.iter().map(|c| c.accounts.as_slice()).collect();
+        assert_eq!(left, [&["b".to_owned()][..], &[][..]]);
     }
 
     #[test]

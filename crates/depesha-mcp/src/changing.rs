@@ -21,7 +21,7 @@ const MOST_LETTERS: usize = 50;
 const SOONEST: i64 = 60;
 const LATEST: i64 = 365 * 24 * 3600;
 // The app waits 5 minutes for the user's answer: QUESTION_WAIT.
-const UNANSWERED: &str = "The user did not answer in 5 minutes.";
+pub(crate) const UNANSWERED: &str = "The user did not answer in 5 minutes.";
 const DECLINED: &str = "The user declined.";
 const NOTHING_DELETED: &str = "Nothing was deleted.";
 const NOTHING_SENT: &str = "Nothing was sent.";
