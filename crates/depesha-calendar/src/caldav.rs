@@ -49,7 +49,7 @@ pub enum Auth {
 /// A collection of the mailbox that may hold meetings (`VEVENT`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Calendar {
-    /// The path on the session's server, percent-encoded.
+    /// The percent-encoded CalDAV path on the session's server, or the EWS folder id.
     pub href: String,
     pub name: String,
     /// As the server wrote it, e.g. `#0071BBFF`.
