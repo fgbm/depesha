@@ -193,6 +193,8 @@ impl Object<'_> {
             end,
             all_day: m.all_day,
             location: m.location.clone(),
+            link: m.link.clone(),
+            description: m.description.clone(),
             organizer: m.organizer.clone(),
             mine: mine(m, self.me),
             cancelled: m.cancelled,

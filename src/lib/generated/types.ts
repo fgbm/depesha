@@ -627,7 +627,8 @@ title: string,
  */
 cancelled: boolean, start: Wall, end: Wall | null, all_day: boolean, location: string | null, 
 /**
- * Where the meeting is held online, from the file or from the first link of its text.
+ * Where the meeting is held online: from a property that names it, else the first link to a
+ * known video service in its place or text.
  */
 link: string | null, organizer: Party | null, attendees: Array<Attendee>, repeat: Repeat | null, description: string | null, };
 

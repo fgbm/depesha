@@ -27,6 +27,10 @@ pub struct Event {
     pub end: Wall,
     pub all_day: bool,
     pub location: Option<String>,
+    /// The way into the meeting's call, which «Подключиться» opens: see
+    /// [`depesha_core::calendar::meeting_link`].
+    pub link: Option<String>,
+    pub description: Option<String>,
     pub organizer: Option<Party>,
     pub mine: Mine,
     pub cancelled: bool,

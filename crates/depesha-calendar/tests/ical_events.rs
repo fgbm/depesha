@@ -1116,3 +1116,27 @@ fn a_huge_interval_leaves_the_first_occurrence_alone() {
         }
     }
 }
+
+#[test]
+fn a_meeting_keeps_its_description_and_the_link_into_its_call() {
+    let text = object(
+        "",
+        &[&[
+            "UID:u1",
+            "SUMMARY:Созвон",
+            "DTSTART:20261102T090000Z",
+            "DTEND:20261102T100000Z",
+            "DESCRIPTION:Повестка\\nВики: https://wiki.corp.example/x",
+            "X-GOOGLE-CONFERENCE:https://meet.google.com/abc-defg-hij",
+        ]],
+    );
+    let found = events(&text, utc(2026, 11, 1), utc(2026, 11, 3));
+    let [one] = found.as_slice() else {
+        panic!("one meeting expected, got {found:?}");
+    };
+    assert_eq!(one.link.as_deref(), Some("https://meet.google.com/abc-defg-hij"));
+    assert_eq!(
+        one.description.as_deref(),
+        Some("Повестка\nВики: https://wiki.corp.example/x")
+    );
+}

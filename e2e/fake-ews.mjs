@@ -16,7 +16,9 @@
 // A meeting: `subject`, `start` and `end` (a Date, ms or an ISO instant), `allDay` (its ends are
 // the mailbox's midnights), `location`, `organizer` ({ name, email }), `response` (EWS
 // `MyResponseType`: Organizer, NoResponseReceived, Accept, Tentative, Decline), `cancelled`, `id`,
-// `uid`. Node's `http` only: the e2e machines have nothing else.
+// `uid`, `body` (its text, which `GetItem` gives). A meeting at «Teams» or «Zoom» without a `body`
+// has the one Outlook writes, with a link into the call. Node's `http` only: the e2e machines have
+// nothing else.
 
 import { createServer } from "node:http";
 
@@ -109,6 +111,26 @@ function calendarItem(m) {
   );
 }
 
+const BODIES = {
+  Teams:
+    "Повестка встречи.\r\n________________\r\nСобрание Microsoft Teams\r\nПрисоединиться: <https://teams.microsoft.com/l/meetup-join/19%3ameeting_fake%40thread.v2/0>\r\nИдентификатор собрания: 000 000 000 000\r\n",
+  Zoom: "Повестка встречи.\r\nПодключиться к конференции Zoom: https://us02web.zoom.us/j/0000000000\r\n",
+};
+
+// The app reads the bodies of the meetings a `CalendarView` gave, as text; the mailbox has no
+// letters, so any other item is not found.
+function getItem(body, folders) {
+  const meetings = folders.flatMap((f) => f.meetings ?? []);
+  return all(body, /<t:ItemId Id="([^"]+)"/g)
+    .map((id) => {
+      const m = meetings.find((x) => esc(x.id) === id);
+      if (!m) return err("GetItem", "ErrorItemNotFound");
+      const text = m.body ?? BODIES[m.location] ?? "";
+      return ok("GetItem", `<m:Items><t:CalendarItem><t:ItemId Id="${esc(m.id)}" ChangeKey="DwAAAB"/><t:Body BodyType="Text">${esc(text)}</t:Body></t:CalendarItem></m:Items>`);
+    })
+    .join("");
+}
+
 // A `CalendarView` holds every meeting of the folder asked that overlaps its window; the mail
 // folders have no items.
 function findItem(body, folders) {
@@ -133,7 +155,7 @@ function answer(op, body, folders) {
     case "SyncFolderItems":
       return wrap(op, ok(op, "<m:SyncState>fake-1</m:SyncState><m:IncludesLastItemInRange>true</m:IncludesLastItemInRange><m:Changes/>"));
     case "GetItem":
-      return wrap(op, all(body, /<t:ItemId Id="([^"]+)"/g).map(() => err(op, "ErrorItemNotFound")).join(""));
+      return wrap(op, getItem(body, folders));
     case "ResolveNames":
       return wrap(op, err(op, "ErrorNameResolutionNoResults"));
     // No streaming notifications: the app checks the inbox on a timer instead.

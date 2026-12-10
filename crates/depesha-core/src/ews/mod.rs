@@ -409,7 +409,7 @@ fn back_off(n: Node) -> Option<std::time::Duration> {
 }
 
 /// Every `*ResponseMessage` of the answer, an error for those that failed.
-pub(crate) fn responses<'a, 'i>(doc: &'a Document<'i>) -> Vec<Result<Node<'a, 'i>>> {
+pub fn responses<'a, 'i>(doc: &'a Document<'i>) -> Vec<Result<Node<'a, 'i>>> {
     doc.descendants()
         .filter(|n| n.is_element() && n.tag_name().name().ends_with("ResponseMessage"))
         .map(|n| match n.attribute("ResponseClass") {

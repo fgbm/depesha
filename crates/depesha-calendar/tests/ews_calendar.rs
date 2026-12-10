@@ -1,5 +1,6 @@
 //! The calendar folders of an Exchange mailbox, and the meetings of one of them for a window:
-//! one `FindItem` with a `CalendarView`. A fake Exchange on a local socket; no stand needed.
+//! one `FindItem` with a `CalendarView`, then a `GetItem` of the bodies not read before. A fake
+//! Exchange on a local socket; no stand needed.
 
 #![cfg(test)]
 
@@ -7,11 +8,12 @@ use std::sync::{Arc, Mutex};
 
 use chrono::{DateTime, TimeZone, Utc};
 use depesha_calendar::caldav::Calendar;
+use depesha_calendar::ews::Bodies;
 use depesha_calendar::{Event, Mine, ews};
 use depesha_core::Error;
 use depesha_core::account::{Credentials, EwsConfig};
 use depesha_core::calendar::{Party, Wall};
-use depesha_core::ews::Session;
+use depesha_core::ews::{Session, escape};
 use roxmltree::{Document, Node};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
@@ -58,6 +60,14 @@ struct Server {
     finds: Vec<String>,
     /// Each `GetFolder` and `FindFolder` but the login's, the same way.
     folder_asks: Vec<String>,
+    /// The text bodies `GetItem` gives, by item id; an item not here has an empty one.
+    bodies: Vec<(String, String)>,
+    /// Items `GetItem` answers with `ErrorItemNotFound`.
+    gone: Vec<String>,
+    /// The code every item of a `GetItem` is refused with.
+    get_refused: Option<&'static str>,
+    /// Each `GetItem` as it came.
+    gets: Vec<String>,
 }
 
 type Shared = Arc<Mutex<Server>>;
@@ -104,6 +114,38 @@ fn folder_element(f: &Folder) -> String {
         r#"<t:{tag}><t:FolderId Id="{}" ChangeKey="CK"/><t:ParentFolderId Id="{}" ChangeKey="CK"/><t:FolderClass>{}</t:FolderClass><t:DisplayName>{}</t:DisplayName></t:{tag}>"#,
         f.id, f.parent, f.class, f.name
     )
+}
+
+/// The `Id`s of the `ItemId`s a request names, in order.
+fn item_ids<'a>(doc: &'a Document<'_>) -> Vec<&'a str> {
+    doc.descendants()
+        .filter(|n| n.is_element() && n.tag_name().name() == "ItemId")
+        .filter_map(|n| n.attribute("Id"))
+        .collect()
+}
+
+fn get_item(server: &Server, doc: &Document<'_>) -> String {
+    let op = "GetItem";
+    item_ids(doc)
+        .into_iter()
+        .map(|id| {
+            if let Some(code) = server.get_refused {
+                return err(op, code);
+            }
+            if server.gone.iter().any(|gone| gone == id) {
+                return err(op, "ErrorItemNotFound");
+            }
+            let body = match server.bodies.iter().find(|(of, _)| of == id) {
+                Some((_, text)) => format!(r#"<t:Body BodyType="Text">{}</t:Body>"#, escape(text)),
+                None => r#"<t:Body BodyType="Text"/>"#.to_owned(),
+            };
+            let id = escape(id);
+            ok(
+                op,
+                &format!(r#"<m:Items><t:CalendarItem><t:ItemId Id="{id}" ChangeKey="CK-{id}"/>{body}</t:CalendarItem></m:Items>"#),
+            )
+        })
+        .collect()
 }
 
 /// The `Id`s of the `DistinguishedFolderId`s a request names, in order.
@@ -178,6 +220,10 @@ fn answer(server: &mut Server, request: &str) -> String {
                 Find::Refused(code) => err(op, code),
             }
         }
+        "GetItem" => {
+            server.gets.push(request.to_owned());
+            get_item(server, &doc)
+        }
         other => panic!("unexpected EWS operation {other}"),
     };
     wrap(op, &message)
@@ -222,6 +268,10 @@ async fn exchange(find: Find) -> (Shared, Session) {
         ops: Vec::new(),
         finds: Vec::new(),
         folder_asks: Vec::new(),
+        bodies: Vec::new(),
+        gone: Vec::new(),
+        get_refused: None,
+        gets: Vec::new(),
     }));
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let config = EwsConfig {
@@ -255,7 +305,9 @@ const CALENDAR: &str = "AAMkCal=";
 async fn events_of(items: &str) -> Vec<Event> {
     let (_, mut session) = exchange(Find::Items(items.to_owned())).await;
     let (from, to) = week();
-    ews::events(&mut session, ACCOUNT, CALENDAR, from, to).await.unwrap()
+    ews::events(&mut session, &mut Bodies::default(), ACCOUNT, CALENDAR, from, to)
+        .await
+        .unwrap()
 }
 
 /// A `CalendarItem` with its id, subject and times; `more` holds the rest of its properties.
@@ -295,7 +347,9 @@ fn utc(year: i32, month: u32, day: u32, hour: u32, minute: u32) -> Wall {
 async fn asks_the_calendar_for_exactly_the_window_in_utc() {
     let (server, mut session) = exchange(Find::Items(String::new())).await;
     let (from, to) = week();
-    let events = ews::events(&mut session, ACCOUNT, CALENDAR, from, to).await.unwrap();
+    let events = ews::events(&mut session, &mut Bodies::default(), ACCOUNT, CALENDAR, from, to)
+        .await
+        .unwrap();
     assert!(events.is_empty());
 
     let server = server.lock().unwrap();
@@ -382,6 +436,8 @@ async fn a_meeting_parses_into_an_event() {
             cancelled: false,
             calendar: Some(CALENDAR.into()),
             sequence: Some(2),
+            link: None,
+            description: None,
         }]
     );
 }
@@ -416,7 +472,8 @@ async fn a_cancelled_meeting_is_marked() {
     let events = events_of(&items).await;
     assert_eq!(events.len(), 1);
     assert!(events[0].cancelled);
-    assert_eq!(events[0].title, "Отменено: Обзор");
+    // The word a Russian Outlook puts before the name is not part of it.
+    assert_eq!(events[0].title, "Обзор");
 }
 
 /// Exchange may leave `IsCancelled` false on a meeting its organizer cancelled while its
@@ -514,7 +571,7 @@ async fn each_answer_of_mine_is_read() {
 async fn a_refused_view_is_an_ews_error_with_its_code() {
     let (_, mut session) = exchange(Find::Refused("ErrorCalendarViewRangeTooBig")).await;
     let (from, to) = week();
-    match ews::events(&mut session, ACCOUNT, CALENDAR, from, to).await {
+    match ews::events(&mut session, &mut Bodies::default(), ACCOUNT, CALENDAR, from, to).await {
         Err(Error::Ews { code, .. }) => assert_eq!(code, "ErrorCalendarViewRangeTooBig"),
         other => panic!("expected an EWS error, got {other:?}"),
     }
@@ -540,6 +597,8 @@ async fn a_bare_meeting_parses_with_nones() {
             cancelled: false,
             calendar: Some(CALENDAR.into()),
             sequence: None,
+            link: None,
+            description: None,
         }]
     );
 }
@@ -600,7 +659,7 @@ async fn an_item_without_a_change_key_has_none() {
 async fn protocol_error_of(find: Find) {
     let (_, mut session) = exchange(find).await;
     let (from, to) = week();
-    match ews::events(&mut session, ACCOUNT, CALENDAR, from, to).await {
+    match ews::events(&mut session, &mut Bodies::default(), ACCOUNT, CALENDAR, from, to).await {
         Err(Error::Protocol(_)) => {}
         other => panic!("expected a protocol error, got {other:?}"),
     }
@@ -799,7 +858,9 @@ async fn every_meeting_carries_the_folder_it_was_asked_from() {
     let items = [meeting("m1", start, end, ""), meeting("m2", start, end, "")].concat();
     let (server, mut session) = exchange(Find::Items(items)).await;
     let (from, to) = week();
-    let events = ews::events(&mut session, ACCOUNT, "work", from, to).await.unwrap();
+    let events = ews::events(&mut session, &mut Bodies::default(), ACCOUNT, "work", from, to)
+        .await
+        .unwrap();
     let carried: Vec<_> = events.iter().map(|e| (e.id.as_str(), e.calendar.as_deref())).collect();
     assert_eq!(carried, [("m1", Some("work")), ("m2", Some("work"))]);
 
@@ -819,7 +880,9 @@ async fn a_folder_id_is_escaped_in_the_request() {
     let (server, mut session) = exchange(Find::Items(String::new())).await;
     let (from, to) = week();
     let id = r#"AA&BB"CC<"#;
-    ews::events(&mut session, ACCOUNT, id, from, to).await.unwrap();
+    ews::events(&mut session, &mut Bodies::default(), ACCOUNT, id, from, to)
+        .await
+        .unwrap();
     let server = server.lock().unwrap();
     let request = &server.finds[0];
     assert!(
@@ -829,4 +892,188 @@ async fn a_folder_id_is_escaped_in_the_request() {
     let doc = Document::parse(request).unwrap();
     let asked = el(&doc, "FolderId").and_then(|n| n.attribute("Id"));
     assert_eq!(asked, Some(id));
+}
+
+/// A text body as Outlook writes it for a Teams meeting: the agenda with a link of the wiki, then
+/// the way into the call.
+const TEAMS_BODY: &str = "Повестка: итоги квартала.\r\nВики: https://wiki.corp.example/q4\r\n________________\r\nСобрание Microsoft Teams\r\nПрисоединиться: <https://teams.microsoft.com/l/meetup-join/19%3ameeting_x%40thread.v2/0>\r\n\r\n";
+
+const TEAMS: &str = "https://teams.microsoft.com/l/meetup-join/19%3ameeting_x%40thread.v2/0";
+
+const START: &str = "2026-12-10T09:00:00Z";
+const END: &str = "2026-12-10T10:00:00Z";
+
+/// A mailbox whose calendar view holds `items`, with these text bodies by item id.
+async fn exchange_with(items: &str, bodies: &[(&str, &str)]) -> (Shared, Session) {
+    let (server, session) = exchange(Find::Items(items.to_owned())).await;
+    server.lock().unwrap().bodies = bodies
+        .iter()
+        .map(|&(id, text)| (id.to_owned(), text.to_owned()))
+        .collect();
+    (server, session)
+}
+
+async fn read(session: &mut Session, bodies: &mut Bodies, calendar: &str) -> Vec<Event> {
+    let (from, to) = week();
+    ews::events(session, bodies, ACCOUNT, calendar, from, to).await.unwrap()
+}
+
+/// The ids each `GetItem` asked for, in order.
+fn asked_bodies(server: &Shared) -> Vec<Vec<String>> {
+    let server = server.lock().unwrap();
+    server
+        .gets
+        .iter()
+        .map(|get| {
+            let doc = Document::parse(get).unwrap();
+            item_ids(&doc).into_iter().map(str::to_owned).collect()
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn the_body_of_a_meeting_gives_its_link_and_description() {
+    let items = [
+        meeting("teams", START, END, "<t:Location>Переговорная 3</t:Location>"),
+        meeting(
+            "place",
+            START,
+            END,
+            "<t:Location>Телемост https://telemost.yandex.ru/j/555</t:Location>",
+        ),
+        meeting("bare", START, END, ""),
+    ]
+    .concat();
+    let bodies = [
+        ("teams", TEAMS_BODY),
+        ("place", "  Вики: https://wiki.corp.example/x\r\n"),
+    ];
+    let (server, mut session) = exchange_with(&items, &bodies).await;
+    let events = read(&mut session, &mut Bodies::default(), CALENDAR).await;
+    let got: Vec<_> = events
+        .iter()
+        .map(|e| (e.id.as_str(), e.link.as_deref(), e.description.as_deref()))
+        .collect();
+    let agenda = "Повестка: итоги квартала.\nВики: https://wiki.corp.example/q4\n________________\nСобрание Microsoft Teams\nПрисоединиться: <https://teams.microsoft.com/l/meetup-join/19%3ameeting_x%40thread.v2/0>";
+    assert_eq!(
+        got,
+        [
+            ("teams", Some(TEAMS), Some(agenda)),
+            // A link of the wiki is no way into the call; the place's link is.
+            (
+                "place",
+                Some("https://telemost.yandex.ru/j/555"),
+                Some("Вики: https://wiki.corp.example/x")
+            ),
+            ("bare", None, None),
+        ]
+    );
+
+    let server = server.lock().unwrap();
+    assert_eq!(server.ops, ["GetFolder", "FindItem", "GetItem"]);
+    let doc = Document::parse(&server.gets[0]).unwrap();
+    assert_eq!(el(&doc, "BaseShape").and_then(|n| n.text()), Some("IdOnly"));
+    assert_eq!(el(&doc, "BodyType").and_then(|n| n.text()), Some("Text"));
+    let fields: Vec<_> = doc
+        .descendants()
+        .filter(|n| n.tag_name().name() == "FieldURI")
+        .filter_map(|n| n.attribute("FieldURI"))
+        .collect();
+    assert_eq!(fields, ["item:Body"]);
+    assert_eq!(item_ids(&doc), ["teams", "place", "bare"]);
+}
+
+#[tokio::test]
+async fn a_body_is_asked_again_only_for_a_new_version_of_its_meeting() {
+    let one = meeting("one", START, END, "");
+    let two = meeting("two", START, END, "");
+    let (server, mut session) = exchange_with(&[one.clone(), two.clone()].concat(), &[("one", TEAMS_BODY)]).await;
+    let mut bodies = Bodies::default();
+    let first = read(&mut session, &mut bodies, CALENDAR).await;
+    assert_eq!(first[0].link.as_deref(), Some(TEAMS));
+
+    // The same versions: what the bodies gave is kept, and no `GetItem` is asked.
+    let again = read(&mut session, &mut bodies, CALENDAR).await;
+    assert_eq!(again, first);
+    assert_eq!(asked_bodies(&server), [vec!["one", "two"]]);
+
+    // A new version of one of them: only its body is asked.
+    let changed = one.replace(r#"ChangeKey="CK-one""#, r#"ChangeKey="CK-one-2""#);
+    server.lock().unwrap().find = Find::Items([changed.clone(), two.clone()].concat());
+    let after = read(&mut session, &mut bodies, CALENDAR).await;
+    assert_eq!(after[0].link.as_deref(), Some(TEAMS));
+    assert_eq!(after[0].description, first[0].description);
+    assert_eq!(asked_bodies(&server), [vec!["one", "two"], vec!["one"]]);
+
+    // A meeting missing from a read is forgotten: when it comes back, its body is asked again.
+    server.lock().unwrap().find = Find::Items(two.clone());
+    read(&mut session, &mut bodies, CALENDAR).await;
+    server.lock().unwrap().find = Find::Items([changed, two].concat());
+    read(&mut session, &mut bodies, CALENDAR).await;
+    assert_eq!(asked_bodies(&server), [vec!["one", "two"], vec!["one"], vec!["one"]]);
+}
+
+#[tokio::test]
+async fn each_calendar_keeps_the_bodies_of_its_own_meetings() {
+    let (server, mut session) = exchange_with(&meeting("one", START, END, ""), &[("one", TEAMS_BODY)]).await;
+    let mut bodies = Bodies::default();
+    read(&mut session, &mut bodies, CALENDAR).await;
+    read(&mut session, &mut bodies, "work").await;
+    read(&mut session, &mut bodies, CALENDAR).await;
+    read(&mut session, &mut bodies, "work").await;
+    assert_eq!(asked_bodies(&server), [vec!["one"], vec!["one"]]);
+}
+
+#[tokio::test]
+async fn bodies_are_asked_a_hundred_at_a_time() {
+    let items: String = (0..150).map(|n| meeting(&format!("m{n}"), START, END, "")).collect();
+    let (server, mut session) = exchange_with(&items, &[]).await;
+    let events = read(&mut session, &mut Bodies::default(), CALENDAR).await;
+    assert_eq!(events.len(), 150);
+    let sizes: Vec<usize> = asked_bodies(&server).iter().map(Vec::len).collect();
+    assert_eq!(sizes, [100, 50]);
+}
+
+#[tokio::test]
+async fn a_refused_body_fails_the_calendar() {
+    let (server, mut session) = exchange_with(&meeting("one", START, END, ""), &[]).await;
+    server.lock().unwrap().get_refused = Some("ErrorAccessDenied");
+    let (from, to) = week();
+    match ews::events(&mut session, &mut Bodies::default(), ACCOUNT, CALENDAR, from, to).await {
+        Err(Error::Ews { code, .. }) => assert_eq!(code, "ErrorAccessDenied"),
+        other => panic!("expected an EWS error, got {other:?}"),
+    }
+}
+
+/// A meeting deleted between the view and the read of the bodies stays as the view gave it.
+#[tokio::test]
+async fn a_meeting_gone_before_its_body_was_read_keeps_its_place_s_link() {
+    let items = [
+        meeting(
+            "gone",
+            START,
+            END,
+            "<t:Location>https://us02web.zoom.us/j/1</t:Location>",
+        ),
+        meeting("kept", START, END, ""),
+    ]
+    .concat();
+    let (server, mut session) = exchange_with(&items, &[("gone", TEAMS_BODY), ("kept", TEAMS_BODY)]).await;
+    server.lock().unwrap().gone = vec!["gone".to_owned()];
+    let mut bodies = Bodies::default();
+    let events = read(&mut session, &mut bodies, CALENDAR).await;
+    let got: Vec<_> = events
+        .iter()
+        .map(|e| (e.id.as_str(), e.link.as_deref(), e.description.is_some()))
+        .collect();
+    assert_eq!(
+        got,
+        [
+            ("gone", Some("https://us02web.zoom.us/j/1"), false),
+            ("kept", Some(TEAMS), true)
+        ]
+    );
+    // Its body is asked again at the next read.
+    read(&mut session, &mut bodies, CALENDAR).await;
+    assert_eq!(asked_bodies(&server), [vec!["gone", "kept"], vec!["gone"]]);
 }

@@ -335,6 +335,8 @@ mod tests {
             end: wall(hour + 1, false),
             all_day: false,
             location: None,
+            link: None,
+            description: None,
             organizer: None,
             mine: Mine::Accepted,
             cancelled: false,

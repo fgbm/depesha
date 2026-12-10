@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex};
 
 use chrono::{DateTime, Datelike, Local, MappedLocalTime, Months, NaiveDate, TimeDelta, TimeZone, Utc};
 use depesha_calendar::caldav::{self, Auth, CalDav, Calendar};
+use depesha_calendar::ews::{self, Bodies};
 use depesha_calendar::{Event, Mine};
 use depesha_core::account::{Account, OAuthProvider};
 use depesha_core::calendar::Wall;
@@ -652,7 +653,7 @@ impl Source {
 }
 
 pub enum Live {
-    Exchange(Listing<Session>),
+    Exchange(Box<Listing<Ews>>),
     Yandex(Listing),
     Google(Listing),
 }
@@ -678,7 +679,7 @@ impl Mailbox for Source {
 
     async fn connect(&self) -> depesha_core::Result<Live> {
         match self {
-            Self::Exchange(m) => m.connect().await.map(Live::Exchange),
+            Self::Exchange(m) => m.connect().await.map(|listing| Live::Exchange(Box::new(listing))),
             Self::Yandex(m) => m.connect().await.map(Live::Yandex),
             Self::Google(m) => m.connect().await.map(Live::Google),
         }
@@ -703,7 +704,7 @@ struct Exchange {
 }
 
 impl Mailbox for Exchange {
-    type Session = Listing<Session>;
+    type Session = Listing<Ews>;
 
     fn id(&self) -> &str {
         &self.account.id
@@ -714,10 +715,13 @@ impl Mailbox for Exchange {
         true
     }
 
-    async fn connect(&self) -> depesha_core::Result<Listing<Session>> {
+    async fn connect(&self) -> depesha_core::Result<Listing<Ews>> {
         match self.state.connect(&self.account).await? {
-            Conn::Ews(server) => Ok(Listing {
-                server,
+            Conn::Ews(session) => Ok(Listing {
+                server: Ews {
+                    session,
+                    bodies: Bodies::default(),
+                },
                 calendars: None,
             }),
             // Only a mailbox with `ews` set is asked, and it always connects over EWS.
@@ -725,7 +729,7 @@ impl Mailbox for Exchange {
         }
     }
 
-    async fn answer(&self, listing: &mut Listing<Session>, ask: Ask) -> depesha_core::Result<Answer> {
+    async fn answer(&self, listing: &mut Listing<Ews>, ask: Ask) -> depesha_core::Result<Answer> {
         let now = Utc::now().timestamp();
         listing.answer(ask, &self.hidden, &self.account.id, &[], now).await
     }
@@ -776,9 +780,16 @@ impl Server for CalDav {
     }
 }
 
-impl Server for Session {
+// An Exchange session with what the bodies of its meetings gave. They live as long as the
+// session, so a refresh reads only the bodies of the meetings new or changed since.
+pub struct Ews {
+    session: Session,
+    bodies: Bodies,
+}
+
+impl Server for Ews {
     async fn list(&mut self) -> depesha_core::Result<Vec<Calendar>> {
-        depesha_calendar::ews::calendars(self).await
+        ews::calendars(&mut self.session).await
     }
 
     // `MyResponseType` tells what the user answered, so their addresses are not needed.
@@ -790,7 +801,7 @@ impl Server for Session {
         account_id: &str,
         _: &[String],
     ) -> depesha_core::Result<Vec<Event>> {
-        depesha_calendar::ews::events(self, account_id, calendar, from, to).await
+        ews::events(&mut self.session, &mut self.bodies, account_id, calendar, from, to).await
     }
 }
 
@@ -1251,6 +1262,8 @@ mod tests {
             end: wall(hour + 1),
             all_day: false,
             location: None,
+            link: None,
+            description: None,
             organizer: None,
             mine: Mine::Unknown,
             cancelled: false,
@@ -1923,7 +1936,8 @@ mod tests {
     }
 
     // A fake Exchange on a local socket whose calendar folders are `cal` (the default), `work`
-    // and `home`. Each `FindItem` is kept by its folder id and answers one meeting.
+    // and `home`. Each `FindItem` is kept by its folder id and answers one meeting, whose body is
+    // «Повестка».
     async fn exchange(asked: Arc<Mutex<Vec<String>>>) -> Session {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}/EWS/Exchange.asmx", listener.local_addr().unwrap());
@@ -2016,6 +2030,19 @@ mod tests {
                 r#"<m:RootFolder IncludesLastItemInRange="true"><t:Folders>{found}</t:Folders></m:RootFolder>"#
             );
             ("FindFolder", message("FindFolder", &root))
+        } else if request.contains("<m:GetItem>") {
+            let bodies: String = request
+                .split(r#"<t:ItemId Id=""#)
+                .skip(1)
+                .filter_map(|rest| rest.split('"').next())
+                .map(|id| {
+                    let item = format!(
+                        r#"<m:Items><t:CalendarItem><t:ItemId Id="{id}"/><t:Body BodyType="Text">Повестка</t:Body></t:CalendarItem></m:Items>"#
+                    );
+                    message("GetItem", &item)
+                })
+                .collect();
+            ("GetItem", bodies)
         } else {
             let folder = request
                 .split(r#"<t:FolderId Id=""#)
@@ -2039,7 +2066,10 @@ mod tests {
     async fn an_exchange_mailbox_asks_each_calendar_folder_but_the_hidden_ones() {
         let asked = Arc::default();
         let mut listing = Listing {
-            server: exchange(Arc::clone(&asked)).await,
+            server: Ews {
+                session: exchange(Arc::clone(&asked)).await,
+                bodies: Bodies::default(),
+            },
             calendars: None,
         };
         let from = Utc.with_ymd_and_hms(2026, 12, 6, 21, 0, 0).unwrap();
@@ -2058,6 +2088,12 @@ mod tests {
             .map(|e| (e.id.as_str(), e.calendar.as_deref()))
             .collect();
         assert_eq!(carried, [("in-cal", Some("cal")), ("in-home", Some("home"))]);
+        assert!(
+            answer
+                .events
+                .iter()
+                .all(|e| e.description.as_deref() == Some("Повестка"))
+        );
     }
 
     #[test]
