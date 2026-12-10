@@ -1,10 +1,10 @@
 <script lang="ts">
   import { Calendar, TimeGrid } from "@event-calendar/core";
-  import { MeetingCard, type Lang, type Notice, type PluginContext, type WorkTime } from "@depesha/plugin-api";
+  import { anchorOf, MeetingCard, openAnswerMenu, type Lang, type Notice, type PluginContext, type WorkTime } from "@depesha/plugin-api";
   import { onDestroy, tick, untrack } from "svelte";
   import { rangeTitle, showsToday, stepFrom, type GridView, type Range } from "./bar";
   import { beside, noticeOf } from "./card";
-  import { eventsBetween, meetingLetter, onAnswered, type Span } from "./events";
+  import { eventsBetween, meetingLetter, onAnswered, type Event, type Span } from "./events";
   import { letterLabel, lettersAsked, lettersKey, onChanged, pillLabel, pillsIn, VIEW, type Letter } from "./letters";
   import { latest } from "./loader";
   import { SLOT, shown, shownId, shownPills, type Shown } from "./map";
@@ -156,6 +156,9 @@
 
   const focusTarget = (box: HTMLElement) => box.querySelector<HTMLElement>(".letter") ?? box;
 
+  // One's own meeting and a cancelled one take no answer: no letter would give them answers.
+  const uidToAnswer = (e: Event) => (e.mine === "organizer" || e.cancelled ? null : e.uid);
+
   function openCard(id: string, el: HTMLElement) {
     const e = byId.get(id);
     if (!e) return;
@@ -163,8 +166,8 @@
     pos = null;
     const opened: OfMeeting = { id, notice: noticeOf(e), row: { account_id: e.account_id, message_id: "" } };
     card = opened;
-    // One's own meeting and a cancelled one take no answer: no letter would give them buttons.
-    if (e.uid && e.mine !== "organizer" && !e.cancelled) void answers(opened, e.uid);
+    const uid = uidToAnswer(e);
+    if (uid) void answers(opened, uid);
   }
 
   // The card answers through the meeting's invitation letter, as the reader does, when the mailbox
@@ -177,6 +180,54 @@
     // says what the reader says for it.
     const notice: Notice = { ...opened.notice, method: "request", answerable: true, answer: letter.answer ?? opened.notice.answer };
     card = { ...opened, notice, row: { ...opened.row, message_id: letter.message_id } };
+  }
+
+  // The meeting a key acts on: the one whose entry or whose card has the focus.
+  function meetingOf(el: Element | null): string | undefined {
+    if (!el || !root.contains(el)) return;
+    const id = card && "notice" in card && cardEl?.contains(el) ? card.id : el.closest<HTMLElement>(ENTRY)?.dataset.id;
+    return id && byId.has(id) ? id : undefined;
+  }
+
+  // The core's menu takes the focus from the card and gives it back with an answer or Esc: the card
+  // stays open meanwhile. The focus coming back anywhere else closes it, as leaving it does.
+  let asking = false;
+
+  function backFromMenu(e: FocusEvent) {
+    if (!asking) return;
+    asking = false;
+    if (!cardEl?.contains(e.target as Node)) card = null;
+  }
+
+  // The core's key «Answer the invitation» answers a meeting through its invitation letter, in the
+  // core's menu under the meeting. A meeting with no letter to answer takes the press too and does
+  // nothing, as such a letter does in the reader.
+  function answerKey(e: KeyboardEvent, target: HTMLElement): boolean {
+    const id = ctx.isKey(e, "core.meeting-answer") ? meetingOf(target) : undefined;
+    if (!id) return false;
+    e.preventDefault();
+    e.stopPropagation();
+    void askAnswer(id);
+    return true;
+  }
+
+  async function askAnswer(id: string) {
+    const e = byId.get(id);
+    const uid = e && uidToAnswer(e);
+    if (!e || !uid) return;
+    const known = card && "notice" in card && card.id === id && card.row.message_id ? card.row : null;
+    const letter = known ?? (await answerable(e.account_id, uid));
+    // A user who went on to another meeting meanwhile is not called back.
+    const at = document.activeElement;
+    if (!letter || meetingOf(at) !== id) return;
+    asking = !!cardEl?.contains(at);
+    openAnswerMenu(letter, anchorOf((entryEl(id) ?? area).getBoundingClientRect()));
+  }
+
+  async function answerable(accountId: string, uid: string) {
+    // A failed lookup opens nothing, as a meeting with no letter does.
+    const letter = await meetingLetter(ctx, accountId, uid).catch(() => null);
+    return letter?.answerable ? { account_id: accountId, message_id: letter.message_id } : null;
   }
 
   // One letter opens in the list of its plugin; the letters of several are listed in a card.
@@ -208,7 +259,7 @@
   // frame tells them apart: the card takes back the focus a removed button dropped to the body.
   function leftCard(e: FocusEvent) {
     const to = e.relatedTarget as Node | null;
-    if (cardEl?.contains(to) || (!to && !document.hasFocus())) return;
+    if (asking || cardEl?.contains(to) || (!to && !document.hasFocus())) return;
     if (to) {
       card = null;
       return;
@@ -313,6 +364,7 @@
     const target = e.target as HTMLElement;
     const entry = target.closest<HTMLElement>(ENTRY);
     if ((e.key === "Enter" || e.key === " ") && entry) return enter(e, entry);
+    if (answerKey(e, target)) return;
     if (e.altKey || e.ctrlKey || e.metaKey || !range) return;
     if (e.key === "Tab" && cardEl?.contains(target)) {
       tab(target, e.shiftKey);
@@ -386,7 +438,7 @@
 
 <svelte:window onresize={() => card && closeCard()} />
 
-<div class="week" bind:this={root} role="presentation" onkeydown={onKey}>
+<div class="week" bind:this={root} role="presentation" onkeydown={onKey} onfocusin={backFromMenu}>
   <div class="bar" data-tauri-drag-region>
     <h2 bind:this={heading} tabindex="-1" aria-live="polite" data-tauri-drag-region>{range ? rangeTitle(range, ctx.lang()) : ""}</h2>
     <!-- Not `disabled`: a disabled button drops the focus to the body. -->

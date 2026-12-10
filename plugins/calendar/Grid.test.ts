@@ -17,7 +17,7 @@ import { flushSync, mount, unmount } from "svelte";
 import { SvelteMap, SvelteSet } from "svelte/reactivity";
 import type { FollowupInfo, ListQuery, MessageRow, PluginContext } from "@depesha/plugin-api";
 import { i18n } from "../../src/lib/i18n.svelte";
-import { answered, row } from "../../src/lib/testing";
+import { answered, answerMenu, row } from "../../src/lib/testing";
 import { beside } from "./card";
 import Grid from "./Grid.svelte";
 import Page from "./Page.svelte";
@@ -104,6 +104,7 @@ function fakeContext(given: Given, rows: MessageRow[] = [], letter: LetterOf = a
     t: (text: { ru: string }, params: Record<string, string> = {}) => text.ru.replace(/\{(\w+)\}/g, (m, k) => params[k] ?? m),
     plural: (n: number, forms: { ru: Record<string, string> }) => (forms.ru[new Intl.PluralRules("ru").select(n)] ?? forms.ru.other).replace("{n}", String(n)),
     workTime: () => ({ day: { h: 9, m: 0 }, evening: { h: 18, m: 0 }, days: [1, 2, 3, 4, 5] }),
+    isKey: (e: KeyboardEvent, command: string) => command === "core.meeting-answer" && e.key === "y",
     backend,
     onBackend: (event: string, run: (payload: unknown) => void) => heard.set(event, [...(heard.get(event) ?? []), run]),
     fail: vi.fn(),
@@ -763,6 +764,124 @@ describe("the grid after an answer to an invitation", () => {
     expect(meeting("Ретро")).toBeUndefined();
     expect(dialog()).toBeNull();
     expect(document.activeElement).toBe(target.querySelector(".grid"));
+  });
+});
+
+// The core's menu of answers, as the main window draws it over the page.
+const menu = () => document.querySelector<HTMLElement>(".pop");
+const menuItems = () => [...(menu()?.querySelectorAll<HTMLButtonElement>("button.mi") ?? [])].map((b) => b.textContent?.trim());
+const ANSWERS = ["Принять1", "Под вопросом2", "Отклонить3"];
+
+function withAnswerMenu() {
+  let close: (() => void) | undefined;
+  beforeEach(async () => {
+    invoke.mockReset().mockResolvedValue(10);
+    close = await answerMenu(document.body);
+  });
+  afterEach(() => close?.());
+}
+
+async function answerKey(title: string) {
+  meeting(title)!.focus();
+  press(meeting(title)!, "y");
+  await settle();
+}
+
+describe("the key of the answer to an invitation in the grid", () => {
+  withAnswerMenu();
+
+  it("opens the core's menu under the meeting; «2» answers through its letter, and the focus is back on the meeting", async () => {
+    const { backend } = await open({ events: [INVITED()], failed: [] }, { letter: async () => LETTER });
+    vi.spyOn(meeting("Ретро")!, "getBoundingClientRect").mockReturnValue(DOMRect.fromRect({ x: 100, y: 200, width: 120, height: 40 }));
+    await answerKey("Ретро");
+    expect(lookups(backend)).toEqual([["meeting_letter", { accountId: "a", uid: "r1@example.org" }]]);
+    expect(menuItems()).toEqual(ANSWERS);
+    expect([menu()!.style.left, menu()!.style.top]).toEqual(["116px", "244px"]);
+    expect(dialog()).toBeNull();
+    press(document.activeElement!, "2");
+    await vi.advanceTimersByTimeAsync(0);
+    flushSync();
+    expect(invoke).toHaveBeenCalledWith("meeting_answer", { accountId: "a", messageId: "<m1@example.org>", answer: "tentative" });
+    expect(menu()).toBeNull();
+    expect(focusedTitle()).toBe("Ретро");
+    expect(heard).toEqual([]);
+  });
+
+  it("opens nothing for a letter it cannot answer, without one or when the lookup fails, and keeps the key from the window", async () => {
+    const found: (() => Promise<MeetingLetter | null>)[] = [async () => null, async () => ({ ...LETTER, answerable: false }), () => Promise.reject(new Error("нет базы"))];
+    const { backend, ctx } = await open({ events: [INVITED()], failed: [] }, { letter: () => found.shift()!() });
+    for (let i = 0; i < 3; i++) {
+      await answerKey("Ретро");
+      expect(menu()).toBeNull();
+    }
+    expect(lookups(backend)).toHaveLength(3);
+    expect(focusedTitle()).toBe("Ретро");
+    expect(heard).toEqual([]);
+    expect(ctx.fail).not.toHaveBeenCalled();
+  });
+
+  it("asks nothing for one's own meeting, a cancelled one or one without a UID", async () => {
+    const cancelled = event("Отмена", "2026-12-11T07:00Z", "2026-12-11T08:00Z", { mine: "unanswered", uid: "c1@example.org", cancelled: true });
+    const { backend } = await open({ events: [INVITED({ mine: "organizer" }), cancelled, WEEK[0]], failed: [] }, { letter: async () => LETTER });
+    for (const title of ["Ретро", "Отмена", "Планёрка"]) await answerKey(title);
+    expect(lookups(backend)).toEqual([]);
+    expect(menu()).toBeNull();
+    expect(heard).toEqual([]);
+  });
+});
+
+describe("the key of the answer to an invitation in the grid: the lookup, the card and Esc", () => {
+  withAnswerMenu();
+
+  it("opens nothing from a late lookup once the focus has gone to another meeting", async () => {
+    const lookup = deferred<MeetingLetter | null>();
+    const { backend } = await open({ events: [INVITED(), WEEK[0]], failed: [] }, { letter: () => lookup.promise });
+    await answerKey("Ретро");
+    expect(lookups(backend)).toHaveLength(1);
+    meeting("Планёрка")!.focus();
+    lookup.done(LETTER);
+    await settle();
+    expect(menu()).toBeNull();
+    expect(focusedTitle()).toBe("Планёрка");
+  });
+
+  it("opens at once from the card whose letter is known, keeps the card open, and gives the focus back to it", async () => {
+    const { backend } = await open({ events: [INVITED()], failed: [] }, { letter: async () => LETTER });
+    await openMeeting("Ретро");
+    const card = dialog()!;
+    expect(document.activeElement).toBe(card);
+    press(card, "y");
+    flushSync();
+    expect(menuItems()).toEqual(ANSWERS);
+    expect(lookups(backend)).toHaveLength(1);
+    await settle();
+    expect(menu()!.contains(document.activeElement)).toBe(true);
+    expect(dialog()).toBe(card);
+    press(document.activeElement!, "1");
+    await vi.advanceTimersByTimeAsync(0);
+    flushSync();
+    expect(invoke).toHaveBeenCalledWith("meeting_answer", { accountId: "a", messageId: "<m1@example.org>", answer: "accepted" });
+    expect(dialog()).toBe(card);
+    expect(document.activeElement).toBe(card);
+  });
+
+  it("closes the menu on Esc with the focus back on the meeting, or in its card, which stays open", async () => {
+    await open({ events: [INVITED()], failed: [] }, { letter: async () => LETTER });
+    await answerKey("Ретро");
+    press(document.activeElement!, "Escape");
+    flushSync();
+    expect(menu()).toBeNull();
+    expect(focusedTitle()).toBe("Ретро");
+    expect(dialog()).toBeNull();
+    await openMeeting("Ретро");
+    press(dialog()!, "y");
+    await settle();
+    press(document.activeElement!, "Escape");
+    await settle();
+    expect(menu()).toBeNull();
+    expect(document.activeElement).toBe(dialog());
+    expect(invoke).not.toHaveBeenCalled();
+    expect(heard).toEqual([]);
   });
 });
 

@@ -57,6 +57,21 @@ export async function answered(p: { account_id: string; message_id: string; answ
   (await import("./meetingAnswers.svelte")).meetingAnswers.heard(p);
 }
 
+// The core's menu of answers, drawn as the main window draws it, for a plugin's test that opens it
+// with `openAnswerMenu`. The way to take it away closes the menu too.
+export async function answerMenu(target: HTMLElement): Promise<() => void> {
+  const [{ mount, unmount }, { default: MeetingMenu }, { meetingAnswers }] = await Promise.all([
+    import("svelte"),
+    import("../components/MeetingMenu.svelte"),
+    import("./meetingAnswers.svelte"),
+  ]);
+  const shown = mount(MeetingMenu, { target });
+  return () => {
+    meetingAnswers.close();
+    void unmount(shown);
+  };
+}
+
 export const settings = (): Settings => ({
   undo_send_secs: 10,
   notify: "people",
