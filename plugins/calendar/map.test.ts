@@ -1,6 +1,6 @@
 import { afterAll, describe, expect, it } from "vitest";
 import type { CalendarOf, Event, Wall } from "./events";
-import { fittedSlot, shade, shown, shownPills, type Shown } from "./map";
+import { fittedSlot, keptTop, shade, shown, shownPills, spanTop, type Shown } from "./map";
 
 // The grid is drawn in the reader's own zone: the test takes Moscow and puts the zone back.
 const TZ = process.env.TZ;
@@ -242,23 +242,49 @@ describe("the pill of a letter", () => {
   });
 });
 
-// 9:00 to 18:00 is fitted from 8:00 to 19:00: 22 slots of half an hour.
+// 9:00 to 18:00 is fitted from 8:00 to 19:00: 22 slots of half an hour, and 8 px past each end for
+// half an hour's label of 15 px (Grid.svelte), which the library centres on its line.
 describe("the height of a slot that fits the working day into the grid", () => {
   const work = (day: [number, number], evening: [number, number]) => ({ day: { h: day[0], m: day[1] }, evening: { h: evening[0], m: evening[1] }, days: [1, 2, 3, 4, 5] });
 
-  it("fits the hour before the working day to the hour after it, in whole px, never below 24", () => {
-    expect(fittedSlot(748, work([9, 0], [18, 0]))).toBe(34);
-    expect(fittedSlot(769, work([9, 0], [18, 0]))).toBe(34);
+  it("fits the hour before the working day to the hour after it and half a label past each, in whole px, never below 24", () => {
+    expect(fittedSlot(764, work([9, 0], [18, 0]))).toBe(34);
+    expect(fittedSlot(785, work([9, 0], [18, 0]))).toBe(34);
+    expect(fittedSlot(763, work([9, 0], [18, 0]))).toBe(33);
     expect(fittedSlot(400, work([9, 0], [18, 0]))).toBe(24);
     expect(fittedSlot(0, work([9, 0], [18, 0]))).toBe(24);
   });
 
-  it("keeps within the day: a working day from 0:30 to 23:30 fits 0:00 to 24:00", () => {
+  it("opens the body with the label of the first hour whole, and fits the label of the last one in sight", () => {
+    const w = work([9, 0], [18, 0]);
+    for (let body = 22 * 24 + 16; body <= 1200; body++) {
+      const slot = fittedSlot(body, w);
+      expect(spanTop(w, slot)).toBe(16 * slot - 8);
+      expect(spanTop(w, slot) + body).toBeGreaterThanOrEqual(38 * slot + 8);
+    }
+    expect(spanTop(w, 24)).toBe(16 * 24 - 8);
+  });
+
+  it("keeps within the day: a working day from 0:30 to 23:30 fits 0:00 to 24:00, which have no labels", () => {
     expect(fittedSlot(1440, work([0, 30], [23, 30]))).toBe(30);
+    expect(spanTop(work([0, 30], [23, 30]), 30)).toBe(0);
+    expect(fittedSlot(36 * 30 + 8, work([0, 30], [17, 0]))).toBe(30);
+    expect(fittedSlot(36 * 30 + 7, work([0, 30], [17, 0]))).toBe(29);
   });
 
   it("keeps the scale for an evening at or before the start of the day", () => {
     expect(fittedSlot(900, work([9, 0], [7, 0]))).toBe(24);
+  });
+});
+
+describe("the time at the top of the grid as a slot is resized", () => {
+  it("stays under the room for half a label at the top edge, so the label there stays whole", () => {
+    expect(keptTop(20 * 34 - 8, 34, 32)).toBe(20 * 32 - 8);
+    expect(keptTop(16 * 24 - 8, 24, 34)).toBe(16 * 34 - 8);
+  });
+
+  it("never goes above midnight", () => {
+    expect(keptTop(0, 34, 24)).toBe(0);
   });
 });
 

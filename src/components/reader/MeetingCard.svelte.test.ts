@@ -229,6 +229,12 @@ function heights(whole: number) {
 const more = (t: HTMLElement) => t.querySelector<HTMLButtonElement>(".cal-d .more");
 const folded = (t: HTMLElement) => t.querySelector(".cal-d p")!.classList.contains("fade");
 
+/** The declarations of a rule of the card's own style, as written. */
+function cardRule(selector: string): string {
+  const css = /<style>([\s\S]*)<\/style>/.exec(readFileSync("src/components/reader/MeetingCard.svelte", "utf8"))![1];
+  return new RegExp(`\\n  ${selector.replace(/[.*]/g, "\\$&")} \\{([^}]*)\\}`).exec(css)?.[1] ?? "";
+}
+
 describe("the fold of the description", () => {
   afterEach(() => {
     vi.restoreAllMocks();
@@ -280,9 +286,33 @@ describe("the fold of the description", () => {
   });
 
   it("breaks a long line of the text anywhere, a link's or not, so it does not widen the card", () => {
-    const css = /<style>([\s\S]*)<\/style>/.exec(readFileSync("src/components/reader/MeetingCard.svelte", "utf8"))![1];
-    const rule = (selector: string) => new RegExp(`\\n  ${selector.replace(/[.*]/g, "\\$&")} \\{([^}]*)\\}`).exec(css)?.[1] ?? "";
-    expect([rule(".cal-d p"), rule(".cal-d a")].map((r) => r.includes("overflow-wrap: anywhere"))).toEqual([true, false]);
+    expect([cardRule(".cal-d p"), cardRule(".cal-d a")].map((r) => r.includes("overflow-wrap: anywhere"))).toEqual([true, false]);
+  });
+});
+
+// A line clamp in WebKitGTK draws a link from the end of the text right after its «…».
+describe("the fold of the description by its height", () => {
+  const faded = (t: HTMLElement) => t.querySelector(".cal-d p")!.matches(".fade.cut");
+  afterEach(() => vi.restoreAllMocks());
+
+  it("keeps three lines of the text's own height, with no line clamp", () => {
+    const fold = cardRule(".cal-d p.fade");
+    expect([fold.includes("max-height: 3lh"), fold.includes("overflow: hidden"), fold.includes("line-clamp")]).toEqual([true, true, false]);
+  });
+
+  it("fades out at the bottom a text the fold cuts, while folded", () => {
+    expect(cardRule(".cal-d p.fade.cut")).toContain("mask-image: linear-gradient(currentColor 62%, transparent)");
+    heights(90);
+    const t = draw(notice(), null);
+    expect(faded(t)).toBe(true);
+    more(t)!.click();
+    flushSync();
+    expect(faded(t)).toBe(false);
+  });
+
+  it("leaves whole a text its three lines hold", () => {
+    heights(54);
+    expect(faded(draw(notice(), null))).toBe(false);
   });
 });
 

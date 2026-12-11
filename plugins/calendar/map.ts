@@ -42,16 +42,37 @@ export const SLOT = { px: 24, seconds: 1800 };
 const secondOf = (c: Clock) => c.h * 3600 + c.m * 60;
 
 // In s from midnight: the hour before the working day to the hour after it, within the day. The
-// grid opens at `from`, and «Working hours» fits the span into the window.
+// grid opens on `from` (`spanTop`), and «Working hours» fits the span into the window.
 export const workSpan = (w: WorkTime) => ({ from: Math.max(0, secondOf(w.day) - 3600), to: Math.min(86400, secondOf(w.evening) + 3600) });
 
-// The px of a slot that fit `workSpan` into `bodyPx`, the grid's body in sight: whole px, and never
-// below the scale with the toggle off. An evening at or before the day's start keeps that scale.
+// In px: the line of an hour's label, which Grid.svelte gives the labels. It is what system-ui
+// takes at 11 px with a normal line (Noto Sans, Segoe UI), pinned so that another font keeps it.
+export const LABEL_PX = 15;
+
+// In px: the room past `workSpan` that keeps the label of its first and last hour whole, as the
+// library centres a label on its hour's line. Midnight has no label at either end of the day.
+const LABEL_ROOM = Math.ceil(LABEL_PX / 2);
+const roomAt = (s: number) => (s > 0 && s < 86400 ? LABEL_ROOM : 0);
+
+// The px of a slot that fit `workSpan` and the room for its labels into `bodyPx`, the grid's body
+// in sight: whole px, and never below the scale with the toggle off. An evening at or before the
+// day's start keeps that scale.
 export function fittedSlot(bodyPx: number, w: WorkTime): number {
   const { from, to } = workSpan(w);
   const slots = (to - from) / SLOT.seconds;
-  return slots > 0 ? Math.max(SLOT.px, Math.floor(bodyPx / slots)) : SLOT.px;
+  return slots > 0 ? Math.max(SLOT.px, Math.floor((bodyPx - roomAt(from) - roomAt(to)) / slots)) : SLOT.px;
 }
+
+// In px from midnight at `slot` px a slot: the top edge the grid opens at, the room for a label
+// above `workSpan`.
+export function spanTop(w: WorkTime, slot: number): number {
+  const { from } = workSpan(w);
+  return (from / SLOT.seconds) * slot - roomAt(from);
+}
+
+// In px from midnight: the top edge `top` at `was` px a slot, moved to `slot` px a slot. The time
+// under the room for a label keeps its place, so a label whole at the edge stays whole.
+export const keptTop = (top: number, was: number, slot: number) => Math.max(0, ((top + LABEL_ROOM) * slot) / was - LABEL_ROOM);
 
 // The title and the line under it, 12 px and 11 px at a line height of 1.3, with the padding.
 const TWO_LINES_PX = 34;

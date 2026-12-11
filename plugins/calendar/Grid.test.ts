@@ -333,40 +333,45 @@ describe("the grid while it is shown", () => {
   });
 });
 
-// 48 px an hour (map.ts). jsdom keeps the `scrollTop` the library gives, as it draws nothing.
+// 48 px an hour (map.ts). jsdom keeps the `scrollTop` the library gives, as it draws nothing. The
+// grid opens 8 px over the hour before the working day: half of an hour's label of 15 px, which the
+// library centres on its line. The library takes a time, so the px it gives are rounded here.
 describe("the working time in the grid", () => {
   const main = () => target.querySelector<HTMLElement>(".ec-main")!;
+  const top = () => Math.round(main().scrollTop);
   const workStyle = () => ["--work-from", "--work-to", "--hour"].map((p) => target.querySelector<HTMLElement>(".grid")!.style.getPropertyValue(p));
   const daysOff = (part: string) => [...target.querySelectorAll(`${part} .ec-day.off`)].map((d) => [...d.classList].find((c) => /^ec-(mon|tue|wed|thu|fri|sat|sun)$/.test(c)));
 
-  it("opens with the hour before the working day at the top, and again on the next week", async () => {
+  it("opens with the hour before the working day at the top, its label whole, and again on the next week", async () => {
     await open({ events: [], failed: [] });
-    expect(main().scrollTop).toBe(8 * 48);
+    expect(top()).toBe(8 * 48 - 8);
     main().scrollTop = 0;
     button("Вперёд").click();
     await settle();
-    expect(main().scrollTop).toBe(8 * 48);
+    expect(top()).toBe(8 * 48 - 8);
   });
 
   it("opens at midnight for a working day that starts in its first hour, and follows a change of the hours", async () => {
     const { work } = await open({ events: [], failed: [] });
     work.set("now", { day: { h: 0, m: 30 }, evening: { h: 17, m: 45 }, days: [1, 2, 3, 4, 5] });
     await settle();
-    expect(main().scrollTop).toBe(0);
+    expect(top()).toBe(0);
     expect(workStyle()).toEqual(["0.5", "17.75", "48px"]);
   });
 
   it("gives its style the working hours and the height of an hour, and marks the days off in the body and the all-day row", async () => {
     await open({ events: [], failed: [] });
     expect(workStyle()).toEqual(["9", "18", "48px"]);
+    const label = gridRules().find((r) => r.selectorText === ".grid .ec-body .ec-sidebar")?.style.getPropertyValue("line-height");
+    expect([label, target.querySelector<HTMLElement>(".grid")!.style.getPropertyValue("--label")]).toEqual(["var(--label)", "15px"]);
     expect(daysOff(".ec-body")).toEqual(["ec-sat", "ec-sun"]);
     expect(daysOff(".ec-all-day")).toEqual(["ec-sat", "ec-sun"]);
   });
 });
 
 // The grid's area `height` px high, with the library's header of `head` and a scroller of no border:
-// the body in sight is told to the grid by its observer of sizes. 800 px under 52 fit the hours from
-// 8:00 to 19:00 at 34 px a slot.
+// the body in sight is told to the grid by its observer of sizes. 816 px under 52 fit the hours from
+// 8:00 to 19:00 at 34 px a slot, with 8 px past each end for half a label.
 function sized(height: number, head = 52) {
   vi.spyOn(Element.prototype, "clientHeight", "get").mockImplementation(function (this: Element) {
     return this.classList.contains("grid") ? height : 0;
@@ -379,6 +384,7 @@ function sized(height: number, head = 52) {
 }
 
 const scroller = () => target.querySelector<HTMLElement>(".ec-main")!;
+const scrolled = () => Math.round(scroller().scrollTop);
 const slotPx = () => scroller().style.getPropertyValue("--ec-slot-height");
 const hourPx = () => target.querySelector<HTMLElement>(".grid")!.style.getPropertyValue("--hour");
 const workHours = () => button("Рабочие часы");
@@ -386,7 +392,7 @@ const workHours = () => button("Рабочие часы");
 describe("the toggle «Рабочие часы»", () => {
   it("stands in the bar before «Сегодня», not pressed, at 24 px a slot", async () => {
     await open({ events: [], failed: [] });
-    sized(800);
+    sized(816);
     await settle();
     expect([...target.querySelectorAll(".bar button")].map((b) => b.textContent)).toEqual(["Календари", "Рабочие часы", "Сегодня", "‹", "›"]);
     expect(workHours().getAttribute("aria-pressed")).toBe("false");
@@ -395,18 +401,18 @@ describe("the toggle «Рабочие часы»", () => {
 
   it("fits the hours from the one before the working day to the one after it into the body in sight, saved, and goes back to 24 px", async () => {
     const { kept } = await open({ events: [], failed: [] });
-    sized(800);
+    sized(816);
     scroller().scrollTop = 0;
     workHours().click();
     await settle();
     expect(kept.get("workHours")).toBe(true);
     expect(workHours().getAttribute("aria-pressed")).toBe("true");
-    expect([slotPx(), hourPx(), scroller().scrollTop]).toEqual(["34px", "68px", 16 * 34]);
+    expect([slotPx(), hourPx(), scrolled()]).toEqual(["34px", "68px", 16 * 34 - 8]);
     scroller().scrollTop = 0;
     workHours().click();
     await settle();
     expect(kept.get("workHours")).toBe(false);
-    expect([slotPx(), hourPx(), scroller().scrollTop]).toEqual(["24px", "48px", 16 * 24]);
+    expect([slotPx(), hourPx(), scrolled()]).toEqual(["24px", "48px", 16 * 24 - 8]);
   });
 
   it("follows the saved setting, and never goes below 24 px a slot in a low window", async () => {
@@ -433,15 +439,15 @@ describe("the toggle «Рабочие часы»", () => {
 describe("the toggle «Рабочие часы»: the window, the working time and the key", () => {
   it("fits anew when the window is resized and when the working time changes, with the hour before the working day at the top", async () => {
     const { work } = await open({ events: [], failed: [] });
-    sized(800);
+    sized(816);
     workHours().click();
     await settle();
     sized(1000);
     await settle();
-    expect([slotPx(), scroller().scrollTop]).toEqual(["43px", 16 * 43]);
+    expect([slotPx(), scrolled()]).toEqual(["42px", 16 * 42 - 8]);
     work.set("now", { day: { h: 10, m: 0 }, evening: { h: 16, m: 0 }, days: [1, 2, 3, 4, 5] });
     await settle();
-    expect([slotPx(), scroller().scrollTop]).toEqual(["59px", 18 * 59]);
+    expect([slotPx(), scrolled()]).toEqual(["58px", 18 * 58 - 8]);
   });
 
   it("draws half an hour on two lines in a slot high enough, and parts the letters its pill no longer joins", async () => {
@@ -449,7 +455,7 @@ describe("the toggle «Рабочие часы»: the window, the working time a
     await open({ events: [event("Стендап", "2026-12-09T07:00Z", "2026-12-09T07:30Z")], failed: [] }, { rows: letters });
     expect(meeting("Стендап")?.classList.contains("short")).toBe(true);
     expect(pills()).toEqual(["2 письма"]);
-    sized(800);
+    sized(816);
     workHours().click();
     await settle();
     expect(meeting("Стендап")?.classList.contains("short")).toBe(false);
@@ -476,16 +482,29 @@ describe("the toggle «Рабочие часы»: the window, the working time a
 });
 
 describe("the toggle «Рабочие часы»: a slot resized under the user", () => {
-  it("keeps the time at the top edge when the body in sight changes, as for an all-day row", async () => {
+  it("keeps the time at the top edge, the label there whole, when the body in sight changes, as for an all-day row", async () => {
     await open({ events: [], failed: [] });
-    sized(800);
+    sized(816);
     workHours().click();
     await settle();
-    expect(scroller().scrollTop).toBe(16 * 34);
-    scroller().scrollTop = 20 * 34;
-    sized(800, 92);
+    expect(scrolled()).toBe(16 * 34 - 8);
+    scroller().scrollTop = 20 * 34 - 8;
+    sized(816, 92);
     await settle();
-    expect([slotPx(), scroller().scrollTop]).toEqual(["32px", 20 * 32]);
+    expect([slotPx(), scrolled()]).toEqual(["32px", 20 * 32 - 8]);
+  });
+
+  it("opens the next week with the hour before the working day at the top, at the slot resized since", async () => {
+    await open({ events: [], failed: [] });
+    sized(816);
+    workHours().click();
+    await settle();
+    sized(1000);
+    await settle();
+    scroller().scrollTop = 0;
+    button("Вперёд").click();
+    await settle();
+    expect([slotPx(), scrolled()]).toEqual(["42px", 16 * 42 - 8]);
   });
 });
 

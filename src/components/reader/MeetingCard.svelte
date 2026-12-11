@@ -250,7 +250,7 @@
         <div class="cal-d">
           <!-- Text, never the server's HTML: its addresses become links that ask before they open.
                A link the focus comes to unfolds it: no Tab stop is on a hidden line. -->
-          <p class:fade={!descriptionOpen} bind:this={descriptionText} onfocusin={() => (descriptionOpen = true)}>
+          <p class:fade={!descriptionOpen} class:cut={clipped} bind:this={descriptionText} onfocusin={() => (descriptionOpen = true)}>
             {#each linkify(meeting.description) as part, i (i)}
               {#if part.href}<a href={part.href} onclick={(e) => { e.preventDefault(); void app.ui.openLink(part.href!); }}>{part.text}</a>{:else}{part.text}{/if}
             {/each}
@@ -457,13 +457,16 @@
     color: var(--link);
   }
 
-  /* The first lines and «Ещё» (2.1 А): the rest is a click away, not a scroll. */
+  /* The first lines and «Ещё» (2.1 А): the rest is a click away, not a scroll. The fold is by
+     height: a line clamp in WebKitGTK draws a link from the end of the text after its «…». */
   .cal-d p.fade {
+    max-height: 3lh;
     overflow: hidden;
-    display: -webkit-box;
-    line-clamp: 3;
-    -webkit-line-clamp: 3;
-    -webkit-box-orient: vertical;
+  }
+
+  /* A text the fold cuts fades out at the bottom, so it reads as going on (mockup 0.8.13). */
+  .cal-d p.fade.cut {
+    mask-image: linear-gradient(currentColor 62%, transparent);
   }
 
   .cal-d .more,

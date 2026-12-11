@@ -10,7 +10,7 @@
   import { toggleWorkHours, WORK_HOURS_KEY, workHoursOn } from "./hours";
   import { letterLabel, lettersAsked, lettersKey, onChanged, pillLabel, pillsIn, VIEW, type Letter } from "./letters";
   import { latest } from "./loader";
-  import { fittedSlot, SLOT, shown, shownPills, workSpan, type Shown } from "./map";
+  import { fittedSlot, keptTop, LABEL_PX, SLOT, shown, shownPills, spanTop, workSpan, type Shown } from "./map";
   import { across, entering, pageDate, spots, upcoming, vertical, type Dir } from "./nav";
   import { gridShown } from "./page";
   import Quiet from "./Quiet.svelte";
@@ -181,9 +181,9 @@
 
   const hours = (c: Clock) => c.h + c.m / 60;
 
-  // The hour before the working day stands at the top, but never one before midnight. The library
-  // scrolls to half a slot above `scrollTime`.
-  const scrollTime = (w: WorkTime) => workSpan(w).from + SLOT.seconds / 2;
+  // In s: the `scrollTime` that puts the top edge `top` px down at `slot` px a slot. The library
+  // scrolls to half a slot above it.
+  const scrollTime = (top: number, slot: number) => (top / slot + 0.5) * SLOT.seconds;
 
   // The header is watched as well: the all-day meetings make it taller. The room is the area's, as
   // the library's scroller is only as high as a day shorter than the window. Its border and its
@@ -504,7 +504,7 @@
       slotHeight: SLOT.px,
       slotDuration: SLOT.seconds,
       nowIndicator: true,
-      scrollTime: scrollTime(ctx.workTime()),
+      scrollTime: scrollTime(spanTop(ctx.workTime(), SLOT.px), SLOT.px),
       theme: theme(ctx.workTime()),
       dayHeaderFormat: dayHeader(ctx.lang()),
       events: [],
@@ -539,26 +539,23 @@
     options.dayHeaderFormat = dayHeader(lang);
   });
   $effect(() => {
-    options.scrollTime = scrollTime(work);
     options.theme = theme(work);
   });
-  // The library scrolls for a new `scrollTime` only, and a slot that grows or shrinks would move the
-  // hours under the user. The toggle and a changed working time bring the hour before the working day
-  // back to the top; a toggle that keeps the height in a low window does too. A slot resized for
-  // another reason (the window, an all-day row, a line of failure, the bar wrapping) keeps the time
-  // at the top edge, and the meeting the user is on stays in sight.
+  // The library scrolls for a new `scrollTime` and a new range only, and a slot that grows or shrinks
+  // would move the hours under the user. The toggle, a changed working time and a new range bring the
+  // hour before the working day back to the top; a toggle that keeps the height in a low window does
+  // too. A slot resized for another reason (the window, an all-day row, a line of failure, the bar
+  // wrapping) keeps the time at the top edge, and the meeting the user is on stays in sight. The
+  // library alone scrolls, so the scroll it makes for a new range cannot come after this one.
   let lastSlot = { px: 0, aim: "" };
   $effect(() => {
     const { from, to } = workSpan(work);
-    const aim = `${fitted} ${from} ${to}`;
+    const aim = `${fitted} ${from} ${to} ${range?.start.getTime()}`;
     const main = area.querySelector<HTMLElement>(".ec-main");
-    const top = aim === lastSlot.aim && main ? (main.scrollTop * slot) / lastSlot.px : (from / SLOT.seconds) * slot;
+    const top = aim === lastSlot.aim && main ? keptTop(main.scrollTop, lastSlot.px, slot) : spanTop(work, slot);
     lastSlot = { px: slot, aim };
     options.slotHeight = slot;
-    void tick().then(() => {
-      const now = area?.querySelector<HTMLElement>(".ec-main");
-      if (now) now.scrollTop = top;
-    });
+    options.scrollTime = scrollTime(top, slot);
   });
 </script>
 
@@ -593,6 +590,7 @@
     style:--work-from={hours(work.day)}
     style:--work-to={hours(work.evening)}
     style:--hour="{hourPx}px"
+    style:--label="{LABEL_PX}px"
     onscrollcapture={() => card && closeCard()}
   >
     <Calendar plugins={[TimeGrid]} {options}>
@@ -822,15 +820,21 @@
 
   /* The time outside the working hours is shaded (mockup 04): before and after them on a working
      day, a day off whole, in the body and in the all-day row. A day cell of the body spans 0:00 to
-     24:00, so a band ends at its hour times the height of an hour. */
+     24:00, so a band ends at its hour times the height of an hour. Near black the eye parts two
+     greys less than near white at the same OKLab ΔL (APCA): in the dark the shading goes halfway to
+     the hour lines, so it reads, and the lines and a pill on their colour stay apart from it. */
+  .grid :global(.ec-day) {
+    --shade: light-dark(var(--paper-2), color-mix(in srgb, var(--paper-2), var(--line) 50%));
+  }
+
   .grid :global(.ec-body .ec-day:not(.off)) {
     --from: calc(var(--work-from) * var(--hour));
     --to: calc(var(--work-to) * var(--hour));
-    background-image: linear-gradient(var(--paper-2) var(--from), transparent var(--from), transparent var(--to), var(--paper-2) var(--to));
+    background-image: linear-gradient(var(--shade) var(--from), transparent var(--from), transparent var(--to), var(--shade) var(--to));
   }
 
   .grid :global(.ec-day.off) {
-    background: var(--paper-2);
+    background: var(--shade);
   }
 
   /* 24 px, the height of a slot with «Working hours» off. A row that grew with the slot would take
@@ -842,6 +846,11 @@
   .grid :global(.ec-sidebar) {
     color: var(--muted);
     font-size: 11px;
+  }
+
+  /* The labels of the hours are as high as map.ts keeps room for past the working span. */
+  .grid :global(.ec-body .ec-sidebar) {
+    line-height: var(--label);
   }
 
   /* Hour lines only, and light: the half hours are not drawn. */
