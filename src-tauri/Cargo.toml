@@ -20,7 +20,7 @@ tauri-build = { version = "2.7.1", features = [] }
 base64 = "0.23.1"
 chrono = "0.4.45"
 depesha-calendar = { path = "../crates/depesha-calendar" }
-depesha-core = { version = "0.9.0", path = "../crates/depesha-core" }
+depesha-core = { version = "0.9.1", path = "../crates/depesha-core" }
 depesha-mcp = { path = "../crates/depesha-mcp" }
 keyring = "4.2.0"
 # HMAC-SHA256 for the links the app signs (`install_secret`); already in the tree with
