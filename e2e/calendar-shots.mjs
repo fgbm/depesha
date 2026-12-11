@@ -595,7 +595,7 @@ async function workTimeFrames() {
 
 const menuAt = () =>
   d.exec("const a = document.activeElement; return a?.getAttribute('role') === 'menuitemcheckbox' ? `${a.innerText.trim()} ${a.getAttribute('aria-checked')}` : null");
-const menuButton = () => textOf(".week .bar button[aria-haspopup='menu']");
+const menuButton = () => textOf(".week .bar .cals");
 const projectsShown = () => d.exec("return [...document.querySelectorAll('.week .ec-event')].some((e) => arguments[0].some((s) => e.innerText.includes(s)))", PROJECTS.meetings.map((m) => m.subject));
 
 // The rows of the page's bar, top to bottom: the texts of its title and buttons, by the middles of their boxes.

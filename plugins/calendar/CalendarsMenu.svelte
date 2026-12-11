@@ -54,7 +54,7 @@
 
 <span class="anchor">
   <button
-    class="btn"
+    class="btn cals"
     type="button"
     aria-haspopup="menu"
     aria-expanded={open}

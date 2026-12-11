@@ -366,7 +366,7 @@ export async function run() {
 
     await step("10.11.7.1", "кнопка «Календари» на странице: v открывает меню с фокусом на первом календаре; пробел на «Проекты» пишет id папки в hidden и убирает её встречу из сетки, меню остаётся открытым; второй пробел возвращает; Esc закрывает меню и возвращает фокус на встречу", async () => {
       const at = () => d.exec("const a = document.activeElement; return a?.getAttribute('role') === 'menuitemcheckbox' ? `${a.innerText.trim()} ${a.getAttribute('aria-checked')}` : null");
-      const count = () => textOf(".week .bar button[aria-haspopup='menu']");
+      const count = () => textOf(".week .bar .cals");
       await openPage();
       await d.until("the meeting of «Проекты»", () => meetingText(P), 20000);
       try {

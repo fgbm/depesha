@@ -587,7 +587,7 @@ const BOTH: Status[] = [
   { account_id: "y", kind: "yandex", state: "ready" },
 ];
 
-const calendarsButton = () => target.querySelector<HTMLButtonElement>(".bar button[aria-haspopup=menu]")!;
+const calendarsButton = () => target.querySelector<HTMLButtonElement>(".bar .cals")!;
 const calendarsList = () => target.querySelector<HTMLElement>("[role=menu]");
 const items = () => [...target.querySelectorAll<HTMLElement>("[role=menuitemcheckbox]")];
 const item = (name: string) => items().find((i) => i.textContent?.trim() === name)!;
@@ -732,12 +732,12 @@ describe("the button of the failures", () => {
   });
 
   it("lists the mailboxes and calendars that did not answer with the server's words; «Повторить» asks again with the focus on the title", async () => {
-    const { backend } = await open({ events: WEEK, failed: [down("a", "нет связи", "Семья"), down("a", "сервер календаря отказал (HTTP 403)", "Праздники"), down("b")] });
+    const { backend } = await open({ events: WEEK, failed: [down("a", "нет связи", "Семья"), down("a", "сервер календаря отказал (HTTP 403)", "Праздники"), down("b", "нет связи.")] });
     failuresButton()!.click();
     await settle();
     expect(failuresButton()?.getAttribute("aria-expanded")).toBe("true");
     const rows = [...failuresList()!.querySelectorAll(".row")];
-    expect(rows.map((r) => r.textContent?.replace(/\s+/g, " ").trim())).toEqual(["Работа Календарь «Семья» Нет связи", "Работа Календарь «Праздники» Сервер календаря отказал (HTTP 403)", "b Нет связи"]);
+    expect(rows.map((r) => r.textContent?.replace(/\s+/g, " ").trim())).toEqual(["Работа, Календарь «Семья»: Нет связи.", "Работа, Календарь «Праздники»: Сервер календаря отказал (HTTP 403).", "b: Нет связи."]);
     expect(dots(failuresList()!).slice(0, 2)).toEqual(["#3f7cc4", "#3f7cc4"]);
     expect(failuresList()!.querySelectorAll("button, [tabindex]").length).toBe(1);
     const retry = retryButton();

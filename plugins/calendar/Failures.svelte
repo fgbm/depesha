@@ -25,6 +25,7 @@
         color: calendarColor(ctx.mail.accountColor(f.account_id), 0),
         calendar: f.calendar,
         message: `${message.charAt(0).toUpperCase()}${message.slice(1)}`,
+        stop: /[.!?…]$/.test(message) ? "" : ".",
       };
     }),
   );
@@ -56,10 +57,9 @@
         {#each rows as r (r.key)}
           <div class="row">
             <div class="head">
-              <span class="dot" style:--c={r.color}></span><span class="name">{r.name}</span>
-              {#if r.calendar !== null}<span class="cal">{ctx.t(S.errorCalendar, { name: r.calendar })}</span>{/if}
+              <span class="dot" style:--c={r.color}></span><span class="name">{r.name}</span>{#if r.calendar !== null}<span class="sr">,</span> <span class="cal">{ctx.t(S.errorCalendar, { name: r.calendar })}</span>{/if}<span class="sr">: </span>
             </div>
-            <p class="msg">{r.message}</p>
+            <p class="msg">{r.message}<span class="sr">{r.stop}</span></p>
           </div>
         {/each}
       </div>
@@ -118,6 +118,20 @@
   .cal {
     color: var(--muted);
     font-weight: 400;
+  }
+
+  /* Punctuation for a screen reader, which reads the list as the description of «Повторить»: on
+     screen the layout parts the name, the calendar and the message. Out of the selection, so a
+     quote of the server's words stays as it is. */
+  .sr {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+    -webkit-user-select: none;
+    user-select: none;
   }
 
   /* Under the name, past the dot and the gap. The server's words may be quoted to a support. */
