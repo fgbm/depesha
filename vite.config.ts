@@ -18,6 +18,13 @@ export default defineConfig({
   },
   clearScreen: false,
   server: { port: 1420, strictPort: true, watch: { ignored: ["**/src-tauri/**", "**/crates/**", "**/target/**"] } },
-  build: { target: "es2022", sourcemap: false, outDir: "dist" },
+  build: {
+    target: "es2022",
+    sourcemap: false,
+    outDir: "dist",
+    // The code the app runs at start is one chunk. Without the group rolldown cuts the modules that
+    // start code shares with lazy chunks into several start files, each with its import and export glue.
+    rolldownOptions: { output: { codeSplitting: { groups: [{ name: "initial", tags: ["$initial"] }] } } },
+  },
   test: { include: ["src/**/*.test.ts", "plugins/**/*.test.ts", "e2e/**/*.test.mjs", "scripts/**/*.test.mjs"] },
 });
