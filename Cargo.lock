@@ -1040,7 +1040,7 @@ dependencies = [
 
 [[package]]
 name = "depesha"
-version = "0.9.2"
+version = "0.9.3"
 dependencies = [
  "async-imap",
  "base64 0.23.1",
@@ -1084,7 +1084,7 @@ dependencies = [
 
 [[package]]
 name = "depesha-calendar"
-version = "0.9.2"
+version = "0.9.3"
 dependencies = [
  "chrono",
  "depesha-core",
@@ -1096,7 +1096,7 @@ dependencies = [
 
 [[package]]
 name = "depesha-core"
-version = "0.9.2"
+version = "0.9.3"
 dependencies = [
  "ammonia",
  "async-imap",
@@ -1140,7 +1140,7 @@ dependencies = [
 
 [[package]]
 name = "depesha-mcp"
-version = "0.9.2"
+version = "0.9.3"
 dependencies = [
  "base64 0.23.1",
  "bytes",
