@@ -136,11 +136,11 @@ function	plugins/calendar/CalendarsSettings.test.ts::status	1
 function	plugins/calendar/CalendarsSettings.test.ts::hint	7
 function	plugins/calendar/CalendarsSettings.test.ts::type	5
 function	plugins/calendar/CalendarsSettings.test.ts::ended	10
+function	plugins/calendar/Failures.svelte::retry	4
 function	plugins/calendar/Grid.svelte::retry	5
 function	plugins/calendar/Grid.svelte::dayHeader	4
 function	plugins/calendar/Grid.svelte::theme	4
 function	plugins/calendar/Grid.svelte::measure	7
-function	plugins/calendar/Grid.svelte::name	4
 function	plugins/calendar/Grid.svelte::focusEntry	3
 function	plugins/calendar/Grid.svelte::showCalendars	4
 function	plugins/calendar/Grid.svelte::backFromCalendars	5
@@ -173,6 +173,7 @@ function	plugins/calendar/Grid.test.ts::settle	5
 function	plugins/calendar/Grid.test.ts::press	1
 function	plugins/calendar/Grid.test.ts::gridRules	8
 function	plugins/calendar/Grid.test.ts::zIndex	5
+function	plugins/calendar/Grid.test.ts::holdServers	10
 function	plugins/calendar/Grid.test.ts::workStyle	2
 function	plugins/calendar/Grid.test.ts::sized	10
 function	plugins/calendar/Grid.test.ts::ticked	1
@@ -215,6 +216,7 @@ function	plugins/calendar/events.ts::midnight	4
 function	plugins/calendar/events.ts::allDaySpan	4
 function	plugins/calendar/events.ts::same	4
 function	plugins/calendar/events.ts::eventsBetween	3
+function	plugins/calendar/events.ts::savedBetween	3
 function	plugins/calendar/events.ts::calendarStatus	3
 function	plugins/calendar/events.ts::calendarConnect	3
 function	plugins/calendar/events.ts::calendarList	3
@@ -243,6 +245,7 @@ function	plugins/calendar/letters.ts::letterLabel	1
 function	plugins/calendar/letters.ts::whole	8
 function	plugins/calendar/letters.ts::lettersAsked	4
 function	plugins/calendar/loader.test.ts::asks	10
+function	plugins/calendar/loader.test.ts::withSaved	8
 function	plugins/calendar/loader.ts::latest	41
 function	plugins/calendar/map.test.ts::wall	4
 function	plugins/calendar/map.test.ts::event	16
