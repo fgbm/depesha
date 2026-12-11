@@ -327,7 +327,8 @@ async function exchangeCalendarsFrames() {
 // the stand's own one, named «Дом», for a Yandex mailbox connected, with three calendars. The stand
 // has no Yandex, Google or CalDAV, and the fake Exchange has no letters: the page's asks of
 // `calendar_status`, `calendar_list`, `calendar_events` and `meeting_letter` are answered by
-// `answerHere`, every other command goes to the backend.
+// `answerHere`, every other command goes to the backend. `calendar_saved` answers that nothing is
+// saved: the saved meetings lack the scripted ones, and a frame must not catch them before the answer.
 const YANDEX = { id: "krylova@example.com-1", label: "Яндекс", email: "krylova@example.com", username: "alice" };
 const GMAIL = { id: "anna.krylova@example.com-1", label: "Gmail", email: "anna.krylova@example.com", username: "bob" };
 const HOME = "Дом";
@@ -398,6 +399,7 @@ const answerHere = (plan) =>
       const args = typeof init?.body === "string" ? JSON.parse(init.body) : {};
       if (cmd === "calendar_status") return plus(url, init, (all) => [...all, ...plan.status]);
       if (cmd === "calendar_list" && plan.lists[args.accountId]) return Promise.resolve(ok(plan.lists[args.accountId]));
+      if (cmd === "calendar_saved") return Promise.resolve(ok(null));
       if (cmd === "calendar_events") {
         const own = plan.events.filter((e) => e.from < args.to && e.to > args.from).map((e) => e.event);
         return plus(url, init, (span) => ({ ...span, events: [...span.events, ...own], calendars: [...span.calendars, ...plan.calendars] }));

@@ -110,6 +110,7 @@ function fakeContext(given: Given, rows: MessageRow[] = [], letter: LetterOf = a
     if (command === "calendar_status") return statuses;
     if (command === "meeting_letter") return letter(args!.uid!);
     if (command === "calendar_remove") return (remove ?? removed)(args as unknown as Parameters<RemoveOf>[0]);
+    if (command === "calendar_saved") return null;
     return { ...span, events: span.events.filter((e) => args && inRange(e, args.from, args.to)) };
   });
   const colors = new SvelteMap([["a", "#3f7cc4"]]);
@@ -218,7 +219,7 @@ const WEEK = [
 describe("the week grid", () => {
   it("asks for the meetings of the week it shows, from Monday, and names the week", async () => {
     const { backend } = await open({ events: [], failed: [] });
-    expect(backend).toHaveBeenCalledWith("calendar_events", { from: new Date(2026, 11, 7).getTime() / 1000, to: new Date(2026, 11, 14).getTime() / 1000 });
+    expect(backend).toHaveBeenCalledWith("calendar_events", { from: new Date(2026, 11, 7).getTime() / 1000, to: new Date(2026, 11, 14).getTime() / 1000, keep: true });
     expect(target.querySelector("h2")?.textContent).toBe("7 — 13 декабря");
   });
 
@@ -330,6 +331,56 @@ describe("the grid while it is shown", () => {
     expect(focusedTitle()).toBe("Ретро");
     await settle();
     expect(focusedTitle()).toBe("Ретро");
+  });
+});
+
+// The disk holds `saved` for any range asked from now on; the servers answer once `done()` is called.
+function holdServers(backend: ReturnType<typeof fakeContext>["backend"], saved: Event[]) {
+  const was = backend.getMockImplementation()!;
+  const servers = deferred<void>();
+  backend.mockImplementation(async (command, args) => {
+    if (command === "calendar_saved") return { events: saved, failed: [], calendars: [] };
+    if (command === "calendar_events") await servers.promise;
+    return was(command, args);
+  });
+  return servers;
+}
+
+const SAVED = event("Сохранённая", "2026-12-16T09:00Z", "2026-12-16T10:00Z");
+
+describe("the meetings saved on disk", () => {
+  it("are on the page of a week while its servers are asked, and the servers' answer takes their place", async () => {
+    const { backend } = await open({ events: WEEK, failed: [] });
+    const servers = holdServers(backend, [SAVED]);
+    button("Вперёд").click();
+    await settle();
+    expect([meeting("Сохранённая")?.isConnected, meeting("Разбор")]).toEqual([true, undefined]);
+    servers.done();
+    await settle();
+    expect([meeting("Сохранённая"), meeting("Разбор")?.isConnected]).toEqual([undefined, true]);
+  });
+
+  it("leave the failures shown as they are until the servers answer: the button of the failures does not blink", async () => {
+    const { backend } = await open({ events: WEEK, failed: [down("a")] });
+    const fails = failuresButton();
+    const servers = holdServers(backend, [SAVED]);
+    button("Вперёд").click();
+    await settle();
+    expect([meeting("Сохранённая")?.isConnected, failuresButton(), target.querySelector(".lines")?.textContent?.trim()]).toEqual([true, fails, "Ошибки календарей: 1"]);
+    servers.done();
+    await settle();
+    expect([meeting("Разбор")?.isConnected, failuresButton()]).toEqual([true, fails]);
+  });
+
+  it("leave the landing of the focus to the servers' answer when nothing of the week is saved", async () => {
+    const { backend } = await open({ events: WEEK, failed: [] });
+    const servers = holdServers(backend, []);
+    meeting("Планёрка")?.focus();
+    press(document.activeElement!, "PageDown");
+    await settle();
+    servers.done();
+    await settle();
+    expect(focusedTitle()).toBe("Разбор");
   });
 });
 
@@ -1607,7 +1658,7 @@ describe("the keys of the grid", () => {
     meeting("Планёрка")?.focus();
     press(document.activeElement!, "PageDown");
     await settle();
-    expect(askedLast(backend)).toEqual({ from: new Date(2026, 11, 14).getTime() / 1000, to: new Date(2026, 11, 21).getTime() / 1000 });
+    expect(askedLast(backend)).toEqual({ from: new Date(2026, 11, 14).getTime() / 1000, to: new Date(2026, 11, 21).getTime() / 1000, keep: true });
     expect(target.querySelector("h2")?.textContent).toBe("14 — 20 декабря");
     expect(focusedTitle()).toBe("Разбор");
     press(document.activeElement!, "Home");
@@ -1676,7 +1727,7 @@ describe("the bar of the page", () => {
     const { backend } = await open({ events: WEEK, failed: [] }, { width: 1000 });
     button("Вперёд").click();
     await settle();
-    expect(askedLast(backend)).toEqual({ from: new Date(2026, 11, 14).getTime() / 1000, to: new Date(2026, 11, 21).getTime() / 1000 });
+    expect(askedLast(backend)).toEqual({ from: new Date(2026, 11, 14).getTime() / 1000, to: new Date(2026, 11, 21).getTime() / 1000, keep: true });
     expect(title()).toBe("14 — 20 декабря");
   });
 
@@ -1711,7 +1762,7 @@ describe("the bar of the page", () => {
 
   it("shows one day in a page narrower than 700 px", async () => {
     const { backend } = await open({ events: [], failed: [] }, { width: 600 });
-    expect(backend).toHaveBeenCalledWith("calendar_events", { from: new Date(2026, 11, 9).getTime() / 1000, to: new Date(2026, 11, 10).getTime() / 1000 });
+    expect(backend).toHaveBeenCalledWith("calendar_events", { from: new Date(2026, 11, 9).getTime() / 1000, to: new Date(2026, 11, 10).getTime() / 1000, keep: true });
     expect(title()).toBe("Ср, 9 декабря");
   });
 });

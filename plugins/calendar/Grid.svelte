@@ -5,7 +5,7 @@
   import { rangeTitle, showsToday, stepFrom, type GridView, type Range } from "./bar";
   import CalendarsMenu from "./CalendarsMenu.svelte";
   import { beside, noticeOf } from "./card";
-  import { eventsBetween, hear, meetingLetter, onAnswered, shownId, type Event, type Span } from "./events";
+  import { eventsBetween, hear, meetingLetter, onAnswered, savedBetween, shownId, type Event, type Span } from "./events";
   import Failures from "./Failures.svelte";
   import { hiddenOf } from "./hidden";
   import { toggleWorkHours, WORK_HOURS_KEY, workHoursOn } from "./hours";
@@ -53,12 +53,14 @@
   let want: Want | null = "first";
 
   const loader = latest(
-    (from, to) => eventsBetween(ctx, from, to),
-    (answer) => {
-      span = answer;
-      void tick().then(land);
+    (from, to) => eventsBetween(ctx, from, to, true),
+    (answer, wasSaved) => {
+      // A saved answer has no failures: the ones shown stay until the servers answer.
+      span = wasSaved && span ? { ...answer, failed: span.failed } : answer;
+      void tick().then(() => land(wasSaved));
     },
     (e) => ctx.fail(e),
+    (from, to) => savedBetween(ctx, from, to),
   );
 
   // The snoozed letters and the waits for an answer, each kind only while its plugin is on.
@@ -406,14 +408,16 @@
   });
 
   // Only while the focus is still the page's, or nowhere: a user who went elsewhere keeps it there.
-  function land() {
+  function land(saved = false) {
     const w = want;
     if (!w || !range) return;
+    const list = spots(showing, range);
+    const id = w === "first" ? upcoming(list, Date.now()) : entering(list, w.edge, w.at);
+    // A saved answer with nothing to land on leaves the landing to the servers' answer.
+    if (saved && !id) return;
     want = null;
     const at = document.activeElement;
     if (at && at !== document.body && !at.contains(root) && !root.contains(at)) return;
-    const list = spots(showing, range);
-    const id = w === "first" ? upcoming(list, Date.now()) : entering(list, w.edge, w.at);
     if (id) focusEntry(id);
     else area.focus({ preventScroll: true });
   }

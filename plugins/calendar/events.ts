@@ -130,9 +130,17 @@ export function same(t: { event: Event; start: number; end: number }, at: { meet
   return t.start === at.start && t.end === at.end && t.event.title.trim() === at.meeting.title.trim();
 }
 
-/** The meetings between `from` and `to`, unix seconds, of every mailbox whose calendar is connected. */
-export function eventsBetween(ctx: PluginContext, from: number, to: number): Promise<Span> {
-  return ctx.backend<Span>("calendar_events", { from, to });
+/**
+ * The meetings between `from` and `to`, unix seconds, of every mailbox whose calendar is connected.
+ * With `keep` the backend saves the answer and gives a mailbox that failed its saved meetings: the grid's ask only.
+ */
+export function eventsBetween(ctx: PluginContext, from: number, to: number, keep = false): Promise<Span> {
+  return ctx.backend<Span>("calendar_events", keep ? { from, to, keep } : { from, to });
+}
+
+/** The meetings between `from` and `to` saved on disk from an earlier answer, at once; null when none are saved. */
+export function savedBetween(ctx: PluginContext, from: number, to: number): Promise<Span | null> {
+  return ctx.backend<Span | null>("calendar_saved", { from, to });
 }
 
 /** The mailboxes that have a calendar; allowed in a window of one letter too. */
