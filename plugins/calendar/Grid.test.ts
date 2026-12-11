@@ -508,6 +508,23 @@ describe("the toggle «Рабочие часы»: a slot resized under the user"
   });
 });
 
+describe("the toggle «Рабочие часы»: the page opened again", () => {
+  // The grid scrolls at 24 px a slot before its first measurement. A day that short fits a window
+  // this high, so a browser keeps that scroll at 0; jsdom keeps any `scrollTop`, and the test sets 0.
+  it("opens with the hour before the working day at the top once the body in sight is measured", async () => {
+    const { ctx, kept } = await open({ events: [], failed: [] });
+    kept.set("workHours", true);
+    unmount(shown!);
+    shown = mount(Grid, { target, props: { ctx, view: "timeGridWeek" } });
+    await settle();
+    expect(slotPx()).toBe("24px");
+    scroller().scrollTop = 0;
+    sized(1200);
+    await settle();
+    expect([slotPx(), scrolled()]).toEqual(["51px", 16 * 51 - 8]);
+  });
+});
+
 describe("the keys Ctrl+0 and v, only for the page in front", () => {
   it("act while the focus is in the page, or on the body or the page's area with nothing over the page", async () => {
     const { ctx } = await open({ events: WEEK, failed: [], calendars: CALENDARS });

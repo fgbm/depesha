@@ -541,15 +541,18 @@
     options.theme = theme(work);
   });
   // The library scrolls for a new `scrollTime` and a new range only, and a slot that grows or shrinks
-  // would move the hours under the user. The toggle, a changed working time and a new range bring the
-  // hour before the working day back to the top; a toggle that keeps the height in a low window does
-  // too. A slot resized for another reason (the window, an all-day row, a line of failure, the bar
-  // wrapping) keeps the time at the top edge, and the meeting the user is on stays in sight. The
-  // library alone scrolls, so the scroll it makes for a new range cannot come after this one.
+  // would move the hours under the user. The toggle, a changed working time, a new range and the body
+  // in sight measured after none (a page opened or shown again) bring the hour before the working day
+  // back to the top; a toggle that keeps the height in a low window does too. The scroll made before
+  // that measurement is at 24 px a slot, and a browser holds it above that hour when so short a day
+  // fits the window. A slot resized for another reason (the window, an all-day row, a line of failure,
+  // the bar wrapping) keeps the time at the top edge, and the meeting the user is on stays in sight.
+  // The library alone scrolls, so the scroll it makes for a new range cannot come after this one.
   let lastSlot = { px: 0, aim: "" };
+  const measured = $derived(bodyPx > 0);
   $effect(() => {
     const { from, to } = workSpan(work);
-    const aim = `${fitted} ${from} ${to} ${range?.start.getTime()}`;
+    const aim = `${fitted} ${from} ${to} ${range?.start.getTime()} ${measured}`;
     const main = area.querySelector<HTMLElement>(".ec-main");
     const top = aim === lastSlot.aim && main ? keptTop(main.scrollTop, lastSlot.px, slot) : spanTop(work, slot);
     lastSlot = { px: slot, aim };
