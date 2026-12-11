@@ -174,7 +174,9 @@ def invitation(sequence=0, hour=15, location="Переговорная 2", metho
         "END:VTIMEZONE\r\nBEGIN:VEVENT\r\nORGANIZER;CN=Анна Соколова:MAILTO:anna@example.org\r\n"
         "ATTENDEE;ROLE=REQ-PARTICIPANT;PARTSTAT=ACCEPTED;RSVP=TRUE;CN=\"Иванов, Пётр\":MAILTO:petr@example.org\r\n"
         "ATTENDEE;ROLE=OPT-PARTICIPANT;PARTSTAT=NEEDS-ACTION;RSVP=TRUE;CN=Олег Тимофеев:MAILTO:oleg@example.org\r\n"
+        # Six lines: more than the card shows folded (three) at any width, so «Ещё» stands.
         "DESCRIPTION;LANGUAGE=ru-RU:Повестка:\\nРазбор заявок\\, сверка отчётности\\; итоги.\\n"
+        "Сроки выпуска и что в него входит.\\nОткрытые вопросы поддержки.\\nРазное.\\n"
         "Подключиться: https://telemost.yandex.ru/j/12345678901234\r\n"
         "UID:%(uid)s\r\n"
         "SUMMARY;LANGUAGE=ru-RU:%(summary)sПланёрка по выпуску: сроки, заявки\r\n"
