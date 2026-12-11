@@ -1085,7 +1085,7 @@ impl Mailbox for Google {
         }
         let auth = Auth::Bearer(tokens.access_token);
         Ok(Listing {
-            server: CalDav::new(&caldav::google(&self.account.email), &auth, None)?,
+            server: CalDav::at_principal(&caldav::google(&self.account.email), &auth, None)?,
             calendars: None,
         })
     }

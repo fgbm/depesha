@@ -58,6 +58,9 @@ struct Fake {
     homes: Option<Vec<String>>,
     /// More collections the fake lists: the request path and the multistatus.
     more: Vec<(&'static str, String)>,
+    /// Answers to a `PROPFIND` that asks for one property, before `more`: the request path, the
+    /// property and the multistatus.
+    props: Vec<(&'static str, &'static str, String)>,
     /// The first answer is broken XML: an unknown entity, then the end cut off.
     garbled: bool,
     /// The first answer is a multistatus without `current-user-principal`.
@@ -206,6 +209,14 @@ fn answer(fake: &Fake, req: &Request) -> (u16, String, String) {
         && let Some((status, location)) = &fake.root
     {
         return (*status, location.clone(), none());
+    }
+    if req.method == "PROPFIND"
+        && let Some((_, _, list)) = fake
+            .props
+            .iter()
+            .find(|(at, asked, _)| *at == path && req.body.contains(asked))
+    {
+        return (207, none(), list.clone());
     }
     if req.method == "PROPFIND"
         && let Some((_, list)) = fake.more.iter().find(|(at, _)| *at == path)
@@ -373,6 +384,7 @@ async fn server(setup: impl FnOnce(&mut Fake)) -> (Shared, String) {
         principal: None,
         homes: None,
         more: Vec::new(),
+        props: Vec::new(),
         garbled: false,
         silent: false,
         report: String::new(),
@@ -909,28 +921,81 @@ async fn sends_the_bearer_token() {
     );
 }
 
-// Google's principal is a path with the address in it, sent as `google` wrote it.
+// Google's principal is the address `google` writes, sent as it is. It answers
+// `current-user-principal` in a 404 propstat (edouard-claude/penelope#409), so a session that
+// asks for it fails.
 #[tokio::test]
-async fn asks_google_at_the_principal_of_the_address() {
+async fn asks_google_for_the_home_at_the_principal_of_the_address() {
     const AT_GOOGLE: &str = "/caldav/v2/a.b%2Bc%40gmail.com/user";
+    const GOOGLE_HOME: &str = "/caldav/v2/a.b%2Bc%40gmail.com/";
+    const PRIMARY: &str = "/caldav/v2/a.b%2Bc%40gmail.com/events/";
     let (fake, origin) = server(|f| {
-        let principal = format!("<D:current-user-principal><D:href>{PRINCIPAL}</D:href></D:current-user-principal>");
-        f.more
-            .push((AT_GOOGLE, multistatus(&[response(AT_GOOGLE, &found(&principal))])));
+        let principal = propstat("404 Not Found", "<D:current-user-principal/>");
+        let home = found(&format!(
+            "<C:calendar-home-set><D:href>{GOOGLE_HOME}</D:href></C:calendar-home-set>"
+        ));
+        let primary = found(
+            r#"<D:resourcetype><D:collection/><C:calendar/></D:resourcetype><D:displayname>a.b+c@gmail.com</D:displayname><C:supported-calendar-component-set><C:comp name="VEVENT"/></C:supported-calendar-component-set>"#,
+        );
+        f.props.push((
+            AT_GOOGLE,
+            "current-user-principal",
+            multistatus(&[response(AT_GOOGLE, &principal)]),
+        ));
+        f.props
+            .push((AT_GOOGLE, "calendar-home-set", multistatus(&[response(AT_GOOGLE, &home)])));
+        f.more.push((
+            GOOGLE_HOME,
+            multistatus(&[
+                response(GOOGLE_HOME, &found("<D:resourcetype><D:collection/></D:resourcetype>")),
+                response(PRIMARY, &primary),
+            ]),
+        ));
     })
     .await;
     let path = Url::parse(&google("a.b+c@gmail.com")).unwrap().path;
     assert_eq!(path, AT_GOOGLE);
     let base = format!("{}{path}", origin.trim_end_matches('/'));
-    let mut dav = CalDav::new(&base, &Auth::Bearer("ya29.token".into()), None).unwrap();
-    assert_eq!(dav.calendars().await.unwrap(), yandex_calendars());
-    assert_eq!(paths(&fake), [AT_GOOGLE, PRINCIPAL, HOME]);
-    let fake = fake.lock().unwrap();
-    assert!(
-        fake.requests
+    let bearer = Auth::Bearer("ya29.token".into());
+    let mut dav = CalDav::at_principal(&base, &bearer, None).unwrap();
+    let primary = Calendar {
+        href: PRIMARY.into(),
+        name: "a.b+c@gmail.com".into(),
+        color: None,
+        ctag: None,
+    };
+    assert_eq!(dav.calendars().await.unwrap(), [primary]);
+    {
+        let mut fake = fake.lock().unwrap();
+        let asked: Vec<(&str, &str, Option<&str>)> = fake
+            .requests
             .iter()
-            .all(|r| r.authorization.as_deref() == Some("Bearer ya29.token"))
+            .map(|r| (r.method.as_str(), r.path.as_str(), r.depth.as_deref()))
+            .collect();
+        assert_eq!(
+            asked,
+            [("PROPFIND", AT_GOOGLE, Some("0")), ("PROPFIND", GOOGLE_HOME, Some("1"))]
+        );
+        assert!(fake.requests[0].body.contains("calendar-home-set"));
+        assert!(!fake.requests[0].body.contains("current-user-principal"));
+        assert!(
+            fake.requests
+                .iter()
+                .all(|r| r.authorization.as_deref() == Some("Bearer ya29.token"))
+        );
+        fake.requests.clear();
+    }
+
+    let e = CalDav::new(&base, &bearer, None)
+        .unwrap()
+        .calendars()
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&e, Error::Protocol(m) if m.contains("current-user-principal")),
+        "{e}"
     );
+    assert_eq!(paths(&fake), [AT_GOOGLE]);
 }
 
 const SINGLE: &str = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Yandex LLC//Yandex Calendar//EN\r\n\

@@ -74,6 +74,7 @@ pub struct Found {
 /// A session with the server under one base URL, over one connection that is opened again once it breaks.
 pub struct CalDav {
     base: Url,
+    at_principal: bool,
     pinned: Option<String>,
     authorization: String,
     bearer: bool,
@@ -109,10 +110,21 @@ impl CalDav {
         };
         Ok(Self {
             base,
+            at_principal: false,
             pinned: trusted_cert,
             authorization,
             bearer: matches!(auth, Auth::Bearer(_)),
             conn: None,
+        })
+    }
+
+    /// A session whose base URL is the user's principal, as [`google`] gives it: Google answers
+    /// `current-user-principal` there with 404 (edouard-claude/penelope#409), so only
+    /// `calendar-home-set` is asked.
+    pub fn at_principal(principal: &str, auth: &Auth, trusted_cert: Option<String>) -> Result<Self> {
+        Ok(Self {
+            at_principal: true,
+            ..Self::new(principal, auth, trusted_cert)?
         })
     }
 
@@ -339,10 +351,13 @@ impl CalDav {
         Ok((calendars, others))
     }
 
-    // The principal from the base URL, or from the well-known address (RFC 6764) when the base
-    // knows no WebDAV.
+    // The base URL of a session at the principal; else the principal the base URL names, or the
+    // well-known address (RFC 6764) when the base knows no WebDAV.
     async fn principal(&mut self) -> Result<String> {
         let base = encoded(&self.base.path);
+        if self.at_principal {
+            return Ok(base);
+        }
         let mut reply = self.call("PROPFIND", &base, "0", PRINCIPAL).await?;
         if matches!(reply.status, 404 | 405) {
             reply = self.call("PROPFIND", "/.well-known/caldav", "0", PRINCIPAL).await?;
