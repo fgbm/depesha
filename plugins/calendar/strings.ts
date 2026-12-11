@@ -6,11 +6,13 @@ export const S = {
   failed: { en: "Mailbox {name} did not answer: {message}", ru: "Ящик {name} не ответил: {message}" },
   failedCalendar: { en: "The calendar “{calendar}” of {name} did not answer: {message}", ru: "Календарь «{calendar}» ящика {name} не ответил: {message}" },
   retry: { en: "Retry", ru: "Повторить" },
+  workHours: { en: "Working hours", ru: "Рабочие часы" },
 };
 
-// The menu «Calendars» of the bar (decision 1.1 А of 04-week-of-use.html): how many calendars it
-// hides, and the kind of a mailbox.
+// The menu «Calendars» of the bar (decision 1.1 А of 04-week-of-use.html): its name, how many
+// calendars it hides, and the kind of a mailbox.
 export const MENU = {
+  name: { en: "Calendars", ru: "Календари" },
   hidden: {
     en: { other: "{n} hidden" },
     ru: { one: "скрыт {n}", few: "скрыто {n}", many: "скрыто {n}", other: "скрыто {n}" },

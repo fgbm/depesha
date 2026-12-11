@@ -1,6 +1,5 @@
 import type { MeetingAt, PluginContext } from "@depesha/plugin-api";
-import { same, type Event } from "./events";
-import { instant } from "./map";
+import { instant, same, type Event } from "./events";
 
 // The note's strings load with the note, not with the app or the page.
 export const NOTE = {

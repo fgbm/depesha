@@ -1,4 +1,4 @@
-import type { Answer, Meeting, PluginContext } from "@depesha/plugin-api";
+import { instant as wallInstant, type Answer, type Meeting, type PluginContext } from "@depesha/plugin-api";
 
 // The types mirror depesha_calendar::Event and src-tauri/src/calendar.rs, and Wall and Party
 // mirror depesha_core::calendar: the plugin API does not carry them.
@@ -103,6 +103,25 @@ export const shownId = (e: Event) => `${e.account_id}:${e.id}`;
 // The meeting of a grid's card names the event it was made of, by `shownId`: the card acts on that
 // event, not on another copy `same()` would match.
 export const gridEvent = new WeakMap<Meeting, string>();
+
+// In ms, as the core's card places a wall: by its zone, else its offset, else the reader's clock. So
+// the card and the grid agree on Exchange's walls in UTC, CalDAV's in a zone and floating ones. A
+// wall that is there always gives an instant.
+export const instant = (w: Wall) => wallInstant(w) ?? 0;
+
+export const midnight = (ms: number, days = 0) => {
+  const d = new Date(ms);
+  return new Date(d.getFullYear(), d.getMonth(), d.getDate() + days).getTime();
+};
+
+const nearestMidnight = (ms: number) => (ms - midnight(ms) <= midnight(ms, 1) - ms ? midnight(ms) : midnight(ms, 1));
+
+// The local midnights an all-day meeting runs between, `end` the first after it: the ones nearest
+// to its ends, as Exchange gives the midnights of the mailbox's own zone.
+export function allDaySpan(e: Event): { start: number; end: number } {
+  const start = nearestMidnight(instant(e.start));
+  return { start, end: Math.max(nearestMidnight(instant(e.end)), midnight(start, 1)) };
+}
 
 // The calendar holds the meeting of a card too. A meeting without a UID on either side is known by
 // its time and name. Times in unix seconds.

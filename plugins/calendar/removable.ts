@@ -1,6 +1,6 @@
 import { instant, type Meeting, type MeetingCardAt, type Notice, type PluginContext, type Rendered, type Wall } from "@depesha/plugin-api";
 import { SvelteMap, SvelteSet } from "svelte/reactivity";
-import { eventsBetween, gridEvent, same, shownId, type Event } from "./events";
+import { allDaySpan, eventsBetween, gridEvent, same, shownId, type Event } from "./events";
 import RemoveShell from "./RemoveShell.svelte";
 import { ready } from "./status.svelte";
 
@@ -38,9 +38,8 @@ function look(ctx: PluginContext, key: string, round: number, accountId: string,
   const start = seconds(instant(meeting.start));
   const end = meeting.end ? seconds(instant(meeting.end)) : meeting.all_day ? start + 86400 : start;
   const day = dayOf(meeting.start);
-  // map.ts, with the grid's day of a whole-day meeting, loads with the first card, not with the app.
-  Promise.all([eventsBetween(ctx, start, Math.max(end, start + 60)), import("./map")]).then(
-    ([span, { allDaySpan }]) => {
+  eventsBetween(ctx, start, Math.max(end, start + 60)).then(
+    (span) => {
       if ((rounds.get(key) ?? 0) !== round) return;
       const mine = (e: Event) => {
         if (own) return shownId(e) === own;

@@ -7,7 +7,6 @@
   import { hiddenCount, isHidden, toggleCalendar } from "./hidden";
   import { calendarColor } from "./map";
   import { CALENDARS_KEY } from "./page";
-  import { SHELL } from "./shell";
   import { ready } from "./status.svelte";
   import { MENU } from "./strings";
 
@@ -60,11 +59,11 @@
     aria-haspopup="menu"
     aria-expanded={open}
     aria-disabled={!groups.length}
-    title={ctx.keyTitle(ctx.t(SHELL.menu), CALENDARS_KEY)}
+    title={ctx.keyTitle(ctx.t(MENU.name), CALENDARS_KEY)}
     onclick={() => (open ? (open = false) : show())}
   >
     <!-- The leading space parts the name and the count when read: the flex gap parts them on screen only. -->
-    {ctx.t(SHELL.menu)}{#if hidden}<span class="cnt">{` · ${ctx.plural(hidden, MENU.hidden)}`}</span>{/if}<ChevronDown size={14} />
+    {ctx.t(MENU.name)}{#if hidden}<span class="cnt">{` · ${ctx.plural(hidden, MENU.hidden)}`}</span>{/if}<ChevronDown size={14} />
   </button>
   <Popover bind:open>
     {#each groups as g, n (g.id)}

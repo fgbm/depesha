@@ -16,7 +16,6 @@
   import Quiet from "./Quiet.svelte";
   import { gone, isGone, removable } from "./removable";
   import { removeMeeting } from "./remove";
-  import { SHELL } from "./shell";
   import { ready } from "./status.svelte";
   import { S } from "./strings";
 
@@ -565,7 +564,7 @@
   <div class="bar" data-tauri-drag-region>
     <h2 bind:this={heading} tabindex="-1" aria-live="polite" data-tauri-drag-region>{range ? rangeTitle(range, ctx.lang()) : ""}</h2>
     <CalendarsMenu bind:this={calendarsMenu} {ctx} calendars={span?.calendars ?? []} onlost={backFromCalendars} />
-    <button class="btn" type="button" aria-pressed={fitted} title={ctx.keyTitle(ctx.t(SHELL.workHours), WORK_HOURS_KEY)} onclick={() => toggleWorkHours(ctx)}>{ctx.t(SHELL.workHours)}</button>
+    <button class="btn" type="button" aria-pressed={fitted} title={ctx.keyTitle(ctx.t(S.workHours), WORK_HOURS_KEY)} onclick={() => toggleWorkHours(ctx)}>{ctx.t(S.workHours)}</button>
     <!-- Not `disabled`: a disabled button drops the focus to the body. -->
     <button class="btn" type="button" title="{ctx.t(S.today)} (Home)" aria-disabled={!range || showsToday(range)} onclick={() => range && !showsToday(range) && (options.date = new Date())}>{ctx.t(S.today)}</button>
     <button class="btn" type="button" aria-label={ctx.t(S.back)} title="{ctx.t(S.back)} (PageUp)" disabled={!range} onclick={() => range && (options.date = stepFrom(range, -1))}>‹</button>

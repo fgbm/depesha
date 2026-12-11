@@ -1,5 +1,5 @@
-import { instant as wallInstant, type Clock, type Lang, type WorkTime } from "@depesha/plugin-api";
-import { shownId, type CalendarOf, type Event, type Wall } from "./events";
+import type { Clock, Lang, WorkTime } from "@depesha/plugin-api";
+import { allDaySpan, instant, midnight, shownId, type CalendarOf, type Event } from "./events";
 
 // An event as EventCalendar takes it (`EventInput`). `sub` is the muted second line: the time and the
 // place, or only the start after the title of a meeting too short for two lines. `level` is the step a
@@ -22,18 +22,6 @@ interface Timed {
   start: number;
   end: number;
 }
-
-// In ms, as the core's card places a wall: by its zone, else its offset, else the reader's clock. So
-// the card and the grid agree on Exchange's walls in UTC, CalDAV's in a zone and floating ones. A
-// wall that is there always gives an instant.
-export const instant = (w: Wall) => wallInstant(w) ?? 0;
-
-const midnight = (ms: number, days = 0) => {
-  const d = new Date(ms);
-  return new Date(d.getFullYear(), d.getMonth(), d.getDate() + days).getTime();
-};
-
-const nearestMidnight = (ms: number) => (ms - midnight(ms) <= midnight(ms, 1) - ms ? midnight(ms) : midnight(ms, 1));
 
 // The grid's scale, given to the library as `slotHeight` px per `slotDuration` s. `px` is the
 // height with «Working hours» off; on, a slot is as high as `fittedSlot` gives.
@@ -121,13 +109,6 @@ export function shade(color: string, index: number): string {
 
 // The grid, the menu «Calendars» and the settings paint a calendar alike.
 export const calendarColor = (accountColor: string, index: number) => shade(safeColor(accountColor), index);
-
-// The local midnights an all-day meeting runs between, `end` the first after it: the ones nearest
-// to its ends, as Exchange gives the midnights of the mailbox's own zone.
-export function allDaySpan(e: Event): { start: number; end: number } {
-  const start = nearestMidnight(instant(e.start));
-  return { start, end: Math.max(nearestMidnight(instant(e.end)), midnight(start, 1)) };
-}
 
 // The part of a meeting in the day it starts on, where it is grouped and measured.
 const dayEnd = (t: Timed) => Math.min(t.end, midnight(t.start, 1));
