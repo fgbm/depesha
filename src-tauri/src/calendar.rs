@@ -16,7 +16,7 @@ use depesha_core::mail::Conn;
 use depesha_core::oauth::{self, Access, OAuthClient};
 use depesha_core::store::Store;
 use depesha_core::{Error, ErrorKind, Say, mailbox_tag};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::config::Settings;
@@ -226,12 +226,17 @@ pub struct Failed {
     pub error: CmdError,
 }
 
-/// The meetings between `from` and `to` (unix seconds) of every mailbox with a calendar.
-pub async fn events(state: &Arc<AppState>, from: i64, to: i64) -> CmdResult<Span> {
+/// The meetings between `from` and `to` (unix seconds) of every mailbox with a calendar. With
+/// `keep`, the asks of the grid, the cache stands in for what did not answer and keeps what did.
+pub async fn events(state: &Arc<AppState>, from: i64, to: i64, keep: bool) -> CmdResult<Span> {
     let (from, to) = window(from, to)?;
     let (mailboxes, begun) = sources(state).await;
+    let asked: Vec<String> = mailboxes.iter().map(|m| m.id().to_owned()).collect();
     let (mut span, refused_changed) = ask_all(&state.calendar, mailboxes, &begun, from, to, |_| true).await;
     tell_refused(state, refused_changed);
+    if keep {
+        span = with_saved(state, span, asked, (from.timestamp(), to.timestamp())).await?;
+    }
     cancel_by_letters(&state.store, &mut span.events).await;
     Ok(span)
 }
@@ -334,6 +339,333 @@ fn letter_of(e: &Event, cancelled: &HashMap<String, HashMap<String, u32>>) -> Op
     cancelled.get(&e.account_id)?.get(e.uid.as_ref()?).copied()
 }
 
+// A meeting whose moment cannot be told comes last.
+fn sort(events: &mut [Event]) {
+    events.sort_by_cached_key(|e| {
+        let at = instant(&e.start).map_or((true, 0), |t| (false, t));
+        (at, e.account_id.clone(), e.id.clone())
+    });
+}
+
+/// The meetings between `from` and `to` (unix seconds) as the servers of the mailboxes last gave
+/// them, for the page to show before they answer; none when no mailbox has the period saved.
+pub async fn saved(state: &Arc<AppState>, from: i64, to: i64) -> CmdResult<Option<Span>> {
+    let (from, to) = window(from, to)?;
+    let period = (from.timestamp(), to.timestamp());
+    // `sources` is not used: it reads the keyring, too slow for a page shown at once.
+    let ids: Vec<String> = state
+        .accounts()
+        .into_iter()
+        .filter(|a| kind(a).is_some())
+        .map(|a| a.id)
+        .collect();
+    let store = state.store.clone();
+    let asked = ids.clone();
+    let joined = tokio::task::spawn_blocking(move || saved_rows(&store, &asked, period)).await;
+    let mut rows = match joined {
+        Ok(Some(rows)) if !rows.is_empty() => rows,
+        Ok(_) => return Ok(None),
+        Err(e) if e.is_panic() => std::panic::resume_unwind(e.into_panic()),
+        // Nothing aborts the task: one that went away went with the runtime.
+        Err(_) => return Ok(None),
+    };
+    let settings = state.settings();
+    let mut span = Span {
+        events: Vec::new(),
+        failed: Vec::new(),
+        calendars: Vec::new(),
+    };
+    for id in &ids {
+        let Some(row) = rows.remove(id) else {
+            continue;
+        };
+        let hides = hidden(&settings, id);
+        span.events
+            .extend(row.events.into_iter().filter(|e| shown(e, period, Some(&hides))));
+        span.calendars.extend(row.calendars);
+    }
+    sort(&mut span.events);
+    cancel_by_letters(&state.store, &mut span.events).await;
+    Ok(Some(span))
+}
+
+// A mailbox's window as the cache keeps it: its meetings as its server gave them, before any
+// letter cancels one, and its calendars, hidden ones too.
+#[derive(Debug, Clone, Default, PartialEq)]
+struct Saved {
+    events: Vec<Event>,
+    calendars: Vec<CalendarOf>,
+}
+
+// The text of a saved window. `Event` leaves `sequence` out of serde, as the plugin is not sent
+// it, so it is kept beside the meeting.
+#[derive(Serialize, Deserialize)]
+struct Body {
+    events: Vec<Kept>,
+    calendars: Vec<Listed>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Kept {
+    event: Event,
+    sequence: Option<u32>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Listed {
+    href: String,
+    name: String,
+}
+
+fn body_of(row: Saved) -> serde_json::Result<String> {
+    let body = Body {
+        events: row
+            .events
+            .into_iter()
+            .map(|event| Kept {
+                sequence: event.sequence,
+                event,
+            })
+            .collect(),
+        calendars: row
+            .calendars
+            .into_iter()
+            .map(|c| Listed {
+                href: c.href,
+                name: c.name,
+            })
+            .collect(),
+    };
+    serde_json::to_string(&body)
+}
+
+fn saved_of(account_id: &str, text: &str) -> serde_json::Result<Saved> {
+    let body: Body = serde_json::from_str(text)?;
+    Ok(Saved {
+        events: body
+            .events
+            .into_iter()
+            .map(|kept| Event {
+                sequence: kept.sequence,
+                ..kept.event
+            })
+            .collect(),
+        calendars: body
+            .calendars
+            .into_iter()
+            .map(|c| CalendarOf {
+                account_id: account_id.to_owned(),
+                href: c.href,
+                name: c.name,
+            })
+            .collect(),
+    })
+}
+
+// The newest saved window of each mailbox of `ids` that covers `period`. A body that does not
+// parse is no window. None when the cache could not be read.
+fn saved_rows(store: &Store, ids: &[String], (from, to): (i64, i64)) -> Option<HashMap<String, Saved>> {
+    let mut rows = HashMap::new();
+    for id in ids {
+        let text = match store.calendar_window(id, from, to) {
+            Ok(Some(text)) => text,
+            Ok(None) => continue,
+            Err(e) => {
+                tracing::debug!(
+                    account = %mailbox_tag(id),
+                    kind = e.kind().as_str(),
+                    tag = e.tag(),
+                    "calendar: the saved meetings were not read"
+                );
+                return None;
+            }
+        };
+        match saved_of(id, &text) {
+            Ok(row) => {
+                rows.insert(id.clone(), row);
+            }
+            Err(_) => tracing::debug!(account = %mailbox_tag(id), "calendar: the saved meetings do not parse"),
+        }
+    }
+    Some(rows)
+}
+
+// A saved meeting shows in the periods it touches. One whose moment cannot be told shows: its
+// server gave it for the period saved.
+fn within(e: &Event, (from, to): (i64, i64)) -> bool {
+    instant(&e.end).is_none_or(|end| end > from) && instant(&e.start).is_none_or(|start| start < to)
+}
+
+fn shown(e: &Event, period: (i64, i64), hidden: Option<&HashSet<String>>) -> bool {
+    let hides = |href: &String| hidden.is_some_and(|h| h.contains(href));
+    within(e, period) && !e.calendar.as_ref().is_some_and(hides)
+}
+
+// What the cache keeps stands in for what did not answer: a mailbox that failed as a whole shows
+// its saved window, and a calendar that failed in a mailbox that answered keeps its saved
+// meetings. `saved` and `hidden`, the hrefs hidden now, are by account id. Returns the windows to
+// save of the mailboxes of `asked` that answered.
+fn merge(
+    span: &mut Span,
+    asked: &[String],
+    saved: &HashMap<String, Saved>,
+    period: (i64, i64),
+    hidden: &HashMap<String, HashSet<String>>,
+) -> Vec<(String, Saved)> {
+    let mut answered = Vec::new();
+    for id in asked {
+        let row = saved.get(id);
+        if span.failed.iter().any(|f| f.account_id == *id && f.href.is_none()) {
+            if let Some(row) = row {
+                let hides = hidden.get(id);
+                span.events
+                    .extend(row.events.iter().filter(|e| shown(e, period, hides)).cloned());
+                span.calendars.extend(row.calendars.iter().cloned());
+            }
+            continue;
+        }
+        let failed: HashSet<&str> = span
+            .failed
+            .iter()
+            .filter(|f| f.account_id == *id)
+            .filter_map(|f| f.href.as_deref())
+            .collect();
+        // Saved, such a window would claim the failed calendars empty and, being the newest,
+        // hide the older windows that hold them.
+        if row.is_none() && !failed.is_empty() {
+            continue;
+        }
+        let kept: Vec<Event> = row
+            .into_iter()
+            .flat_map(|r| &r.events)
+            .filter(|e| within(e, period) && e.calendar.as_deref().is_some_and(|c| failed.contains(c)))
+            .cloned()
+            .collect();
+        let mut events: Vec<Event> = span.events.iter().filter(|e| e.account_id == *id).cloned().collect();
+        events.extend(kept.iter().cloned());
+        let calendars = span.calendars.iter().filter(|c| c.account_id == *id).cloned().collect();
+        span.events.extend(kept);
+        answered.push((id.clone(), Saved { events, calendars }));
+    }
+    answered
+}
+
+// Read and written before any letter cancels a meeting: the cache keeps the servers' own flags.
+// A failure of the cache leaves `span` as the servers gave it.
+async fn with_saved(state: &Arc<AppState>, span: Span, asked: Vec<String>, period: (i64, i64)) -> CmdResult<Span> {
+    let settings = state.settings();
+    let hidden_now: HashMap<String, HashSet<String>> =
+        asked.iter().map(|id| (id.clone(), hidden(&settings, id))).collect();
+    let state = state.clone();
+    let joined = tokio::task::spawn_blocking(move || {
+        let mut span = span;
+        let Some(rows) = saved_rows(&state.store, &asked, period) else {
+            return span;
+        };
+        let answered = merge(&mut span, &asked, &rows, period, &hidden_now);
+        sort(&mut span.events);
+        let now = Utc::now().timestamp();
+        for (account_id, row) in answered {
+            keep(&state.store, &account_id, period, now, row);
+        }
+        // A mailbox removed while it was asked: its removal cleared the cache before the settings.
+        let ids: Vec<String> = state.accounts().into_iter().map(|a| a.id).collect();
+        let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
+        if let Err(e) = state.store.keep_calendar_windows_of(&ids) {
+            tracing::debug!(
+                kind = e.kind().as_str(),
+                tag = e.tag(),
+                "calendar: the saved meetings of removed mailboxes were not dropped"
+            );
+        }
+        span
+    })
+    .await;
+    match joined {
+        Ok(span) => Ok(span),
+        Err(e) if e.is_panic() => std::panic::resume_unwind(e.into_panic()),
+        // Nothing aborts the task: one that went away went with the runtime.
+        Err(_) => Err(Error::Closed.into()),
+    }
+}
+
+fn keep(store: &Store, account_id: &str, (from, to): (i64, i64), now: i64, row: Saved) {
+    let Ok(body) = body_of(row) else {
+        tracing::debug!(account = %mailbox_tag(account_id), "calendar: the meetings were not written out");
+        return;
+    };
+    if let Err(e) = store.save_calendar_window(account_id, from, to, now, &body) {
+        tracing::debug!(
+            account = %mailbox_tag(account_id),
+            kind = e.kind().as_str(),
+            tag = e.tag(),
+            "calendar: the meetings were not saved"
+        );
+    }
+}
+
+// The meeting a removal took off its server, with the `SEQUENCE` of the letter that cancels it,
+// as `cancelled_by` takes it.
+#[derive(Debug, Clone, PartialEq)]
+struct Cut {
+    event: Event,
+    letter: Option<u32>,
+}
+
+// The saved meetings a removal took with it, as its server cut them: the meeting `id`, and the
+// meetings of its UID in its calendar that the rule of the listing holds cancelled. A series
+// keeps its live occurrences, and a copy in another calendar stays. `cut` is none when the
+// meeting was gone already. True when `row` changed.
+fn drop_meeting(row: &mut Saved, id: &str, cut: Option<&Cut>) -> bool {
+    let with_it = |e: &Event| {
+        cut.is_some_and(|cut| {
+            cut.event.uid.is_some()
+                && e.uid == cut.event.uid
+                && e.calendar == cut.event.calendar
+                && cancelled_by(e, cut.letter).is_some()
+        })
+    };
+    let before = row.events.len();
+    row.events.retain(|e| e.id != id && !with_it(e));
+    row.events.len() < before
+}
+
+// A removed meeting leaves every saved window of its mailbox, so a page shown from the cache does
+// not bring it back. The windows keep their time.
+async fn forget_saved(store: &Arc<Store>, account_id: &str, id: &str, cut: Option<Cut>) {
+    let store = store.clone();
+    let (account_id, id) = (account_id.to_owned(), id.to_owned());
+    let joined = tokio::task::spawn_blocking(move || {
+        let tag = mailbox_tag(&account_id);
+        // A body that does not parse is never shown, so it is left as it is.
+        let rewritten = store.rewrite_calendar_windows(&account_id, |text| {
+            let mut row = saved_of(&account_id, text).ok()?;
+            if !drop_meeting(&mut row, &id, cut.as_ref()) {
+                return None;
+            }
+            let body = body_of(row);
+            if body.is_err() {
+                tracing::debug!(account = %tag, "calendar: the meetings were not written out");
+            }
+            body.ok()
+        });
+        if let Err(e) = rewritten {
+            tracing::debug!(
+                account = %tag,
+                kind = e.kind().as_str(),
+                tag = e.tag(),
+                "calendar: the removed meeting stays saved"
+            );
+        }
+    })
+    .await;
+    if let Err(e) = joined
+        && e.is_panic()
+    {
+        std::panic::resume_unwind(e.into_panic());
+    }
+}
+
 // The plugin reads the marks of refused logins through `status` and hears of a change here, once
 // the lock of the marks is released. A mark that changed nothing tells nothing, so the plugin's
 // asks that follow cannot loop.
@@ -420,7 +752,8 @@ pub async fn remove(state: &Arc<AppState>, account_id: &str, id: &str, version: 
         .calendar
         .note_login(account_id, &begun, failed, source.renews_login());
     tell_refused(state, refused_changed);
-    answer?;
+    let cut = answer?.removed;
+    forget_saved(&state.store, account_id, id, cut).await;
     // To every window: a removal from a letter's window refreshes the grid of the main one. A
     // meeting found gone already is told too, as the grid still shows it.
     state.emit("calendar-removed", serde_json::json!({}));
@@ -654,6 +987,7 @@ struct Answer {
     failed: Vec<(Calendar, Error)>,
     // Hidden ones too, in the server's order.
     calendars: Vec<Calendar>,
+    removed: Option<Cut>,
 }
 
 // A failure of the network, a server that asks to wait, or a failure only the user can fix (a
@@ -978,13 +1312,15 @@ impl<S> Listing<S> {
         S: Server,
     {
         let calendars = self.listed(matches!(ask, Ask::Calendars), now).await?;
+        let mut answer = Answer::default();
         if let Ask::Remove { id, version, store } = ask
             && let Some(found) = self.server.find(&calendars, id, version, account_id, me).await?
         {
-            let letter = letter_about(store, S::event(&found)).await;
+            let event = S::event(&found).clone();
+            let letter = letter_about(store, &event).await;
             self.server.remove(found, letter).await?;
+            answer.removed = Some(Cut { event, letter });
         }
-        let mut answer = Answer::default();
         if let Ask::Events { from, to } = ask {
             let mut answered = 0_usize;
             // One after another: the session has one connection.
@@ -1175,11 +1511,7 @@ async fn ask_all<M: Mailbox>(
             }),
         }
     }
-    // A meeting whose moment cannot be told comes last.
-    span.events.sort_by_cached_key(|e| {
-        let at = instant(&e.start).map_or((true, 0), |t| (false, t));
-        (at, e.account_id.clone(), e.id.clone())
-    });
+    sort(&mut span.events);
     (span, refused_changed)
 }
 
@@ -1475,6 +1807,348 @@ mod tests {
 
     fn uids(list: &[&str]) -> HashSet<String> {
         list.iter().map(|&uid| uid.to_owned()).collect()
+    }
+
+    fn in_calendar(e: Event, href: &str) -> Event {
+        Event {
+            calendar: Some(href.into()),
+            ..e
+        }
+    }
+
+    fn on_day(mut e: Event, day: u32) -> Event {
+        e.start.day = day;
+        e.end.day = day;
+        e
+    }
+
+    fn calendar_of(account_id: &str, href: &str) -> CalendarOf {
+        CalendarOf {
+            account_id: account_id.into(),
+            href: href.into(),
+            name: href.into(),
+        }
+    }
+
+    // The mailbox as a whole did not answer when `href` is none.
+    fn down(account_id: &str, href: Option<&str>) -> Failed {
+        Failed {
+            account_id: account_id.into(),
+            calendar: href.map(str::to_owned),
+            href: href.map(str::to_owned),
+            error: CmdError::new(ErrorKind::Network, "down"),
+        }
+    }
+
+    fn fresh(events: Vec<Event>, failed: Vec<Failed>, calendars: Vec<CalendarOf>) -> Span {
+        Span {
+            events,
+            failed,
+            calendars,
+        }
+    }
+
+    // From midnight of December `first`, 2026 to midnight of December `second`, UTC.
+    fn days(first: u32, second: u32) -> (i64, i64) {
+        let midnight = |day| Utc.with_ymd_and_hms(2026, 12, day, 0, 0, 0).unwrap().timestamp();
+        (midnight(first), midnight(second))
+    }
+
+    fn ids_of(events: &[Event]) -> Vec<&str> {
+        events.iter().map(|e| e.id.as_str()).collect()
+    }
+
+    fn asked(ids: &[&str]) -> Vec<String> {
+        ids.iter().map(|&id| id.to_owned()).collect()
+    }
+
+    fn saved_by(rows: Vec<(&str, Saved)>) -> HashMap<String, Saved> {
+        rows.into_iter().map(|(id, row)| (id.to_owned(), row)).collect()
+    }
+
+    #[test]
+    fn a_mailbox_that_answered_replaces_its_saved_meetings() {
+        let saved = saved_by(vec![(
+            "a",
+            Saved {
+                events: vec![
+                    in_calendar(meeting("a", "kept", 9), "cal"),
+                    in_calendar(meeting("a", "gone", 11), "cal"),
+                ],
+                calendars: vec![calendar_of("a", "cal")],
+            },
+        )]);
+        let mut span = fresh(
+            vec![in_calendar(meeting("a", "kept", 9), "cal")],
+            Vec::new(),
+            vec![calendar_of("a", "cal")],
+        );
+        let rows = merge(&mut span, &asked(&["a"]), &saved, days(9, 10), &HashMap::new());
+        assert_eq!(ids_of(&span.events), ["kept"], "a meeting gone on the server is gone");
+        assert_eq!(
+            rows,
+            [(
+                "a".to_owned(),
+                Saved {
+                    events: span.events.clone(),
+                    calendars: span.calendars.clone(),
+                }
+            )]
+        );
+    }
+
+    #[test]
+    fn a_mailbox_failed_as_a_whole_shows_its_saved_meetings_and_stays_failed() {
+        let saved = saved_by(vec![(
+            "a",
+            Saved {
+                events: vec![in_calendar(meeting("a", "old", 9), "cal")],
+                calendars: vec![calendar_of("a", "cal")],
+            },
+        )]);
+        let mut span = fresh(
+            vec![meeting("b", "new", 10)],
+            vec![down("a", None)],
+            vec![calendar_of("b", "other")],
+        );
+        let rows = merge(&mut span, &asked(&["a", "b"]), &saved, days(9, 10), &HashMap::new());
+        assert_eq!(ids_of(&span.events), ["new", "old"]);
+        assert_eq!(span.calendars, [calendar_of("b", "other"), calendar_of("a", "cal")]);
+        assert_eq!(
+            span.failed.iter().map(|f| f.account_id.as_str()).collect::<Vec<_>>(),
+            ["a"],
+            "the mailbox still did not answer"
+        );
+        assert_eq!(
+            rows.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>(),
+            ["b"],
+            "nothing is saved for a mailbox that did not answer"
+        );
+    }
+
+    #[test]
+    fn a_failed_calendar_keeps_its_saved_meetings_while_the_others_are_fresh() {
+        let calendars = vec![calendar_of("a", "/work/"), calendar_of("a", "/home/")];
+        let saved = saved_by(vec![(
+            "a",
+            Saved {
+                events: vec![
+                    in_calendar(meeting("a", "old-work", 9), "/work/"),
+                    in_calendar(meeting("a", "old-home", 10), "/home/"),
+                ],
+                calendars: calendars.clone(),
+            },
+        )]);
+        let mut span = fresh(
+            vec![in_calendar(meeting("a", "new-work", 11), "/work/")],
+            vec![down("a", Some("/home/"))],
+            calendars,
+        );
+        let rows = merge(&mut span, &asked(&["a"]), &saved, days(9, 10), &HashMap::new());
+        assert_eq!(ids_of(&span.events), ["new-work", "old-home"]);
+        assert_eq!(span.failed.len(), 1);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(ids_of(&rows[0].1.events), ["new-work", "old-home"]);
+    }
+
+    #[test]
+    fn saved_meetings_outside_the_period_are_not_shown() {
+        let week = |account_id: &str| Saved {
+            events: vec![
+                in_calendar(meeting(account_id, "ninth", 9), "cal"),
+                in_calendar(on_day(meeting(account_id, "tenth", 9), 10), "cal"),
+            ],
+            calendars: vec![calendar_of(account_id, "cal")],
+        };
+        let saved = saved_by(vec![("a", week("a")), ("b", week("b"))]);
+        let mut span = fresh(
+            Vec::new(),
+            vec![down("a", None), down("b", Some("cal"))],
+            vec![calendar_of("b", "cal")],
+        );
+        let rows = merge(&mut span, &asked(&["a", "b"]), &saved, days(9, 10), &HashMap::new());
+        assert_eq!(ids_of(&span.events), ["ninth", "ninth"]);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(
+            ids_of(&rows[0].1.events),
+            ["ninth"],
+            "the day saved holds its own meetings"
+        );
+    }
+
+    #[test]
+    fn saved_meetings_of_a_calendar_hidden_now_are_not_shown() {
+        let saved = saved_by(vec![(
+            "a",
+            Saved {
+                events: vec![
+                    in_calendar(meeting("a", "work", 9), "/work/"),
+                    in_calendar(meeting("a", "home", 10), "/home/"),
+                    meeting("a", "nowhere", 11),
+                ],
+                calendars: vec![calendar_of("a", "/work/"), calendar_of("a", "/home/")],
+            },
+        )]);
+        let mut span = fresh(Vec::new(), vec![down("a", None)], Vec::new());
+        let hidden = HashMap::from([("a".to_owned(), HashSet::from(["/home/".to_owned()]))]);
+        merge(&mut span, &asked(&["a"]), &saved, days(9, 10), &hidden);
+        assert_eq!(ids_of(&span.events), ["work", "nowhere"]);
+        assert_eq!(span.calendars.len(), 2, "a hidden calendar keeps its place");
+    }
+
+    #[test]
+    fn a_mailbox_not_asked_brings_nothing_saved() {
+        let saved = saved_by(vec![
+            (
+                "a",
+                Saved {
+                    events: vec![meeting("a", "a-old", 9)],
+                    calendars: vec![calendar_of("a", "cal")],
+                },
+            ),
+            (
+                "b",
+                Saved {
+                    events: vec![meeting("b", "b-old", 9)],
+                    calendars: vec![calendar_of("b", "cal")],
+                },
+            ),
+        ]);
+        let mut span = fresh(Vec::new(), vec![down("a", None)], Vec::new());
+        let rows = merge(&mut span, &asked(&["a"]), &saved, days(9, 10), &HashMap::new());
+        assert_eq!(ids_of(&span.events), ["a-old"]);
+        assert_eq!(span.calendars, [calendar_of("a", "cal")]);
+        assert!(rows.is_empty());
+    }
+
+    #[test]
+    fn a_saved_body_keeps_the_sequence() {
+        let saved = Saved {
+            events: vec![Event {
+                uid: Some("m@x".into()),
+                sequence: Some(3),
+                mine: Mine::Tentative,
+                cancelled: true,
+                ..in_calendar(meeting("a", "1", 9), "cal")
+            }],
+            calendars: vec![calendar_of("a", "cal")],
+        };
+        let body = body_of(saved.clone()).unwrap();
+        assert_eq!(saved_of("a", &body).unwrap(), saved);
+        assert!(saved_of("a", "{").is_err());
+    }
+
+    #[test]
+    fn an_answered_mailbox_with_a_failed_calendar_and_nothing_saved_saves_nothing() {
+        let calendars = vec![calendar_of("a", "/work/"), calendar_of("a", "/home/")];
+        let mut span = fresh(
+            vec![in_calendar(meeting("a", "work", 9), "/work/")],
+            vec![down("a", Some("/home/"))],
+            calendars,
+        );
+        let rows = merge(&mut span, &asked(&["a"]), &HashMap::new(), days(9, 10), &HashMap::new());
+        assert_eq!(ids_of(&span.events), ["work"], "the fresh meetings show");
+        assert!(
+            rows.is_empty(),
+            "a window without the failed calendar would claim it empty"
+        );
+    }
+
+    #[test]
+    fn a_meeting_touching_the_period_only_at_its_bound_is_out_of_it() {
+        let nine = meeting("a", "m", 9);
+        let hour = |h| Utc.with_ymd_and_hms(2026, 12, 9, h, 0, 0).unwrap().timestamp();
+        assert!(within(&nine, (hour(9), hour(10))));
+        assert!(!within(&nine, (hour(10), hour(11))), "it ends at the period's start");
+        assert!(!within(&nine, (hour(8), hour(9))), "it starts at the period's end");
+        let mut nowhen = meeting("a", "m", 9);
+        nowhen.start.day = 31;
+        nowhen.start.month = 2;
+        nowhen.end = nowhen.start.clone();
+        assert_eq!(instant(&nowhen.start), None);
+        assert!(within(&nowhen, (hour(10), hour(11))), "a moment not told is kept");
+    }
+
+    // The occurrence `n` of a series in `cal`, as the server flags it.
+    fn occurrence(n: u32, cancelled: bool) -> Event {
+        Event {
+            uid: Some("series@x".into()),
+            cancelled,
+            ..in_calendar(on_day(meeting("a", &format!("s#{n}"), 9), 8 + n), "cal")
+        }
+    }
+
+    fn row_of(events: Vec<Event>) -> Saved {
+        Saved {
+            events,
+            calendars: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn a_removed_occurrence_leaves_the_live_ones_of_its_series() {
+        let cut = Cut {
+            event: occurrence(1, true),
+            letter: None,
+        };
+        let mut row = row_of(vec![occurrence(1, true), occurrence(2, false), occurrence(3, false)]);
+        assert!(drop_meeting(&mut row, "s#1", Some(&cut)));
+        assert_eq!(ids_of(&row.events), ["s#2", "s#3"]);
+    }
+
+    #[test]
+    fn a_meeting_with_the_same_uid_in_another_calendar_stays() {
+        let cut = Cut {
+            event: occurrence(1, true),
+            letter: Some(1),
+        };
+        let elsewhere = Event {
+            id: "copy".into(),
+            ..in_calendar(occurrence(1, true), "other")
+        };
+        let mut row = row_of(vec![occurrence(1, true), elsewhere]);
+        assert!(drop_meeting(&mut row, "s#1", Some(&cut)));
+        assert_eq!(ids_of(&row.events), ["copy"]);
+    }
+
+    #[test]
+    fn a_series_a_letter_cancelled_leaves_every_saved_window() {
+        let cut = Cut {
+            event: occurrence(1, false),
+            letter: Some(1),
+        };
+        let other = Event {
+            uid: Some("other@x".into()),
+            ..in_calendar(meeting("a", "other", 10), "cal")
+        };
+        let mut week = row_of(vec![occurrence(1, false), occurrence(2, false), other]);
+        let mut day = row_of(vec![occurrence(1, false)]);
+        let mut untouched = row_of(vec![occurrence(3, false)]);
+        untouched.events[0].uid = Some("another@x".into());
+        assert!(drop_meeting(&mut week, "s#1", Some(&cut)));
+        assert!(drop_meeting(&mut day, "s#1", Some(&cut)));
+        assert!(!drop_meeting(&mut untouched, "s#1", Some(&cut)));
+        assert_eq!(ids_of(&week.events), ["other"]);
+        assert!(day.events.is_empty());
+        assert_eq!(untouched.events.len(), 1);
+    }
+
+    #[test]
+    fn a_removed_meeting_without_a_uid_or_gone_already_leaves_by_its_id() {
+        let cut = Cut {
+            event: meeting("a", "1", 9),
+            letter: Some(1),
+        };
+        let mut row = row_of(vec![meeting("a", "1", 9), meeting("a", "2", 10)]);
+        assert!(drop_meeting(&mut row, "1", Some(&cut)));
+        assert_eq!(ids_of(&row.events), ["2"]);
+        let mut row = row_of(vec![occurrence(1, false), occurrence(2, false)]);
+        assert!(drop_meeting(&mut row, "s#1", None), "the server had it gone already");
+        assert_eq!(ids_of(&row.events), ["s#2"]);
+        assert!(
+            !drop_meeting(&mut row, "none", None),
+            "a meeting not saved changes nothing"
+        );
     }
 
     #[test]
@@ -1879,6 +2553,33 @@ mod tests {
         let script = lock(&a.script);
         assert_eq!(script.finds.len(), 1);
         assert!(script.removes.is_empty());
+    }
+
+    /// The removal tells which meeting it took and the letter it took it by, for the cache to
+    /// follow the server's cut.
+    #[tokio::test]
+    async fn a_removal_tells_the_meeting_it_took_and_the_letter() {
+        let store = Store::open_in_memory().unwrap();
+        cached(&store, "a", 1, "CANCEL", "gone@x");
+        let store = Arc::new(store);
+        let live = in_calendar(with_uid("a", "live", Some("gone@x"), false), "cal");
+        let service = Service::default();
+        let a = fake("a", Vec::new());
+        lock(&a.script).found = VecDeque::from([Some(live.clone()), None]);
+        let mut removed = Vec::new();
+        for _ in 0..2 {
+            let removal = Ask::Remove {
+                id: "live",
+                version: None,
+                store: &store,
+            };
+            removed.push(ask(&service.slot(a.id()), &a, removal).await.unwrap().removed);
+        }
+        let cut = Cut {
+            event: live,
+            letter: Some(1),
+        };
+        assert_eq!(removed, [Some(cut), None]);
     }
 
     // Run again, a removal the server may have made would meet its own change. A connection lost

@@ -8,11 +8,11 @@ mod rule;
 pub use ical::events_in;
 
 use depesha_core::calendar::{Party, Wall};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 /// A meeting of one of a mailbox's calendars in the window asked for. Exchange gives its walls in
 /// UTC; a CalDAV meeting keeps its own wall clock, with `offset` from its `VTIMEZONE` or `None` when unknown.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub struct Event {
     pub account_id: String,
@@ -45,7 +45,7 @@ pub struct Event {
 }
 
 /// What the mailbox's owner is to the meeting: its organizer, or what they answered the invitation with.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Mine {
     Organizer,

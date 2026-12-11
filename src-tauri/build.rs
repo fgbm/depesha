@@ -161,6 +161,7 @@ const COMMANDS: &[&str] = &[
     "mcp_keys",
     "mcp_answer",
     "calendar_events",
+    "calendar_saved",
     "calendar_status",
     "calendar_connect",
     "calendar_list",

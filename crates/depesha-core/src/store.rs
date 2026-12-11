@@ -16,6 +16,7 @@ use crate::lock::lock;
 use crate::message::{Summary, Unsubscribe};
 use crate::query::SearchQuery;
 
+mod calendar_saved;
 mod ews_sync;
 mod followups;
 mod json;
@@ -1411,6 +1412,7 @@ impl Store {
         snippets::schema(&conn)?;
         meeting_answers::schema(&conn)?;
         meeting_uids::schema(&conn)?;
+        calendar_saved::schema(&conn)?;
         Ok(Self {
             conn: Mutex::new(conn),
             read: None,
@@ -2336,6 +2338,47 @@ impl Store {
         Ok((meetings.len(), done))
     }
 
+    /// Keeps the calendar's `body` of the mailbox's window `start`..`end` (unix seconds), saved at
+    /// `saved_at`; only the mailbox's 64 newest windows stay.
+    pub fn save_calendar_window(
+        &self,
+        account_id: &str,
+        start: i64,
+        end: i64,
+        saved_at: i64,
+        body: &str,
+    ) -> Result<()> {
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        calendar_saved::save(&tx, account_id, start, end, saved_at, body)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// The body of the mailbox's newest saved window that covers `from`..`to` (unix seconds).
+    pub fn calendar_window(&self, account_id: &str, from: i64, to: i64) -> Result<Option<String>> {
+        calendar_saved::covering(&self.read(), account_id, from, to)
+    }
+
+    /// Rewrites the bodies of the mailbox's saved windows in one transaction: `rewrite` gets each
+    /// body and gives the new one, or none to leave it. The windows keep their time.
+    pub fn rewrite_calendar_windows(
+        &self,
+        account_id: &str,
+        rewrite: impl FnMut(&str) -> Option<String>,
+    ) -> Result<()> {
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        calendar_saved::rewrite(&tx, account_id, rewrite)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Drops the saved windows of every mailbox not in `account_ids`.
+    pub fn keep_calendar_windows_of(&self, account_ids: &[&str]) -> Result<()> {
+        calendar_saved::keep_only(&self.conn(), account_ids)
+    }
+
     /// The letter's text for the list (#177), or none when it was never read.
     pub fn snippet(&self, id: i64) -> Result<Option<String>> {
         snippets::of(&self.read(), id)
@@ -2749,6 +2792,7 @@ impl Store {
         tx.execute("DELETE FROM local_labels WHERE account_id = ?1", [account_id])?;
         tx.execute("DELETE FROM archived_by_answer WHERE account_id = ?1", [account_id])?;
         meeting_answers::forget(&tx, account_id)?;
+        calendar_saved::forget(&tx, account_id)?;
         Self::forget_server(&tx, account_id)?;
         tx.execute(
             "DELETE FROM avatars WHERE substr(key, 1, length(?1) + 7) = 'photo:' || ?1 || ':'",
@@ -5948,15 +5992,15 @@ mod tests {
 
     /// Columns of every table, indexes and triggers: what makes the cache's shape.
     /// The cache's shape as the numbered migrations leave it: every table, column, index and
-    /// trigger. The preview, meeting-answer and meeting-UID tables are made at open, outside the
-    /// migrations, so they are not part of the shape a step is judged by.
+    /// trigger. The preview, meeting-answer, meeting-UID and saved-calendar tables are made at
+    /// open, outside the migrations, so they are not part of the shape a step is judged by.
     fn shape(conn: &Connection) -> Vec<String> {
         let mut out: Vec<String> = conn
             .prepare(
                 "SELECT t.name || '.' || c.name || ' ' || c.type || ' ' || c.\"notnull\" || ' '
                         || COALESCE(c.dflt_value, 'NULL') || ' ' || c.pk
                  FROM sqlite_schema t JOIN pragma_table_info(t.name) c
-                 WHERE t.type = 'table' AND t.name NOT IN ('snippets', 'meeting_answers', 'meeting_pending', 'meeting_uids') ORDER BY t.name, c.name",
+                 WHERE t.type = 'table' AND t.name NOT IN ('snippets', 'meeting_answers', 'meeting_pending', 'meeting_uids', 'calendar_saved') ORDER BY t.name, c.name",
             )
             .unwrap()
             .query_map([], |r| r.get(0))
@@ -5964,7 +6008,7 @@ mod tests {
             .collect::<rusqlite::Result<_>>()
             .unwrap();
         let objects: Vec<String> = conn
-            .prepare("SELECT type || ' ' || name FROM sqlite_schema WHERE type IN ('index', 'trigger') AND tbl_name NOT IN ('meeting_answers', 'meeting_pending', 'meeting_uids') ORDER BY name")
+            .prepare("SELECT type || ' ' || name FROM sqlite_schema WHERE type IN ('index', 'trigger') AND tbl_name NOT IN ('meeting_answers', 'meeting_pending', 'meeting_uids', 'calendar_saved') ORDER BY name")
             .unwrap()
             .query_map([], |r| r.get(0))
             .unwrap()
@@ -6300,6 +6344,7 @@ mod tests {
             "local_seen",
             "local_labels",
             "missed_letters",
+            "calendar_saved",
         ] {
             let mut stmt = conn.prepare(&format!("SELECT * FROM {table}")).unwrap();
             let n = stmt.column_count();
@@ -6354,6 +6399,7 @@ mod tests {
             store
                 .queue_meeting_answer(account, "<n@x>", crate::calendar::Answer::Declined, 1)
                 .unwrap();
+            store.save_calendar_window(account, 0, 86_400, 1, "{}").unwrap();
             store
                 .outbox_add(account, &Draft::default(), 1, 1, 0, &FollowupPlan::default(), None)
                 .unwrap();

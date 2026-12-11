@@ -500,6 +500,7 @@ pub fn run() {
             commands::mcp_keys,
             commands::mcp_answer,
             commands::calendar_events,
+            commands::calendar_saved,
             commands::calendar_status,
             commands::calendar_connect,
             commands::calendar_list,

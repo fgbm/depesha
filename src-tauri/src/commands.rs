@@ -410,6 +410,13 @@ pub(crate) async fn remove_mailbox(state: &AppState, id: &str) -> CmdResult<usiz
     // repeated; after that nothing would remove its leftovers.
     state.store.forget_account(id)?;
     state.remove_account(id)?;
+    // A calendar ask begun before the removal may have saved the mailbox's meetings in between.
+    let ids: Vec<String> = state.accounts().into_iter().map(|a| a.id).collect();
+    let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
+    best_effort(
+        "drop the saved meetings of a removed mailbox",
+        state.store.keep_calendar_windows_of(&ids),
+    );
     // The removed mailbox cannot be the default any more: a stale id would leave the
     // settings with nothing to show and would live on through every save. Under the lock,
     // so a patch written at the same time is not rolled back by a stale copy of the rest.
@@ -2630,10 +2637,22 @@ pub fn mcp_answer(state: St<'_>, id: u64, allow: bool) -> bool {
     crate::mcp::answer(&state, id, allow)
 }
 
+/// `from` and `to` are unix seconds. `keep` is for the grid's asks: the cards that ask about a
+/// moment neither show saved meetings nor push the grid's periods out of the cache.
+#[tauri::command]
+pub async fn calendar_events(
+    state: St<'_>,
+    from: i64,
+    to: i64,
+    keep: Option<bool>,
+) -> CmdResult<crate::calendar::Span> {
+    crate::calendar::events(state.inner(), from, to, keep == Some(true)).await
+}
+
 /// `from` and `to` are unix seconds.
 #[tauri::command]
-pub async fn calendar_events(state: St<'_>, from: i64, to: i64) -> CmdResult<crate::calendar::Span> {
-    crate::calendar::events(state.inner(), from, to).await
+pub async fn calendar_saved(state: St<'_>, from: i64, to: i64) -> CmdResult<Option<crate::calendar::Span>> {
+    crate::calendar::saved(state.inner(), from, to).await
 }
 
 #[tauri::command]
