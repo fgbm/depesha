@@ -6,6 +6,7 @@
   import CalendarsMenu from "./CalendarsMenu.svelte";
   import { beside, noticeOf } from "./card";
   import { eventsBetween, hear, meetingLetter, onAnswered, shownId, type Event, type Span } from "./events";
+  import Failures from "./Failures.svelte";
   import { hiddenOf } from "./hidden";
   import { toggleWorkHours, WORK_HOURS_KEY, workHoursOn } from "./hours";
   import { letterLabel, lettersAsked, lettersKey, onChanged, pillLabel, pillsIn, VIEW, type Letter } from "./letters";
@@ -159,8 +160,8 @@
     sourcesAsked = sources;
   });
 
-  // The line goes once the mailbox answers, and its button with it: the focus waits on the title
-  // and goes on to a meeting with the answer.
+  // The button of the failures goes once the mailbox answers: the focus waits on the title and goes
+  // on to a meeting with the answer.
   function retry() {
     heading.focus();
     want = "first";
@@ -194,11 +195,6 @@
     sizes.observe(head);
     bodyPx = area.clientHeight - (main.offsetHeight - main.clientHeight) - head.offsetHeight;
   }
-
-  const name = (id: string) => {
-    const a = ctx.mail.accounts().find((x) => x.id === id);
-    return a?.label?.trim() || a?.email || id;
-  };
 
   const entryEl = (id: string) => [...area.querySelectorAll<HTMLElement>(ENTRY)].find((el) => el.dataset.id === id);
 
@@ -545,7 +541,7 @@
   // in sight measured after none (a page opened or shown again) bring the hour before the working day
   // back to the top; a toggle that keeps the height in a low window does too. The scroll made before
   // that measurement is at 24 px a slot, and a browser holds it above that hour when so short a day
-  // fits the window. A slot resized for another reason (the window, an all-day row, a line of failure,
+  // fits the window. A slot resized for another reason (the window, an all-day row, the quiet line,
   // the bar wrapping) keeps the time at the top edge, and the meeting the user is on stays in sight.
   // The library alone scrolls, so the scroll it makes for a new range cannot come after this one.
   let lastSlot = { px: 0, aim: "" };
@@ -566,6 +562,7 @@
 <div class="week" bind:this={root} role="presentation" onkeydown={onKey}>
   <div class="bar" data-tauri-drag-region>
     <h2 bind:this={heading} tabindex="-1" aria-live="polite" data-tauri-drag-region>{range ? rangeTitle(range, ctx.lang()) : ""}</h2>
+    <Failures {ctx} {failed} onretry={retry} onlost={() => heading.focus()} />
     <CalendarsMenu bind:this={calendarsMenu} {ctx} calendars={span?.calendars ?? []} onlost={backFromCalendars} />
     <button class="btn" type="button" aria-pressed={fitted} title={ctx.keyTitle(ctx.t(S.workHours), WORK_HOURS_KEY)} onclick={() => toggleWorkHours(ctx)}>{ctx.t(S.workHours)}</button>
     <!-- Not `disabled`: a disabled button drops the focus to the body. -->
@@ -576,14 +573,7 @@
   <!-- Always there: a region born with its text is often not read out. -->
   <div class="lines" role="status">
     <Quiet {ctx} onhide={() => heading.focus()} />
-    {#each failed as f (`${f.account_id} ${f.href ?? ""}`)}
-      <p class="muted">
-        {f.calendar === null
-          ? ctx.t(S.failed, { name: name(f.account_id), message: f.error.message })
-          : ctx.t(S.failedCalendar, { calendar: f.calendar, name: name(f.account_id), message: f.error.message })}
-        <button class="retry" type="button" onclick={retry}>{ctx.t(S.retry)}</button>
-      </p>
-    {/each}
+    {#if failed.length}<span class="sr">{ctx.t(S.errors, { n: failed.length })}</span>{/if}
   </div>
   <div
     class="grid"
@@ -691,22 +681,14 @@
     background: var(--selected);
   }
 
-  .lines p {
-    margin: 0;
-    padding: 0 18px 8px;
-    font-size: 12.5px;
-  }
-
-  .retry {
-    padding: 0;
-    border: none;
-    background: none;
-    color: var(--link);
-  }
-
-  .retry:focus-visible {
-    outline: 2px solid color-mix(in srgb, var(--accent-text) 55%, transparent);
-    outline-offset: 2px;
+  /* Read out as the failures come and go; on screen the button of the bar counts them. */
+  .sr {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
   }
 
   .grid {

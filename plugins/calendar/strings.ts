@@ -3,8 +3,8 @@ export const S = {
   back: { en: "Back", ru: "Назад" },
   forward: { en: "Forward", ru: "Вперёд" },
   allDay: { en: "All day", ru: "Весь день" },
-  failed: { en: "Mailbox {name} did not answer: {message}", ru: "Ящик {name} не ответил: {message}" },
-  failedCalendar: { en: "The calendar “{calendar}” of {name} did not answer: {message}", ru: "Календарь «{calendar}» ящика {name} не ответил: {message}" },
+  errors: { en: "Calendar errors: {n}", ru: "Ошибки календарей: {n}" },
+  errorCalendar: { en: "Calendar “{name}”", ru: "Календарь «{name}»" },
   retry: { en: "Retry", ru: "Повторить" },
   workHours: { en: "Working hours", ru: "Рабочие часы" },
 };

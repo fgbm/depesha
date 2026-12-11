@@ -219,17 +219,30 @@ export async function run() {
       await d.until("the card closed", async () => (await d.findAll(".week .card")).length === 0, 5000);
     }, { retry: true });
 
-    await step("10.11.3", "ящик Exchange не ответил: строка о нём и «Повторить»; после повтора неделя на месте", async () => {
+    await step("10.11.3", "ящик Exchange не ответил: в полосе страницы кнопка «⚠ 1», её список называет ящик и даёт «Повторить»; после повтора кнопки нет, неделя на месте", async () => {
+      const fails = ".week .bar .fails";
+      const list = `${fails} ~ [role=menu]`;
       await leavePage();
       ews.failCalendar();
       await openPage();
-      const line = await d.until("the line of the mailbox", () => d.exec("return document.querySelector('.week .lines p')?.innerText ?? null"), 20000);
-      if (!line.includes(`Ящик ${LABEL} не ответил`) || !line.includes("Повторить")) throw new Error(`строка: ${line}`);
+      const count = await d.until("the button of the failures", () => d.exec("return document.querySelector(arguments[0])?.getAttribute('aria-label') ?? null", fails), 20000);
+      if (count !== "Ошибки календарей: 1") throw new Error(`кнопка: ${count}`);
       if ((await d.findAll(".week .ec-event")).length) throw new Error("встречи не ответившего ящика на месте");
+      await d.click(await d.find(fails));
+      const shown = await d.until(
+        "the list of the failures",
+        () =>
+          d.exec(
+            "const m = document.querySelector(arguments[0]); return m && m.style.visibility === 'visible' ? { rows: [...m.querySelectorAll('.row')].map((r) => r.innerText.trim()), retry: m.querySelector('button')?.innerText.trim() ?? null } : null",
+            list,
+          ),
+        5000,
+      );
+      if (shown.rows.length !== 1 || !shown.rows[0].startsWith(LABEL) || shown.retry !== "Повторить") throw new Error(`список: ${JSON.stringify(shown)}`);
       await screenshot("calendar-failed");
-      await d.click(await d.find(".week .lines .retry"));
-      await d.until("the week back", async () => (await d.findAll(".week .lines p")).length === 0 && (await meetingText(A)) !== null, 20000);
-      // The retry's button goes with the line: the focus waits on the title and lands on a meeting.
+      await d.click(await d.find(`${list} button`));
+      await d.until("the week back", async () => (await d.findAll(fails)).length === 0 && (await meetingText(A)) !== null, 20000);
+      // The list closes and the button goes with the failure: the focus waits on the title and lands on a meeting.
       const first = `${EXCHANGE}:${landing()}`;
       await d.until("the focus on a meeting", async () => (await focused()) === first, 5000).catch(async () => {
         throw new Error(`после «Повторить» фокус не на встрече ${first}: ${await focused()}`);

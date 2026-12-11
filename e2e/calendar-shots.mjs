@@ -900,18 +900,35 @@ try {
   }
 
   // The mailbox stops answering, and the page opened again asks it first thing.
-  if (wants("calendar-failed")) {
+  if (wants("calendar-failed", "calendar-failed-open")) {
+    const fails = ".week .bar .fails";
+    const list = `${fails} ~ [role=menu]`;
     await theme("light");
     await openCalendar();
     await ews.stop();
     await d.button("Входящие");
     await d.until("the page closed", async () => (await d.findAll(".week")).length === 0, 10000);
     await openFolder("Календарь");
-    await d.until("failed line", async () => (await title()).includes("—") && (await d.findAll(".week .lines p")).length > 0, 30000);
+    await d.until("the button of the failures", async () => (await title()).includes("—") && (await d.findAll(fails)).length > 0, 30000);
     await sleep(1500);
+    const label = await d.exec("return document.querySelector(arguments[0]).getAttribute('aria-label')", fails);
     for (const scheme of ["light", "dark"]) {
       await theme(scheme);
-      await take(`calendar-failed-${scheme}`, `ящик Exchange не отвечает (поддельный сервер остановлен), страница открыта заново: строка об ошибке над сеткой${lettersFit ? ", письма в сетке остались" : ""}; ${scheme === "dark" ? "тёмные «Чернила»" : "светлая тема"}.`);
+      await take(
+        `calendar-failed-${scheme}`,
+        `ящик Exchange не отвечает (поддельный сервер остановлен), страница открыта заново: в полосе страницы перед «Календари» кнопка «⚠ 1» (её имя — «${label}»), над сеткой строки об ошибке нет${lettersFit ? ", письма в сетке остались" : ""}; ${lookOf(scheme)}.`,
+      );
+    }
+    // After the closed frames: the focus Esc gives back to the button would ring it in them.
+    for (const scheme of wants("calendar-failed-open") ? ["light", "dark"] : []) {
+      await theme(scheme);
+      await d.click(await d.find(fails));
+      await d.until("the list of the failures", () => d.exec("return document.querySelector(arguments[0])?.style.visibility === 'visible'", list), 5000);
+      await sleep(400);
+      const row = await d.exec("return document.querySelector(arguments[0] + ' .row').innerText.trim().replace(/\\s*\\n\\s*/g, ' — ')", list);
+      await take(`calendar-failed-open-${scheme}`, `нажата кнопка «⚠ 1»: под ней список ошибок — точка цвета ящика, «${row}» (имя ящика и слова сервера), внизу «Повторить»; ${lookOf(scheme)}.`);
+      await d.pressKey(ESC);
+      await d.until("the list closed", async () => (await d.findAll(list)).length === 0, 5000);
     }
   }
 

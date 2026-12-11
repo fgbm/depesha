@@ -204,6 +204,9 @@ const askedLast = (backend: ReturnType<typeof fakeContext>["backend"]) => backen
 // The library places a meeting in the grid column of its day, beside the day's cell, not inside it.
 const dayOf = (el: HTMLElement) => [...target.querySelectorAll(".ec-body .ec-day")][Number(el.style.getPropertyValue("grid-column")) - 1]?.className;
 const button = (name: string) => [...target.querySelectorAll<HTMLButtonElement>(".bar button")].find((b) => (b.getAttribute("aria-label") ?? b.textContent) === name)!;
+const failuresButton = () => target.querySelector<HTMLButtonElement>(".bar .fails");
+const failuresList = () => target.querySelector<HTMLElement>(".bar .fails ~ [role=menu]");
+const retryButton = () => failuresList()!.querySelector<HTMLButtonElement>("button")!;
 
 const WEEK = [
   event("Планёрка", "2026-12-09T07:00Z", "2026-12-09T08:00Z"),
@@ -237,23 +240,18 @@ describe("the week grid", () => {
     expect(target.querySelector(".ec-col-head.ec-mon")?.classList.contains("off")).toBe(false);
   });
 
-  it("says which mailbox did not answer in a region read out, and asks again with the focus on the title", async () => {
-    const { backend } = await open({ events: WEEK, failed: [down("a")] });
-    const lines = target.querySelector(".lines");
-    expect(lines?.getAttribute("role")).toBe("status");
-    expect(lines?.textContent).toContain("Ящик Работа не ответил: нет связи");
-    const retry = [...target.querySelectorAll("button")].find((b) => b.textContent === "Повторить")!;
-    retry.focus();
-    retry.click();
-    expect(document.activeElement).toBe(target.querySelector("h2"));
-    await settle();
-    expect(asked(backend)).toBe(2);
-    expect(focusedTitle()).toBe("Созвон");
+  it("counts the mailboxes that did not answer on a button of the bar before «Календари», and in a region read out", async () => {
+    await open({ events: WEEK, failed: [down("a")] });
+    expect(target.querySelector(".lines")?.getAttribute("role")).toBe("status");
+    expect(target.querySelector(".lines")?.textContent?.trim()).toBe("Ошибки календарей: 1");
+    expect([failuresButton()?.textContent?.trim(), failuresButton()?.getAttribute("aria-label"), failuresButton()?.title]).toEqual(["1", "Ошибки календарей: 1", "Ошибки календарей: 1"]);
+    expect(failuresButton()?.parentElement?.nextElementSibling?.querySelector("button")?.textContent).toBe("Календари");
   });
 
-  it("keeps the region of its lines when there is nothing to say", async () => {
+  it("keeps the region of its lines when there is nothing to say, and has no button of failures", async () => {
     await open({ events: [], failed: [] });
     expect(target.querySelector(".lines")?.getAttribute("role")).toBe("status");
+    expect(failuresButton()).toBeNull();
   });
 
   it("puts a meeting at 22:30 UTC on Wednesday into Thursday's column when read in Moscow", async () => {
@@ -324,7 +322,9 @@ describe("the grid while it is shown", () => {
 
   it("leaves the focus where the arrows took it before the mailbox asked again answers", async () => {
     await open({ events: WEEK, failed: [down("a")] });
-    [...target.querySelectorAll("button")].find((b) => b.textContent === "Повторить")!.click();
+    failuresButton()!.click();
+    await settle();
+    retryButton().click();
     press(document.activeElement!, "ArrowDown");
     press(document.activeElement!, "ArrowRight");
     expect(focusedTitle()).toBe("Ретро");
@@ -726,6 +726,60 @@ describe("the button «Календари» from the keyboard over a card", () =
   });
 });
 
+describe("the button of the failures", () => {
+  afterEach(() => {
+    delete document.documentElement.dataset.input;
+  });
+
+  it("lists the mailboxes and calendars that did not answer with the server's words; «Повторить» asks again with the focus on the title", async () => {
+    const { backend } = await open({ events: WEEK, failed: [down("a", "нет связи", "Семья"), down("a", "сервер календаря отказал (HTTP 403)", "Праздники"), down("b")] });
+    failuresButton()!.click();
+    await settle();
+    expect(failuresButton()?.getAttribute("aria-expanded")).toBe("true");
+    const rows = [...failuresList()!.querySelectorAll(".row")];
+    expect(rows.map((r) => r.textContent?.replace(/\s+/g, " ").trim())).toEqual(["Работа Календарь «Семья» Нет связи", "Работа Календарь «Праздники» Сервер календаря отказал (HTTP 403)", "b Нет связи"]);
+    expect(dots(failuresList()!).slice(0, 2)).toEqual(["#3f7cc4", "#3f7cc4"]);
+    expect(failuresList()!.querySelectorAll("button, [tabindex]").length).toBe(1);
+    const retry = retryButton();
+    expect([retry.textContent, retry.getAttribute("role"), document.getElementById(retry.getAttribute("aria-describedby")!)?.contains(rows[2])]).toEqual(["Повторить", "menuitem", true]);
+    retry.focus();
+    retry.click();
+    expect(document.activeElement).toBe(target.querySelector("h2"));
+    await settle();
+    expect([failuresList(), asked(backend)]).toEqual([null, 2]);
+    expect(focusedTitle()).toBe("Созвон");
+  });
+
+  it("opens from the keys with the focus on «Повторить»; Esc closes it and gives the focus back to the button", async () => {
+    await open({ events: WEEK, failed: [down("a")] });
+    document.documentElement.dataset.input = "keyboard";
+    failuresButton()!.focus();
+    failuresButton()!.click();
+    await settle();
+    expect(document.activeElement).toBe(retryButton());
+    press(document.activeElement!, "Escape");
+    await settle();
+    expect([failuresList(), document.activeElement]).toEqual([null, failuresButton()]);
+  });
+
+  it("goes with the failures, its open list too, and the focus in it goes to the title", async () => {
+    const { backend, tell } = await open({ events: WEEK, failed: [down("a")] });
+    document.documentElement.dataset.input = "keyboard";
+    failuresButton()!.click();
+    await settle();
+    expect(document.activeElement).toBe(retryButton());
+    const was = backend.getMockImplementation()!;
+    backend.mockImplementation(async (command, args) => {
+      const answer = await was(command, args);
+      return command === "calendar_events" ? { ...(answer as Span), failed: [] } : answer;
+    });
+    tell("calendar-removed");
+    await settle();
+    expect([failuresButton(), target.querySelector(".pop"), target.querySelector(".lines")?.textContent?.trim()]).toEqual([null, null, ""]);
+    expect(document.activeElement).toBe(target.querySelector("h2"));
+  });
+});
+
 describe("the grid and the calendars of the mailboxes", () => {
   it("asks the range again when a mailbox's calendar is connected, and not while it waits", async () => {
     const { backend, boxes, calendars } = await open({ events: WEEK, failed: [] });
@@ -749,16 +803,6 @@ describe("the grid and the calendars of the mailboxes", () => {
     expect(asked(backend)).toBe(3);
   });
 
-  it("names the calendar that did not answer and its mailbox, apart from a mailbox that did not", async () => {
-    await open({ events: WEEK, failed: [down("a", "нет связи", "Семья"), down("a", "слишком много запросов", "Праздники"), down("b")] });
-    const lines = [...target.querySelectorAll(".lines p")].map((p) => p.textContent?.replace(/\s+/g, " ").trim());
-    expect(lines).toEqual([
-      "Календарь «Семья» ящика Работа не ответил: нет связи Повторить",
-      "Календарь «Праздники» ящика Работа не ответил: слишком много запросов Повторить",
-      "Ящик b не ответил: нет связи Повторить",
-    ]);
-  });
-
   it("opens with no mailbox's calendar connected: the week, and the line that offers to connect one", async () => {
     const { ctx, backend } = await open({ events: [], failed: [] }, { width: 1000, statuses: [{ account_id: "a", kind: "yandex", state: "needs_password" }] });
     expect(title()).not.toBe("");
@@ -777,7 +821,7 @@ describe("the grid and the calendars of the mailboxes", () => {
     const region = target.querySelector(".lines")!;
     expect(region.firstElementChild?.classList.contains("quiet")).toBe(true);
     expect(region.firstElementChild?.textContent).toContain("Не подключён календарь ящика Яндекс.");
-    expect(region.lastElementChild?.textContent).toContain("Ящик Работа не ответил");
+    expect(region.lastElementChild?.textContent).toBe("Ошибки календарей: 1");
   });
 });
 
