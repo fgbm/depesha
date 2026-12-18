@@ -20,6 +20,7 @@ import { t, tn } from "./i18n.svelte";
 import { LOOKS, SCHEMES, themeOf } from "./theme";
 import type { NumberSpec, RowKind } from "./settingsRows";
 import type { AccountView, Settings } from "./types";
+import { languagePacks } from "./langpacks.svelte";
 
 export interface Option {
   value: string | number;
@@ -85,7 +86,7 @@ export type RowSpec = Base &
     /** «Own at 2 people, 1 mailbox ›»: where the layers below the general value differ from it. */
     | { kind: "layer"; layer: "format" | "view" }
     /** A block of its own drawing (the list of the hints' decisions). */
-    | { kind: "block"; block: "hints-list" }
+    | { kind: "block"; block: "hints-list" | "language-packs" }
     /** A hit of the search on a place with no row of its own here: a mailbox's field, a command, a plugin (0.8.12, 4.1 Б). */
     | { kind: "go"; text: () => string; open: () => void }
   );
@@ -136,7 +137,15 @@ const R = {
       { value: "auto", label: () => t("settings.languageAuto") },
       { value: "en", label: () => "English" },
       { value: "ru", label: () => "Русский" },
+      ...languagePacks.list.filter((p) => !p.problem).map((p) => ({ value: p.id, label: () => p.name })),
     ],
+  },
+  language_packs: {
+    id: "language_packs",
+    kind: "block",
+    block: "language-packs",
+    label: () => t("settings.languagePacks"),
+    also: () => [t("settings.languagePackInstall")],
   },
   look: {
     id: "look",
@@ -476,7 +485,7 @@ export const PAGES: PageSpec[] = [
     title: () => t("settings.page.look"),
     icon: Palette,
     groups: [
-      group("lang", () => t("settings.langLook"), [R.language, R.look, R.theme]),
+      group("lang", () => t("settings.langLook"), [R.language, R.language_packs, R.look, R.theme]),
       group("hints", () => t("settings.hints"), [R.hints, R.markdown_parts_note, R.hints_list]),
     ],
   },

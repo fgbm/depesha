@@ -16,6 +16,7 @@
   import { dependentRuns, moveCursor, rowKeyAction, type RowAction } from "../../lib/settingsRows";
   import Popover from "../Popover.svelte";
   import HintsList from "./HintsList.svelte";
+  import LanguagePacks from "./LanguagePacks.svelte";
   import RowControl from "./RowControl.svelte";
   import SettingsRow from "./SettingsRow.svelte";
 
@@ -244,7 +245,11 @@
       flash={flash === spec.id}
     >
       {#if spec.kind === "block"}
-        <HintsList />
+        {#if spec.block === "language-packs"}
+          <LanguagePacks />
+        {:else}
+          <HintsList />
+        {/if}
       {:else if spec.kind === "action"}
         {#if spec.run === "update-check"}
           <button type="button" class="btn" tabindex="-1" disabled={app.settingsCtl.update?.state === "checking"} onclick={() => runAction(spec)}>{t("settings.checkNow")}</button>

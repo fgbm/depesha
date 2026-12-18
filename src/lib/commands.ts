@@ -8,7 +8,7 @@ import { api } from "./api";
 import { bus } from "./bus";
 import { extensions, fromRow } from "./extensions.svelte";
 import { accountLabel, roleLabel } from "./format";
-import { t } from "./i18n.svelte";
+import { i18n, t } from "./i18n.svelte";
 import { readyQueries } from "./largeMail";
 import { isCancelled } from "./meeting";
 import { addMeeting, copyMeetingLink, meetingFile, saveMeeting } from "./meetingActions";
@@ -22,8 +22,11 @@ import type { OpenedMessage } from "./types";
 
 const go = (v: View) => () => app.selection.setView(v);
 
+// A language pack keeps its own case: German writes nouns capitalised inside a phrase too.
+const lower = (s: string) => (i18n.pack ? s : s.toLowerCase());
+
 /** "Largest letters" in the middle of a phrase; "MB" stays as it is. */
-const lowerFirst = (s: string) => s.charAt(0).toLowerCase() + s.slice(1);
+const lowerFirst = (s: string) => (i18n.pack ? s : s.charAt(0).toLowerCase() + s.slice(1));
 
 /** What needs the main window's list, folders or settings: a letter's own window has none of them. */
 export const MAIN_ONLY = /^core\.(search|row-menu$|ready\.|go\.|open\.|people$|sort\.|show\.|empty-folder$|settings$|plugins$|add-account$)/;
@@ -122,7 +125,7 @@ export function coreCommands(): Command[] {
     // Search results keep an order of their own: the rank means nothing elsewhere.
     const search = app.list.view.kind === "search";
     for (const p of search ? [RELEVANCE, ...PRESETS] : PRESETS) {
-      const how = t(`sort.preset.${p.id}`).toLowerCase();
+      const how = lower(t(`sort.preset.${p.id}`));
       list.push({ id: `core.sort.${p.id}`, title: () => t("sort.cmd", { how }), run: () => app.selection.setSort(p.sort, search || app.selection.ownSort()) });
     }
     list.push({ id: "core.sort.reverse", title: () => t("sort.cmdReverse"), run: () => app.selection.setSort(reversed(app.selection.sort()), search || app.selection.ownSort()) });
@@ -130,11 +133,11 @@ export function coreCommands(): Command[] {
   const lf = app.selection.listFilter();
   if (lf) {
     for (const o of lf.filter.options()) {
-      list.push({ id: `core.show.${o.id}`, title: () => t("sort.show", { what: o.title.toLowerCase() }), run: () => lf.filter.select(lf.list, o.id) });
+      list.push({ id: `core.show.${o.id}`, title: () => t("sort.show", { what: lower(o.title) }), run: () => lf.filter.select(lf.list, o.id) });
     }
   }
 
-  const where = (s: string) => () => t("cmd.go", { where: s.toLowerCase() });
+  const where = (s: string) => () => t("cmd.go", { where: lower(s) });
   list.push(
     { id: "core.search", title: () => t("cmd.search"), run: () => app.focusSearch() },
   );

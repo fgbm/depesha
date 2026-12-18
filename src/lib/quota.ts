@@ -3,7 +3,7 @@
 // and when a warning is due. Pure: the sidebar, the "Storage" section and the warnings
 // all read these.
 
-import { i18n } from "./i18n.svelte";
+import { i18n, locale } from "./i18n.svelte";
 import type { Account, QuotaView } from "./types";
 
 const MB = 1024 * 1024;
@@ -118,7 +118,7 @@ export function warning(prev: Warned | undefined, level: Level, now: number, rep
 }
 
 function number(n: number, digits: number): string {
-  return n.toLocaleString(i18n.lang === "ru" ? "ru-RU" : "en-GB", { maximumFractionDigits: digits, minimumFractionDigits: 0 });
+  return n.toLocaleString(locale(), { maximumFractionDigits: digits, minimumFractionDigits: 0 });
 }
 
 /** The unit a size is shown in: MB under 1 GB, TB from 1 TB (a 5 TB quota is not "5 120 GB"). */

@@ -56,7 +56,7 @@ component	src/components/Preferences.svelte	747	подпункты ящиков 
 component	src/components/account/ConnectionSection.svelte	157	раздел «Подключение» строками общих страниц, «Проверить и сохранить» под полями только после правки (0.8.12, 3.1 А, 3.2 А); заменил ConnectionBlock
 component	src/components/account/LettersSection.svelte	48	поля ящика строками сетки общих страниц, папка для вложений перешла сюда из «Общего» (0.8.12, 3.1 А); переключатель «доверять по адресу, если проверить нельзя» (0.8.13, 6.1 Б)
 component	src/components/account/SignaturesField.svelte	262	на странице ящика подписи названы строкой вокруг них: проп bare (0.8.12, 3.1 А); список подписей во всю колонку контрола (экран 8)
-component	src/components/prefs/SettingsPage.svelte	355	группа из одной строки без заголовка (0.8.12, 2.2 А) и строка-ссылка найденного в поиске (4.1 Б); адрес ящика рядом с заголовком группы найденного (экран 8)
+component	src/components/prefs/SettingsPage.svelte	360	группа из одной строки без заголовка (0.8.12, 2.2 А) и строка-ссылка найденного в поиске (4.1 Б); адрес ящика рядом с заголовком группы найденного (экран 8); the block of the installed language packs under the choice of the language (#3)
 component	src/components/prefs/controls/Switch.svelte	53	включённый переключатель цвета акцента, как флажок (А12)
 function	src/components/Accounts.svelte::onRowKey	8	фокус идёт за переставленным ящиком (0.8.12, 3.4 А)
 function	src/components/Preferences.svelte::openHit	10	команда «Клавиш» из поиска открывается на своей строке (0.8.12, 4.2 А)
@@ -100,7 +100,7 @@ function	src/MessageWindow.svelte::onKey	37	клавиша ответа на п�
 function	src/components/reader/MeetingCard.svelte.test.ts::notice	13	поля ответа в образце уведомления (answer, previous_answer, answerable)
 function	src/components/reader/MeetingCard.svelte.test.ts::draw	19	письмо, на которое отвечают, передаётся карточке
 function	src/lib/commands.ts::meetingCommands	24	три команды ответа на приглашение рядом с командами файла (0.8.24)
-function	src/lib/events.ts::common	33	подписка meeting-answered: ответ запоминается, список читается заново (0.8.24); подписка accounts-changed: ящики и подписи, изменённые агентом (#57)
+function	src/lib/events.ts::common	35	подписка meeting-answered: ответ запоминается, список читается заново (0.8.24); подписка accounts-changed: ящики и подписи, изменённые агентом (#57); languages-changed: a language pack installed or removed reloads the language in every window (#3)
 function	src/lib/background.svelte.ts::listenBackground	11	неотправленные ответы на приглашения (0.8.24): подписка meeting-answers-unsent рядом с outbox-missed
 function	src/lib/background.svelte.ts::askQuit	17	вопрос при выходе называет и ответы на приглашения (0.8.24): у них своя фраза, они уходят сами при следующем запуске
 function	plugins/mcp/drafts.ts::wording	10	получателей выбрал агент (новое письмо, пересылка, их правка): тост называет первого адресата и число остальных

@@ -70,7 +70,7 @@
 
   // The row with labels: on a narrower panel the labels go and the icons stay (decision 1.9 В).
   // The reader's own toolbar keeps main's look, so it is not fitted.
-  const fit = labelFit(() => [msg.row.id, isDraft, plugins.length, i18n.lang]);
+  const fit = labelFit(() => [msg.row.id, isDraft, plugins.length, i18n.pack?.id ?? i18n.lang]);
   const icons = $derived(!compact && fit.icons);
 
   function editDraft() {

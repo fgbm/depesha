@@ -19,6 +19,7 @@ import { UiController } from "./ui.svelte";
 import { SelectionController } from "./selection.svelte";
 import { ClearFolder } from "./clearFolder.svelte";
 import type { AccountView, CachedDraft, StuckCopy } from "./types";
+import { languagePacks } from "./langpacks.svelte";
 
 export type { View } from "./list.svelte";
 export type { ComposeState, ComposeWindow } from "./composes.svelte";
@@ -84,6 +85,7 @@ export class AppStore {
       extensions.load(),
       hints.load(),
       peopleBook.load(),
+      languagePacks.refresh().catch((e) => this.ui.fail(e)),
       api.tasks().then((tasks) => (this.ui.tasks = tasks), (e) => this.ui.fail(e)),
       api.updateStatus().then((u) => (this.settingsCtl.update = u), (e) => this.ui.fail(e)),
     ]);

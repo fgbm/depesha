@@ -31,7 +31,7 @@
   const bulkFolders = $derived(bulkAccount ? app.mailboxes.folders.filter((f) => f.account_id === bulkAccount && f.selectable && !f.hidden) : []);
   const selectAllText = $derived(tn("bulk.selectAll", app.list.messages.length, { n: app.list.messages.length }));
 
-  const fit = labelFit(() => [plugins.length, bulkFolders.length, canSelectAll, app.list.messages.length, i18n.lang]);
+  const fit = labelFit(() => [plugins.length, bulkFolders.length, canSelectAll, app.list.messages.length, i18n.pack?.id ?? i18n.lang]);
 </script>
 
 {#snippet pluginBtn(r: Rendered)}

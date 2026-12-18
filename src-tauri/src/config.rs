@@ -87,8 +87,8 @@ pub struct Settings {
     /// `auto` (default), `notify` or `off`, like OpenCode's `autoupdate`.
     #[cfg_attr(test, ts(type = "\"auto\" | \"notify\" | \"off\""))]
     pub updates: String,
-    /// `auto` (from the system locale, default), `en` or `ru`.
-    #[cfg_attr(test, ts(type = "\"auto\" | \"en\" | \"ru\""))]
+    /// `auto` (from the system locale, default), `en`, `ru`, or the id of an installed
+    /// language pack (#3).
     pub language: String,
     /// `system` (light or dark as the system says, default), `light` or `dark`. The themes
     /// before 0.8.12 (`paper`, `night`, `snow`, `graphite`) are read by `src/lib/theme.ts`.
@@ -257,15 +257,17 @@ impl Settings {
             .or_else(|| OAuthClient::builtin(provider))
     }
 
-    /// The interface language: the chosen one, or Russian for a Russian system locale
-    /// and English otherwise.
+    /// The language of the core's own text: the chosen one, or Russian for a Russian system
+    /// locale and English otherwise. An installed language pack (#3) gives English.
     pub fn lang(&self) -> Lang {
+        self.lang_on(sys_locale::get_locale())
+    }
+
+    fn lang_on(&self, system: Option<String>) -> Lang {
         match self.language.as_str() {
+            "auto" | "" => system.map(|l| lang::from_locale(&l)).unwrap_or(Lang::En),
             "ru" => Lang::Ru,
-            "en" => Lang::En,
-            _ => sys_locale::get_locale()
-                .map(|l| lang::from_locale(&l))
-                .unwrap_or(Lang::En),
+            _ => Lang::En,
         }
     }
 
@@ -376,6 +378,21 @@ pub fn save(path: &Path, config: &Config) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_language_pack_gives_english_text_from_the_core() {
+        let settings = |language: &str| Settings {
+            language: language.into(),
+            ..Settings::default()
+        };
+        let russian = || Some("ru-RU".to_string());
+        assert_eq!(settings("auto").lang_on(russian()), Lang::Ru);
+        assert_eq!(settings("auto").lang_on(None), Lang::En);
+        assert_eq!(settings("ru").lang_on(None), Lang::Ru);
+        assert_eq!(settings("en").lang_on(russian()), Lang::En);
+        assert_eq!(settings("de").lang_on(russian()), Lang::En);
+        assert_eq!(settings("pt-br").lang_on(russian()), Lang::En);
+    }
 
     #[test]
     fn a_broken_mcp_field_costs_neither_the_mailboxes_nor_the_good_clients() {
