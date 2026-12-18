@@ -577,6 +577,7 @@ reader.resizeAnswer
 reader.show
 reader.stuck
 reader.toWindow
+redo
 remove
 retry
 search.byCache
