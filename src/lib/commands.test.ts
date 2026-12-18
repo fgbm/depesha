@@ -8,7 +8,7 @@ vi.mock("./theme", () => ({ applyTheme: () => {} }));
 
 import { coreCommands } from "./commands";
 import { app } from "./store.svelte";
-import { i18n } from "./i18n.svelte";
+import { i18n, usePack } from "./i18n.svelte";
 import { api, opened, resetFakes, row } from "./testing";
 import type { AttachmentInfo, FolderInfo, Notice } from "./types";
 
@@ -22,6 +22,20 @@ beforeEach(() => {
 afterEach(() => {
   app.reader.opened = null;
   app.mailboxes.folders = [];
+});
+
+describe("a word set into a command title (#3)", () => {
+  afterEach(() => usePack(null));
+
+  it("is lowered in the built-in languages", () => {
+    i18n.lang = "en";
+    expect(coreCommands().find((c) => c.id === "core.go.unread")?.title()).toBe("Go to: unread");
+  });
+
+  it("keeps its case from a language pack, as German nouns need it", () => {
+    usePack({ format: 1, id: "de", name: "Deutsch", locale: "de-DE", version: "1", strings: { "cmd.go": "Wechseln zu: {where}", "nav.unread": "Ungelesen" } });
+    expect(coreCommands().find((c) => c.id === "core.go.unread")?.title()).toBe("Wechseln zu: Ungelesen");
+  });
 });
 
 describe("the moves the palette offers (А8)", () => {
