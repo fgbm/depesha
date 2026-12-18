@@ -1326,6 +1326,8 @@ function	src/lib/engine.ts::undoByKeys	13
 function	src/lib/events.test.ts::holding	2
 function	src/lib/events.test.ts::typing	2
 function	src/lib/events.test.ts::outside	20
+function	src/lib/events.test.ts::failed	1
+function	src/lib/events.test.ts::online	1
 function	src/lib/events.test.ts::mainWith	17
 function	src/lib/events.ts::common	26
 function	src/lib/events.ts::applySettingsChanged	8

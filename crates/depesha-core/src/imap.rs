@@ -188,12 +188,7 @@ pub async fn connect(server: &ServerConfig, creds: &Credentials) -> Result<Conn>
             .map_err(|(err, _)| login_error(err))?,
     };
 
-    let listed = session.capabilities().await.map_err(login_error)?;
-    let capabilities = capability_names(listed.iter().map(|c| match c {
-        async_imap::types::Capability::Imap4rev1 => "IMAP4rev1".to_owned(),
-        async_imap::types::Capability::Auth(m) => format!("AUTH={m}"),
-        async_imap::types::Capability::Atom(a) => a.clone(),
-    }));
+    let capabilities = read_capabilities(&mut session).await?;
     Ok(Conn {
         session,
         caps: Caps::from_names(&capabilities),
@@ -210,6 +205,31 @@ pub async fn connect(server: &ServerConfig, creds: &Credentials) -> Result<Conn>
     })
 }
 
+// async-imap's capabilities() returns the list even on a tagged NO or a lost connection.
+async fn read_capabilities(session: &mut Session) -> Result<Vec<String>> {
+    let mut names = Vec::new();
+    run_checked(session, "CAPABILITY".into(), |response| {
+        if let Response::Capabilities(caps) = response {
+            names.extend(caps.iter().map(capability_name));
+        }
+    })
+    .await
+    .map_err(setup_error)?;
+    if names.is_empty() {
+        return Err(Error::Protocol("CAPABILITY omitted its result".into()));
+    }
+    Ok(capability_names(names.into_iter()))
+}
+
+fn capability_name(cap: &async_imap::imap_proto::Capability<'_>) -> String {
+    use async_imap::imap_proto::Capability;
+    match cap {
+        Capability::Imap4rev1 => "IMAP4rev1".to_owned(),
+        Capability::Auth(m) => format!("AUTH={m}"),
+        Capability::Atom(a) => a.to_string(),
+    }
+}
+
 /// A CAPABILITY list in a steady order (the library keeps it as a set): the protocol
 /// versions first, then the rest by name.
 pub(crate) fn capability_names(names: impl Iterator<Item = String>) -> Vec<String> {
@@ -221,7 +241,7 @@ pub(crate) fn capability_names(names: impl Iterator<Item = String>) -> Vec<Strin
 
 /// The greeting as a line, when it lists capabilities: `* OK [CAPABILITY ...] text`.
 fn greeting_line(resp: &Response<'_>) -> Option<String> {
-    use async_imap::imap_proto::{Capability, ResponseCode, Status};
+    use async_imap::imap_proto::{ResponseCode, Status};
     let Response::Data { status, outcome } = resp else {
         return None;
     };
@@ -234,11 +254,7 @@ fn greeting_line(resp: &Response<'_>) -> Option<String> {
         Status::Bye => "BYE",
         _ => "OK",
     };
-    let caps = capability_names(caps.iter().map(|c| match c {
-        Capability::Imap4rev1 => "IMAP4rev1".to_owned(),
-        Capability::Auth(m) => format!("AUTH={m}"),
-        Capability::Atom(a) => a.to_string(),
-    }));
+    let caps = capability_names(caps.iter().map(capability_name));
     let text = information.as_deref().map(|i| format!(" {i}")).unwrap_or_default();
     Some(format!("* {status} [CAPABILITY {}]{text}", caps.join(" ")))
 }
@@ -331,18 +347,36 @@ pub(crate) fn xoauth2_error(challenge: &[u8]) -> Option<Xoauth2Detail> {
 
 fn login_error(err: async_imap::error::Error) -> Error {
     use async_imap::error::Error as E;
-    match err {
-        // Exchange: the password is fine but the mailbox is not reachable over IMAP.
-        E::Bad(msg) | E::No(msg) if msg.contains("authenticated but not connected") => Error::ImapUnavailable,
-        // Exchange with LoginType SecureLogin answers plaintext LOGIN like this.
-        // Dovecot says PRIVACYREQUIRED (RFC 5530) for the same reason.
-        E::Bad(msg) | E::No(msg)
-            if msg.contains("LOGINDISABLED") || msg.contains("Invalid state") || msg.contains("PRIVACYREQUIRED") =>
-        {
-            Error::NoTls
-        }
-        E::No(msg) | E::Bad(msg) => Error::Auth(server_text(&msg)),
-        other => other.into(),
+    let error = setup_error(err.into());
+    let Error::Imap(E::No(msg) | E::Bad(msg)) = &error else {
+        return error;
+    };
+    // imap-proto leaves the RFC 5530 code in the text. Retrying on a word in the
+    // explanation of AUTHENTICATIONFAILED can lock the account.
+    let text = server_text(msg);
+    if matches!(error, Error::Imap(E::No(_)))
+        && text
+            .split_ascii_whitespace()
+            .next()
+            .is_some_and(|code| code.eq_ignore_ascii_case("[UNAVAILABLE]"))
+    {
+        return error;
+    }
+    Error::Auth(text)
+}
+
+fn setup_error(error: Error) -> Error {
+    use async_imap::error::Error as E;
+    let Error::Imap(E::No(msg) | E::Bad(msg)) = &error else {
+        return error;
+    };
+    // Exchange can accept the credentials and refuse the first command after login.
+    if msg.contains("authenticated but not connected") {
+        Error::ImapUnavailable
+    } else if msg.contains("LOGINDISABLED") || msg.contains("Invalid state") || msg.contains("PRIVACYREQUIRED") {
+        Error::NoTls
+    } else {
+        error
     }
 }
 

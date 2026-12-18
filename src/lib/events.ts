@@ -38,8 +38,7 @@ function common(app: AppStore) {
   return [
     listen("folders-changed", () => app.mailboxes.scheduleFolders()),
     listen<{ account_id: string; status: AccountStatus }>("account-status", (e) => {
-      const a = app.mailboxes.accounts.find((x) => x.id === e.payload.account_id);
-      if (a) a.status = e.payload.status;
+      app.mailboxes.setStatus(e.payload.account_id, e.payload.status);
     }),
     // An answer going to "Waiting for reply" says so in one toast, once the letter has moved.
     listen<{ subject: string; parking?: boolean }>("sent", (e) => {

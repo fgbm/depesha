@@ -7,11 +7,17 @@ import { getVersion } from "@tauri-apps/api/app";
 import { accountColor } from "./format";
 import { api } from "./api";
 import type { View } from "./list.svelte";
-import type { AccountView, FolderInfo, OutboxItem } from "./types";
+import type { AccountStatus, AccountView, FolderInfo, OutboxItem } from "./types";
 
 /** What the mailboxes need from the app store. */
 export interface MailboxHost {
   readonly ui: Pick<UiController, "fail">;
+}
+
+interface AccountRead {
+  after?: Promise<unknown>;
+  statuses: Map<string, AccountStatus>;
+  next?: Promise<void>;
 }
 
 export class MailboxController {
@@ -22,6 +28,7 @@ export class MailboxController {
   version = $state("");
 
   private foldersTimer: ReturnType<typeof setTimeout> | null = null;
+  private reading?: AccountRead;
 
   constructor(private host: MailboxHost) {}
 
@@ -34,10 +41,29 @@ export class MailboxController {
    * `after`: the settings' first read. The mailboxes, and the tree under them, are put in after it: the plugins
    * add the sidebar's smart rows then, and a tree drawn before them is pushed down under the pointer (#158).
    */
-  async loadAccounts(after?: Promise<unknown>) {
-    const accounts = await api.accounts();
-    await after;
-    this.accounts = accounts;
+  loadAccounts(after = this.reading?.after) {
+    const read: AccountRead = { after, statuses: new Map() };
+    const done = Promise.allSettled([api.accounts(), after]).then(([accounts, settings]) => {
+      // Startup must hear a superseding read's failure too, or it opens the setup wizard.
+      if (read.next) return read.next;
+      this.reading = undefined;
+      if (accounts.status === "rejected") throw accounts.reason;
+      if (settings.status === "rejected") throw settings.reason;
+      for (const account of accounts.value) {
+        const status = read.statuses.get(account.id);
+        if (status) account.status = status;
+      }
+      this.accounts = accounts.value;
+    });
+    if (this.reading) this.reading.next = done;
+    this.reading = read;
+    return done;
+  }
+
+  setStatus(id: string, status: AccountStatus) {
+    this.reading?.statuses.set(id, status);
+    const account = this.account(id);
+    if (account) account.status = status;
   }
 
   /** Reads the mailboxes and their folders again; the ids of the mailboxes gone since. */

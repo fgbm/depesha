@@ -9,9 +9,11 @@ vi.mock("./api", async (orig) => ({ ...(await orig<object>()), api: (await impor
 vi.mock("./theme", () => ({ applyTheme: () => {} }));
 
 import { listenMain, listenWindow } from "./events";
-import { api, emit, flush, resetFakes, settings } from "./testing";
+import { MailboxController } from "./mailboxes.svelte";
+import { api, deferred, emit, flush, resetFakes, settings } from "./testing";
 import type { AppStore } from "./store.svelte";
 import type { View } from "./list.svelte";
+import type { AccountView } from "./types";
 
 // No offer to undo holds back its end.
 const IDLE = { ending: false, flush: async () => {} };
@@ -358,6 +360,93 @@ describe("settings and mailboxes changed outside the window", () => {
     await flush();
     expect(app.mailboxes[read]).toHaveBeenCalledTimes(1);
     expect(app.ui.fail).not.toHaveBeenCalled();
+  });
+});
+
+describe("a mailbox reconnecting while its account list is being read", () => {
+  const failed = () => ({ id: "a", status: { state: "error", error: { kind: "network", message: "BYE" } } } as AccountView);
+  const online = () => emit("account-status", { account_id: "a", status: { state: "online", error: null } });
+  let mailboxes: MailboxController;
+  beforeEach(async () => {
+    resetFakes();
+    mailboxes = new MailboxController({ ui: { fail: vi.fn() } });
+    await listenMain({ mailboxes, windowOf: null } as AppStore);
+  });
+
+  it("keeps the online event while the first account list waits for settings", async () => {
+    const first = deferred<void>();
+    api.accounts.mockResolvedValueOnce([failed()]);
+    const reading = mailboxes.loadAccounts(first.promise);
+    await flush();
+    expect(mailboxes.accounts).toEqual([]);
+    online();
+    first.resolve();
+    await reading;
+    expect(mailboxes.account("a")?.status?.state).toBe("online");
+  });
+
+  it("keeps the online event when an older list arrives after it during reload", async () => {
+    api.accounts.mockResolvedValueOnce([failed()]);
+    await mailboxes.loadAccounts();
+    expect(mailboxes.account("a")?.status?.state).toBe("error");
+    const answer = deferred<AccountView[]>();
+    api.accounts.mockReturnValueOnce(answer.promise);
+    const reading = mailboxes.reload();
+    online();
+    expect(mailboxes.account("a")?.status?.state).toBe("online");
+    answer.resolve([failed()]);
+    await reading;
+    expect(mailboxes.account("a")?.status?.state).toBe("online");
+  });
+
+  it("keeps the latest list and its events across overlapping reads, then trusts a fresh snapshot", async () => {
+    const first = deferred<void>();
+    const stale = deferred<AccountView[]>();
+    api.accounts.mockReturnValueOnce(stale.promise).mockResolvedValueOnce([failed()]);
+    const reading = mailboxes.loadAccounts(first.promise);
+    const newer = mailboxes.reload();
+    await flush();
+    expect(mailboxes.accounts).toEqual([]);
+    online();
+    first.resolve();
+    await newer;
+    stale.resolve([failed(), { id: "removed" } as AccountView]);
+    await reading;
+    expect(mailboxes.account("a")?.status?.state).toBe("online");
+    expect(mailboxes.account("removed")).toBeUndefined();
+    api.accounts.mockResolvedValueOnce([failed()]);
+    await mailboxes.loadAccounts();
+    expect(mailboxes.account("a")?.status?.state).toBe("error");
+  });
+});
+
+describe("overlapping account requests during startup", () => {
+  beforeEach(resetFakes);
+
+  it("reports a failed reload to startup even when the earlier snapshot is still waiting for settings", async () => {
+    const boxes = new MailboxController({ ui: { fail: vi.fn() } });
+    const first = deferred<void>();
+    const error = new Error("accounts unavailable");
+    api.accounts.mockResolvedValueOnce([{ id: "a" } as AccountView]).mockRejectedValueOnce(error);
+    const startup = boxes.loadAccounts(first.promise);
+    await flush();
+    const newer = expect(boxes.reload()).rejects.toBe(error);
+    await flush();
+    first.resolve();
+    await newer;
+    await expect(startup).rejects.toBe(error);
+    expect(boxes.accounts).toEqual([]);
+  });
+
+  it("uses a successful reload when the original request fails late", async () => {
+    const boxes = new MailboxController({ ui: { fail: vi.fn() } });
+    const stale = deferred<AccountView[]>();
+    api.accounts.mockReturnValueOnce(stale.promise).mockResolvedValueOnce([{ id: "a" } as AccountView]);
+    const startup = boxes.loadAccounts();
+    await boxes.reload();
+    stale.reject(new Error("old error"));
+    await expect(startup).resolves.toBeUndefined();
+    expect(boxes.account("a")).toBeDefined();
   });
 });
 

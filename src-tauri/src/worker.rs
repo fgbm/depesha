@@ -8,7 +8,6 @@ use depesha_core::{best_effort, mailbox_tag, unheard};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::ops::ControlFlow;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
 use depesha_core::account::Account;
@@ -27,7 +26,7 @@ use tokio::sync::{Notify, mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 
 use crate::error::CmdError;
-use crate::state::{AccountStatus, AppState, OpenSeqs, lock};
+use crate::state::{AccountState, AccountStatus, AppState, OpenSeqs, lock};
 use crate::tr;
 
 const FULL_SYNC_EVERY: Duration = Duration::from_secs(5 * 60);
@@ -549,6 +548,31 @@ fn answer_all(replies: Vec<Reply>, result: Result<Output>) {
     }
 }
 
+#[derive(Default)]
+struct MailboxPause(std::sync::Mutex<bool>);
+
+impl MailboxPause {
+    fn is_paused(&self) -> bool {
+        *lock(&self.0)
+    }
+
+    fn resume(&self) {
+        *lock(&self.0) = false;
+    }
+
+    fn publish(&self, status: AccountStatus, send: impl FnOnce(AccountStatus)) {
+        // IDLE and operations publish concurrently. A late success must not hide a login refusal.
+        let mut paused = lock(&self.0);
+        if *paused {
+            return;
+        }
+        if status.state == AccountState::Paused {
+            *paused = true;
+        }
+        send(status);
+    }
+}
+
 #[derive(Clone)]
 pub struct Worker {
     /// Reading a letter's body: it goes ahead of the moves waiting in `urgent`, so
@@ -563,7 +587,7 @@ pub struct Worker {
     queued: Queued,
     tasks: Arc<Vec<JoinHandle<()>>>,
     /// Set after errors only the user can fix; stops automatic reconnects.
-    paused: Arc<AtomicBool>,
+    paused: Arc<MailboxPause>,
 }
 
 /// The mailbox's queue as the core's scenarios see it (`MailQueue`): background work by
@@ -673,13 +697,13 @@ impl Worker {
     }
 
     pub fn is_paused(&self) -> bool {
-        self.paused.load(Ordering::Relaxed)
+        self.paused.is_paused()
     }
 
     /// Runs work on the operations connection and waits for the result.
     pub async fn run(&self, work: Work) -> Result<Output> {
         // A user action is a reason to try again even after a fatal error.
-        self.paused.store(false, Ordering::Relaxed);
+        self.paused.resume();
         self.call(work).await
     }
 
@@ -687,7 +711,7 @@ impl Worker {
     /// colleague's photo, the copy in Sent): a paused mailbox stays paused, so a
     /// wrong password is not tried every few seconds and an AD account is not locked.
     pub async fn run_background(&self, work: Work) -> Result<Output> {
-        if self.paused.load(Ordering::Relaxed) {
+        if self.is_paused() {
             return Err(Error::Paused);
         }
         self.call_quiet(work).await
@@ -833,18 +857,13 @@ fn lifts_net_pause(user_waits: bool, last_try: Option<SystemTime>, now: SystemTi
     user_waits && may_retry_now(last_try, now)
 }
 
-/// Quiet work the loop has taken from its queue. `handle` is what the loop does with it when
-/// the mailbox takes it: the serve and the report of its outcome.
-///
-/// The mailbox may have been paused after this work was queued: an urgent action then met an
-/// error only the user can fix. Running the work would connect again, and its report would
-/// clear the pause and stand a general error over the real one, so it is refused here.
-async fn dispatch_quiet<F, Fut>(paused: &AtomicBool, handle: F) -> Result<Output>
+// A login refused after this work was queued must stop it from connecting again.
+async fn dispatch_quiet<F, Fut>(paused: &MailboxPause, handle: F) -> Result<Output>
 where
     F: FnOnce() -> Fut,
     Fut: std::future::Future<Output = Result<Output>>,
 {
-    if paused.load(Ordering::Relaxed) {
+    if paused.is_paused() {
         return Err(Error::Paused);
     }
     handle().await
@@ -855,11 +874,10 @@ pub fn spawn(state: Arc<AppState>, account: Account) -> Worker {
     let (urgent, urgent_rx) = mpsc::channel(64);
     let (quiet, quiet_rx) = mpsc::channel(64);
     let (background, background_rx) = mpsc::channel(64);
-    let paused = Arc::new(AtomicBool::new(false));
+    let paused = Arc::new(MailboxPause::default());
     let queued: Queued = Arc::default();
-    // Set by the waiting connection on a successful connect: the operations connection
-    // takes it as a reason to connect at once rather than wait its pause out.
-    let net_up = Arc::new(AtomicBool::new(false));
+    let schedule = SyncSchedule::new();
+    let net_up = schedule.net_up.clone();
     let ops = Ops {
         state: state.clone(),
         account: account.clone(),
@@ -875,7 +893,7 @@ pub fn spawn(state: Arc<AppState>, account: Account) -> Worker {
         no_network_until: None,
         net_backoff: Duration::ZERO,
         last_net_try: None,
-        net_up: net_up.clone(),
+        schedule,
         left_out: LeftOut::default(),
         unfinished_moves: HashSet::new(),
         last_wall: SystemTime::now(),
@@ -904,6 +922,85 @@ pub fn spawn(state: Arc<AppState>, account: Account) -> Worker {
     worker
 }
 
+struct SyncSchedule {
+    full: tokio::time::Instant,
+    retry: Option<SyncRetry>,
+    delay: Duration,
+    net_up: Arc<Notify>,
+}
+
+struct SyncRetry {
+    // None covers the whole mailbox, including the inbox.
+    folder: Option<String>,
+    due: tokio::time::Instant,
+}
+
+impl SyncSchedule {
+    fn new() -> Self {
+        Self {
+            full: tokio::time::Instant::now() + FULL_SYNC_EVERY,
+            retry: None,
+            delay: Duration::ZERO,
+            net_up: Arc::default(),
+        }
+    }
+
+    async fn retry_work(&self, stepping: bool) -> Work {
+        let Some(retry) = self.retry.as_ref().filter(|r| !stepping || r.folder.is_some()) else {
+            return std::future::pending().await;
+        };
+        if retry.due > tokio::time::Instant::now() {
+            tokio::time::sleep_until(retry.due).await;
+        }
+        match &retry.folder {
+            Some(folder) => Work::SyncFolder(folder.clone()),
+            None => Work::SyncAll,
+        }
+    }
+
+    fn failed(&mut self, work: &Work, error: &Error, now: tokio::time::Instant) {
+        if needs_user(error) {
+            self.retry = None;
+            self.delay = Duration::ZERO;
+            return;
+        }
+        let folder = match work {
+            Work::SyncAll => None,
+            Work::SyncFolder(name) if name.eq_ignore_ascii_case("INBOX") => Some(name.clone()),
+            _ => return,
+        };
+        if matches!(error, Error::Busy { .. }) {
+            return;
+        }
+        if !error.is_transient() {
+            self.succeeded(work);
+            return;
+        }
+        // A fresh IDLE notification during backoff must not postpone the pending check.
+        let retry = self.retry.get_or_insert(SyncRetry { folder, due: now });
+        if matches!(work, Work::SyncAll) {
+            retry.folder = None;
+        }
+        if retry.due <= now {
+            self.delay = net_backoff(self.delay);
+            retry.due = now + self.delay;
+        }
+    }
+
+    fn succeeded(&mut self, work: &Work) {
+        let inbox_pending = self.retry.as_ref().is_some_and(|r| r.folder.is_some());
+        let covered = match work {
+            Work::SyncAll => !inbox_pending,
+            Work::SyncFolder(name) => inbox_pending && name.eq_ignore_ascii_case("INBOX"),
+            _ => false,
+        };
+        if covered {
+            self.retry = None;
+            self.delay = Duration::ZERO;
+        }
+    }
+}
+
 /// What the operations loop takes up next.
 enum Next {
     User(Work, Reply),
@@ -912,7 +1009,8 @@ enum Next {
     Background(Work),
     /// The next folder of the full sync under way.
     Step,
-    Tick,
+    Scheduled(Work),
+    Reconnected,
     Closed,
 }
 
@@ -944,7 +1042,7 @@ async fn next(
     deferred: &mut VecDeque<(Work, Reply)>,
     background: &mut mpsc::Receiver<Work>,
     inbox: &PendingInbox,
-    tick: &mut tokio::time::Interval,
+    schedule: &mut SyncSchedule,
     stepping: bool,
     busy_until: Option<tokio::time::Instant>,
 ) -> Next {
@@ -964,13 +1062,18 @@ async fn next(
     }
     tokio::select! {
         biased;
+        () = schedule.net_up.notified() => Next::Reconnected,
         item = reads.recv() => item.map_or(Next::Closed, Next::user),
         item = urgent.recv() => item.map_or(Next::Closed, Next::user),
         item = quiet.recv() => item.map_or(Next::Closed, |(w, r)| Next::Quiet(w, r)),
         name = inbox.take() => Next::Background(Work::SyncFolder(name)),
+        () = tokio::time::sleep_until(schedule.full), if !stepping => {
+            schedule.full = tokio::time::Instant::now() + FULL_SYNC_EVERY;
+            Next::Scheduled(Work::SyncAll)
+        },
+        work = schedule.retry_work(stepping) => Next::Scheduled(work),
         () = std::future::ready(()), if stepping => Next::Step,
         item = background.recv() => item.map_or(Next::Closed, Next::Background),
-        _ = tick.tick() => Next::Tick,
     }
 }
 
@@ -1019,6 +1122,30 @@ struct Pass {
     total: u64,
     /// `sync_now` callers waiting for the end of the pass.
     waiting: Vec<Reply>,
+    inbox_error: Option<Error>,
+}
+
+impl Pass {
+    fn new(folders: Vec<(String, String)>, reply: Option<Reply>) -> Self {
+        let has_inbox = folders.iter().any(|(name, _)| name.eq_ignore_ascii_case("INBOX"));
+        Self {
+            total: folders.len() as u64,
+            folders: folders.into(),
+            done: 0,
+            waiting: reply.into_iter().collect(),
+            inbox_error: (!has_inbox).then(|| Error::Protocol("LIST omitted a selectable INBOX".into())),
+        }
+    }
+
+    fn advance(&mut self, refusal: Option<Error>) -> bool {
+        if let Some((folder, _)) = self.folders.pop_front() {
+            self.done += 1;
+            if folder.eq_ignore_ascii_case("INBOX") {
+                self.inbox_error = refusal;
+            }
+        }
+        self.folders.is_empty()
+    }
 }
 
 /// What the operations connection does in one go.
@@ -1089,7 +1216,7 @@ struct Ops {
     busy_streak: u32,
     /// For work the loop queues itself: the next offline batch, a retry after "busy".
     background: mpsc::Sender<Work>,
-    paused: Arc<AtomicBool>,
+    paused: Arc<MailboxPause>,
     queued: Queued,
     /// User actions already taken from a receiver. They run before polling the queues again.
     deferred: VecDeque<(Work, Reply)>,
@@ -1102,9 +1229,7 @@ struct Ops {
     /// When the operations connection last tried to connect: a user action past
     /// `USER_RETRY_GAP` tries again rather than waiting the pause out.
     last_net_try: Option<SystemTime>,
-    /// Set when the waiting connection (IDLE) connected: proof the network is back, so the
-    /// operations connection does not sit out the rest of its pause.
-    net_up: Arc<AtomicBool>,
+    schedule: SyncSchedule,
     left_out: LeftOut,
     /// The moves that failed and were not done since. The same move asked again (the toast's
     /// «Retry», after «no answer», the next round of a snoozed letter) is a resumed one: without
@@ -1131,10 +1256,6 @@ impl Ops {
         mut quiet: mpsc::Receiver<(Work, Reply)>,
         mut background: mpsc::Receiver<Work>,
     ) {
-        let mut tick = tokio::time::interval(FULL_SYNC_EVERY);
-        // Ticks missed during a long pass do not bring several passes in a row.
-        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-        tick.tick().await;
         loop {
             match next(
                 &mut reads,
@@ -1143,7 +1264,7 @@ impl Ops {
                 &mut self.deferred,
                 &mut background,
                 &self.queued.inbox,
-                &mut tick,
+                &mut self.schedule,
                 self.pass.is_some(),
                 self.busy_until,
             )
@@ -1298,13 +1419,22 @@ impl Ops {
                     if let Some(k) = sync_key(&work) {
                         release(&self.queued, &k);
                     }
-                    if !self.paused.load(Ordering::Relaxed) {
+                    if !self.paused.is_paused() {
                         self.background(work, &mut reads).await;
                     }
                 }
-                Next::Tick => {
-                    if !self.paused.load(Ordering::Relaxed) {
-                        self.background(Work::SyncAll, &mut reads).await;
+                Next::Scheduled(work) => {
+                    if self.paused.is_paused() {
+                        self.schedule.retry = None;
+                    } else {
+                        self.background(work, &mut reads).await;
+                    }
+                }
+                Next::Reconnected => {
+                    if self.no_network_until.take().is_some()
+                        && let Some(retry) = &mut self.schedule.retry
+                    {
+                        retry.due = tokio::time::Instant::now();
                     }
                 }
             }
@@ -1329,15 +1459,17 @@ impl Ops {
         pause
     }
 
+    fn set_status(&self, status: AccountStatus) {
+        self.paused
+            .publish(status, |s| self.state.set_status(&self.account.id, s));
+    }
+
     /// Background work waits out a busy server; the account shows why it stands still.
     fn show_busy(&self, wait: Duration) {
-        self.state.set_status(
-            &self.account.id,
-            AccountStatus {
-                state: crate::state::AccountState::Error,
-                error: Some(CmdError::from(Error::Busy { wait, retrying: true })),
-            },
-        );
+        self.set_status(AccountStatus {
+            state: AccountState::Error,
+            error: Some(CmdError::from(Error::Busy { wait, retrying: true })),
+        });
     }
 
     /// Runs `op`, connecting first if needed. A dropped connection (server timeout,
@@ -1355,11 +1487,6 @@ impl Ops {
         let mut result = Err(Error::Closed);
         for attempt in 0..2 {
             if self.conn.is_none() {
-                // The waiting connection connected successfully: the network is back, so
-                // do not sit out the rest of the pause.
-                if self.net_up.swap(false, Ordering::Relaxed) {
-                    self.no_network_until = None;
-                }
                 // No network a moment ago: fail at once, do not try to connect again
                 // (one 20 s connect per action is what makes an offline mailbox crawl).
                 if out_of_touch(self.no_network_until, SystemTime::now()) {
@@ -1367,15 +1494,12 @@ impl Ops {
                     op.log_failure(&self.account.id, "backoff", attempt, false, &error);
                     return Err(error);
                 }
-                self.state.set_status(
-                    &self.account.id,
-                    AccountStatus {
-                        state: crate::state::AccountState::Connecting,
-                        error: None,
-                    },
-                );
+                self.set_status(AccountStatus {
+                    state: AccountState::Connecting,
+                    error: None,
+                });
                 self.last_net_try = Some(SystemTime::now());
-                match connect(&self.state, &self.account).await {
+                match connect(&self.state, &self.account, &self.paused).await {
                     Ok(c) => {
                         self.conn = Some(c);
                         self.net_backoff = Duration::ZERO;
@@ -1630,20 +1754,18 @@ impl Ops {
         match self.attempt(Op::Work(&Work::SyncAll)).await {
             Ok(out) => {
                 self.ask_addresses().await;
+                // This pass covers earlier requests. An INBOX change between its folders
+                // may need its own retry even after the last folder succeeds.
+                self.schedule.retry = None;
                 let folders = match out {
                     Output::Folders(f) => f,
                     _ => Vec::new(),
                 };
-                self.pass = Some(Pass {
-                    total: folders.len() as u64,
-                    folders: folders.into(),
-                    done: 0,
-                    waiting: reply.into_iter().collect(),
-                });
+                self.pass = Some(Pass::new(folders, reply));
                 self.online();
                 // A pass with no folders ends here.
                 if self.pass.as_ref().is_some_and(|p| p.folders.is_empty()) {
-                    self.finish_pass();
+                    self.finish_pass(None);
                 }
             }
             Err(e) if e.is_busy() => {
@@ -1678,7 +1800,7 @@ impl Ops {
     async fn step(&mut self, reads: &mut mpsc::Receiver<(Work, Reply)>) {
         let key = self.sync_task();
         let Some(pass) = &mut self.pass else { return };
-        if self.paused.load(Ordering::Relaxed) {
+        if self.paused.is_paused() {
             // A user action ran into an error only the user can fix: background work waits.
             for reply in pass.waiting.drain(..) {
                 unheard(reply.send(Err(Error::Paused)));
@@ -1688,7 +1810,7 @@ impl Ops {
             return;
         }
         let Some((folder, name)) = pass.folders.front().cloned() else {
-            return self.finish_pass();
+            return self.finish_pass(None);
         };
         self.state.task(
             &key,
@@ -1701,46 +1823,50 @@ impl Ops {
         let Some(result) = self.folder_attempt(Op::PassFolder(&folder), &folder, reads).await else {
             return;
         };
-        match result {
+        let refusal = match result {
             Ok(_) => {
-                if let Some(pass) = &mut self.pass {
-                    pass.folders.pop_front();
-                    pass.done += 1;
+                if self.schedule.retry.is_some() && folder.eq_ignore_ascii_case("INBOX") {
+                    self.schedule.succeeded(&Work::SyncFolder(folder));
                 }
-                self.online();
-                if self.pass.as_ref().is_some_and(|p| p.folders.is_empty()) {
-                    self.finish_pass();
-                }
+                None
             }
             Err(e) if e.is_busy() => {
                 let pause = self.throttled(&e);
                 self.show_busy(pause);
+                return;
             }
-            // The connection broke twice or the login failed: the pass stops here,
-            // the timer or the next change starts a new one.
-            Err(e) => {
-                let waiting = self.pass.take().map(|p| p.waiting).unwrap_or_default();
-                let result = Err(e);
-                self.report(
-                    &Work::SyncAll,
-                    &result,
-                    WorkOrigin::Pass {
-                        has_waiter: !waiting.is_empty(),
-                    },
+            Err(e) if self.conn.is_some() && !pass_stops_on(&e) && !needs_user(&e) => {
+                self.busy_streak = 0;
+                tracing::warn!(
+                    account = %mailbox_tag(&self.account.id),
+                    folder,
+                    kind = e.kind().as_str(),
+                    tag = e.tag(),
+                    "folder sync failed"
                 );
-                if let Err(e) = &result {
-                    for reply in waiting {
-                        unheard(reply.send(Err(e.clone())));
-                    }
-                }
+                Some(e)
             }
+            Err(e) => return self.finish_pass(Some(e)),
+        };
+        self.online();
+        if self.pass.as_mut().is_some_and(|p| p.advance(refusal)) {
+            self.finish_pass(None);
         }
     }
 
-    fn finish_pass(&mut self) {
+    fn finish_pass(&mut self, failure: Option<Error>) {
         let Some(pass) = self.pass.take() else { return };
+        if let Some(e) = failure.or(pass.inbox_error) {
+            let result = Err(e);
+            let origin = WorkOrigin::Pass {
+                has_waiter: !pass.waiting.is_empty(),
+            };
+            self.report(&Work::SyncAll, &result, origin);
+            return answer_all(pass.waiting, result);
+        }
         let id = &self.account.id;
         self.state.task_done(&self.sync_task());
+        self.schedule.succeeded(&Work::SyncAll);
         self.state.mark_synced(id);
         // Fresh headers: download their text for offline reading.
         self.notify_new = true;
@@ -1750,29 +1876,29 @@ impl Ops {
         // The quota after the folders, as work of its own: a server stuck on it cannot
         // hold up or fail the sync.
         offer(&self.background, &self.queued, Work::Quota);
-        for reply in pass.waiting {
-            unheard(reply.send(Ok(Output::None)));
-        }
+        answer_all(pass.waiting, Ok(Output::None));
     }
 
     fn online(&self) {
         if self
             .state
             .status(&self.account.id)
-            .is_none_or(|s| s.state != crate::state::AccountState::Online)
+            .is_none_or(|s| s.state != AccountState::Online)
         {
-            self.state.set_status(
-                &self.account.id,
-                AccountStatus {
-                    state: crate::state::AccountState::Online,
-                    error: None,
-                },
-            );
+            self.set_status(AccountStatus {
+                state: AccountState::Online,
+                error: None,
+            });
         }
     }
 
     /// The outcome of work in the account's status and the tasks window.
-    fn report(&self, work: &Work, result: &Result<Output>, origin: WorkOrigin) {
+    fn report(&mut self, work: &Work, result: &Result<Output>, origin: WorkOrigin) {
+        match result {
+            Err(error) => self.schedule.failed(work, error, tokio::time::Instant::now()),
+            Ok(_) if matches!(work, Work::SyncFolder(_)) => self.schedule.succeeded(work),
+            Ok(_) => {}
+        }
         let state = &self.state;
         let account = &self.account;
         match result {
@@ -1812,23 +1938,18 @@ impl Ops {
                     _ => {}
                 }
                 let fatal = needs_user(e);
-                self.paused.store(fatal, Ordering::Relaxed);
-                let status = if fatal {
-                    crate::state::AccountState::Paused
-                } else {
-                    crate::state::AccountState::Error
-                };
                 // Errors of a single message action go to the caller, not to the account status;
                 // a message the offline download could not take shows in its task.
                 let individual = matches!(origin, WorkOrigin::Foreground | WorkOrigin::BackgroundCall);
-                if (!individual && !matches!(work, Work::Prefetch)) || self.conn.is_none() {
-                    state.set_status(
-                        &account.id,
-                        AccountStatus {
-                            state: status,
-                            error: Some(CmdError::from(e.clone())),
+                if fatal || (!individual && !matches!(work, Work::Prefetch)) || self.conn.is_none() {
+                    self.set_status(AccountStatus {
+                        state: if fatal {
+                            AccountState::Paused
+                        } else {
+                            AccountState::Error
                         },
-                    );
+                        error: Some(CmdError::from(e.clone())),
+                    });
                 } else if matches!(work, Work::Prefetch) && mail::letter_refused(e) {
                     self.online();
                 }
@@ -1837,8 +1958,8 @@ impl Ops {
     }
 }
 
-async fn connect(state: &AppState, account: &Account) -> Result<Conn> {
-    let conn = connect_again_if_cut(&account.id, || state.connect(account)).await?;
+async fn connect(state: &AppState, account: &Account, paused: &MailboxPause) -> Result<Conn> {
+    let conn = connect_again_if_cut(&account.id, paused, || state.connect(account)).await?;
     if let Conn::Imap(c) = &conn {
         crate::server::keep_login(state, &account.id, c);
     }
@@ -1847,22 +1968,28 @@ async fn connect(state: &AppState, account: &Account) -> Result<Conn> {
 
 /// Yandex greets a new connection and says BYE at once; the next one lands on another
 /// backend and works. Only a close by the server earns the second try.
-async fn connect_again_if_cut<F, Fut>(account_id: &str, mut dial: F) -> Result<Conn>
+async fn connect_again_if_cut<F, Fut>(account_id: &str, paused: &MailboxPause, mut dial: F) -> Result<Conn>
 where
     F: FnMut() -> Fut,
     Fut: std::future::Future<Output = Result<Conn>>,
 {
-    match dial().await {
-        Err(e) if depesha_core::idle_pace::DropCause::of(&e).by_peer() => {
-            tracing::debug!(
-                account = %mailbox_tag(account_id),
-                kind = e.kind().as_str(),
-                tag = e.tag(),
-                "connect cut short by the server, trying once more"
-            );
-            dial().await
+    let mut retried = false;
+    loop {
+        if paused.is_paused() {
+            return Err(Error::Paused);
         }
-        other => other,
+        match dial().await {
+            Err(e) if !retried && depesha_core::idle_pace::DropCause::of(&e).by_peer() => {
+                tracing::debug!(
+                    account = %mailbox_tag(account_id),
+                    kind = e.kind().as_str(),
+                    tag = e.tag(),
+                    "connect cut short by the server, trying once more"
+                );
+                retried = true;
+            }
+            other => return other,
+        }
     }
 }
 
@@ -1901,9 +2028,12 @@ fn drops_connection(e: &Error) -> bool {
     e.is_transient() && !e.is_busy()
 }
 
-/// A letter refused to the offline download, "not now" included, says nothing about the link.
 fn costs_connection(op: &Op<'_>, e: &Error) -> bool {
-    let refused = matches!(op, Op::Work(Work::Prefetch)) && mail::letter_refused(e);
+    let refused = match op {
+        Op::Work(Work::Prefetch) => mail::letter_refused(e),
+        Op::PassFolder(_) => e.is_unavailable_no(),
+        _ => false,
+    };
     drops_connection(e) && !refused
 }
 
@@ -1982,21 +2112,8 @@ async fn perform(
                 scheduled: true,
                 ..Default::default()
             };
-            return match sync_one(state, account, conn, folder, opts, *notify_new).await {
-                Ok(_) => Ok(Output::None),
-                Err(e) if pass_stops_on(&e) => Err(e),
-                // One broken folder (Exchange shows some odd ones) must not stop the rest.
-                Err(e) => {
-                    tracing::warn!(
-                        account = %mailbox_tag(id),
-                        folder,
-                        kind = e.kind().as_str(),
-                        tag = e.tag(),
-                        "folder sync failed"
-                    );
-                    Ok(Output::None)
-                }
-            };
+            sync_one(state, account, conn, folder, opts, *notify_new).await?;
+            return Ok(Output::None);
         }
     };
     match work {
@@ -2660,20 +2777,20 @@ async fn idle_loop(
     state: Arc<AppState>,
     account: Account,
     tx: mpsc::Sender<Work>,
-    paused: Arc<AtomicBool>,
+    paused: Arc<MailboxPause>,
     queued: Queued,
-    net_up: Arc<AtomicBool>,
+    net_up: Arc<Notify>,
 ) {
     let mut backoff = Duration::from_secs(5);
     let mut pace = IdlePace::new();
     loop {
-        if paused.load(Ordering::Relaxed) {
+        if paused.is_paused() {
             tokio::time::sleep(Duration::from_secs(10)).await;
             continue;
         }
         if pace.polling() && !account.is_ews() {
             mail::poll_inbox(&mut pace, POLL_WITHOUT_IDLE, || {
-                if paused.load(Ordering::Relaxed) {
+                if paused.is_paused() {
                     return false;
                 }
                 request_inbox(&state.store, &account.id, &tx, &queued);
@@ -2682,13 +2799,14 @@ async fn idle_loop(
             .await;
             continue;
         }
-        let mut conn = match connect(&state, &account).await {
+        let mut conn = match connect(&state, &account, &paused).await {
             Ok(c) => {
                 // This connection is on the network: the operations connection need not
                 // sit out the rest of its pause after a failed connect.
-                net_up.store(true, Ordering::Relaxed);
+                net_up.notify_one();
                 c
             }
+            Err(Error::Paused) => continue,
             Err(e) => {
                 tracing::debug!(
                     account = %mailbox_tag(&account.id),
@@ -2698,13 +2816,12 @@ async fn idle_loop(
                 );
                 // A wrong password retried every few minutes locks an AD account: wait for the user.
                 if needs_user(&e) {
-                    paused.store(true, Ordering::Relaxed);
-                    state.set_status(
-                        &account.id,
+                    paused.publish(
                         AccountStatus {
-                            state: crate::state::AccountState::Paused,
+                            state: AccountState::Paused,
                             error: Some(CmdError::from(e)),
                         },
+                        |s| state.set_status(&account.id, s),
                     );
                     continue;
                 }
@@ -2951,9 +3068,41 @@ mod tests {
         let unavailable = no("code: None, info: Some(\"[UNAVAILABLE] backend error\")");
         assert!(unavailable.is_transient(), "a single action is still run again");
         assert!(!pass_stops_on(&unavailable));
+        assert!(!costs_connection(&Op::PassFolder("INBOX"), &unavailable));
+        assert!(costs_connection(&Op::PassFolder("INBOX"), &Error::Closed));
         assert!(pass_stops_on(&Error::Closed));
         assert!(pass_stops_on(&Error::Timeout("answer")));
         assert!(pass_stops_on(&Error::Imap(async_imap::error::Error::ConnectionLost)));
+    }
+
+    fn pass_for(folders: &[&str]) -> Pass {
+        Pass::new(folders.iter().map(|&name| (name.into(), name.into())).collect(), None)
+    }
+
+    #[test]
+    fn a_pass_without_a_selectable_inbox_cannot_succeed() {
+        let mut pass = pass_for(&["Archive", "Sent"]);
+        assert!(!pass.advance(None));
+        assert!(pass.advance(None));
+        assert_eq!(pass.done, pass.total);
+        assert!(matches!(pass.inbox_error, Some(Error::Protocol(_))));
+        assert!(matches!(pass_for(&[]).inbox_error, Some(Error::Protocol(_))));
+    }
+
+    #[test]
+    fn a_pass_keeps_an_inbox_refusal_while_visiting_the_remaining_folders() {
+        for folder in ["Inbox", "INBOX"] {
+            let mut pass = pass_for(&[folder, "Sent"]);
+            assert!(!pass.advance(Some(no("[UNAVAILABLE] backend error"))));
+            assert_eq!(pass.folders.front().unwrap().0, "Sent");
+            assert!(pass.advance(None));
+            assert_eq!(pass.done, pass.total);
+            assert!(pass.inbox_error.is_some_and(|e| e.is_unavailable_no()));
+        }
+        let mut pass = pass_for(&["INBOX", "Archive"]);
+        assert!(!pass.advance(None));
+        assert!(pass.advance(Some(no("[UNAVAILABLE] backend error"))));
+        assert!(pass.inbox_error.is_none());
     }
 
     /// A refusal to store the flag before a move does not stop the move; a dead link does.
@@ -3076,7 +3225,7 @@ mod tests {
         let (_quiet_tx, mut quiet) = mpsc::channel(1);
         let (background_tx, mut background) = mpsc::channel(1);
         let mut deferred = VecDeque::new();
-        let mut tick = ticker().await;
+        let mut tick = SyncSchedule::new();
         for _ in 0..15 {
             offer(&background_tx, &queued, Work::SyncFolder("Inbox".into()));
         }
@@ -3336,17 +3485,65 @@ mod tests {
         assert!(matches!(waiting.try_recv(), Ok((Work::LoadBody { id: 1, .. }, _))));
     }
 
-    async fn ticker() -> tokio::time::Interval {
-        let mut tick = tokio::time::interval(FULL_SYNC_EVERY);
-        tick.tick().await;
-        tick
+    #[tokio::test]
+    async fn a_missed_inbox_check_wakes_the_queue_and_backs_off_until_it_succeeds() {
+        let mut schedule = SyncSchedule::new();
+        let inbox = Work::SyncFolder("Inbox".into());
+        let now = tokio::time::Instant::now();
+        schedule.failed(&inbox, &Error::Closed, now);
+        let due = now + NET_BACKOFF;
+        schedule.failed(&inbox, &no_network(), now + Duration::from_secs(1));
+        assert_eq!(schedule.retry.as_ref().unwrap().due, due);
+        schedule.retry.as_mut().unwrap().due = now;
+        let (_tx, mut urgent) = mpsc::channel(1);
+        let (_bg, mut background) = mpsc::channel(1);
+        let next = pick(&mut urgent, &mut background, &mut schedule, false, None);
+        let work = tokio::time::timeout(Duration::from_secs(1), next).await.unwrap();
+        assert!(matches!(work, Next::Scheduled(Work::SyncFolder(f)) if f == "Inbox"));
+        schedule.failed(&inbox, &Error::Closed, due);
+        assert_eq!(schedule.retry.as_ref().unwrap().due, due + NET_BACKOFF * 2);
+        schedule.succeeded(&Work::Quota);
+        assert!(schedule.retry.is_some());
+        schedule.succeeded(&inbox);
+        assert!(schedule.retry.is_none());
+    }
+
+    #[test]
+    fn sync_retry_never_replays_an_action_or_forgets_a_failed_full_pass() {
+        let mut schedule = SyncSchedule::new();
+        let now = tokio::time::Instant::now();
+        schedule.failed(&mv("INBOX", "Trash", 1).0, &Error::Closed, now);
+        schedule.failed(&Work::SyncAll, &Error::Auth("denied".into()), now);
+        assert!(schedule.retry.is_none());
+        let inbox = Work::SyncFolder("INBOX".into());
+        schedule.failed(&inbox, &Error::Closed, now);
+        schedule.failed(&Work::SyncAll, &Error::Closed, now);
+        schedule.succeeded(&inbox);
+        assert!(schedule.retry.as_ref().unwrap().folder.is_none());
+        schedule.succeeded(&Work::SyncAll);
+        assert!(schedule.retry.is_none());
+    }
+
+    #[tokio::test]
+    async fn a_new_inbox_check_outlives_the_pass_that_has_already_read_the_inbox() {
+        let mut schedule = SyncSchedule::new();
+        let now = tokio::time::Instant::now();
+        let inbox = Work::SyncFolder("INBOX".into());
+        schedule.failed(&inbox, &Error::Closed, now);
+        schedule.succeeded(&Work::SyncAll);
+        let retry = schedule.retry.as_mut().expect("a later folder cannot clear the retry");
+        retry.due = now;
+        let (_tx, mut urgent) = mpsc::channel(1);
+        let (_bg, mut background) = mpsc::channel(1);
+        let work = pick(&mut urgent, &mut background, &mut schedule, true, None).await;
+        assert!(matches!(work, Next::Scheduled(Work::SyncFolder(f)) if f == "INBOX"));
     }
 
     /// `next` with nothing waiting to read and nothing deferred, as most tests need.
     async fn pick(
         urgent: &mut mpsc::Receiver<(Work, Reply)>,
         background: &mut mpsc::Receiver<Work>,
-        tick: &mut tokio::time::Interval,
+        tick: &mut SyncSchedule,
         stepping: bool,
         busy_until: Option<tokio::time::Instant>,
     ) -> Next {
@@ -3385,7 +3582,7 @@ mod tests {
     async fn user_actions_go_between_the_folders_of_a_full_sync() {
         let (urgent_tx, mut urgent) = mpsc::channel(8);
         let (background_tx, mut background) = mpsc::channel(8);
-        let mut tick = ticker().await;
+        let mut tick = SyncSchedule::new();
         background_tx.send(Work::SyncFolder("INBOX".into())).await.unwrap();
 
         // A pass under way goes on folder by folder; other background work waits for its end.
@@ -3429,7 +3626,7 @@ mod tests {
         let (quiet_tx, mut quiet) = mpsc::channel(8);
         let (_background_tx, mut background) = mpsc::channel(8);
         let mut deferred = VecDeque::new();
-        let mut tick = ticker().await;
+        let mut tick = SyncSchedule::new();
 
         // A pass under way serves the quiet work between its folders, so a Sent copy or a
         // snooze coming back is not held up by the whole sync.
@@ -3492,7 +3689,7 @@ mod tests {
     async fn a_busy_server_holds_background_work_but_not_the_users_answer() {
         let (urgent_tx, mut urgent) = mpsc::channel(8);
         let (background_tx, mut background) = mpsc::channel(8);
-        let mut tick = ticker().await;
+        let mut tick = SyncSchedule::new();
         background_tx.send(Work::Prefetch).await.unwrap();
         let pause = Duration::from_millis(300);
 
@@ -3831,9 +4028,31 @@ mod tests {
         assert_eq!(compact_flags(&series), [(FlagChange::Seen(true), vec![1])]);
     }
 
-    /// Quiet work queued while the mailbox was fine must not run once an urgent action has
-    /// paused it: that connect would clear the pause, and its report would put a general error
-    /// over the real one. `handle` is the loop's serve together with its report.
+    #[test]
+    fn late_results_cannot_hide_a_paused_mailbox() {
+        let pause = MailboxPause::default();
+        let mut published = Vec::new();
+        for state in [
+            AccountState::Paused,
+            AccountState::Online,
+            AccountState::Connecting,
+            AccountState::Error,
+        ] {
+            pause.publish(AccountStatus { state, error: None }, |s| published.push(s.state));
+        }
+        assert!(pause.is_paused());
+        assert_eq!(published, [AccountState::Paused]);
+        pause.resume();
+        pause.publish(
+            AccountStatus {
+                state: AccountState::Connecting,
+                error: None,
+            },
+            |s| published.push(s.state),
+        );
+        assert_eq!(published, [AccountState::Paused, AccountState::Connecting]);
+    }
+
     #[tokio::test]
     async fn quiet_work_enqueued_before_a_pause_is_not_run() {
         let attempts = std::sync::atomic::AtomicUsize::new(0);
@@ -3841,9 +4060,7 @@ mod tests {
             attempts.fetch_add(1, Ordering::Relaxed);
             async { Ok(Output::None) }
         };
-        let paused = AtomicBool::new(false);
-        // Queued while the mailbox was well; then a user action met a wrong password.
-        paused.store(true, Ordering::Relaxed);
+        let paused = MailboxPause(std::sync::Mutex::new(true));
 
         let refused = dispatch_quiet(&paused, handle).await;
         assert_eq!(attempts.load(Ordering::Relaxed), 0, "no connect and no report");
@@ -3851,10 +4068,10 @@ mod tests {
             matches!(refused, Err(Error::Paused)),
             "the caller of the queued work hears that the mailbox is paused"
         );
-        assert!(paused.load(Ordering::Relaxed), "the pause stays");
+        assert!(paused.is_paused(), "the pause stays");
 
         // A mailbox that is not paused runs the same work as before.
-        paused.store(false, Ordering::Relaxed);
+        paused.resume();
         assert!(matches!(dispatch_quiet(&paused, handle).await, Ok(Output::None)));
         assert_eq!(attempts.load(Ordering::Relaxed), 1);
     }
@@ -3867,7 +4084,6 @@ mod tests {
         let (urgent, mut urgent_rx) = mpsc::channel(8);
         let (quiet, mut quiet_rx) = mpsc::channel(8);
         let (background, _background_rx) = mpsc::channel(8);
-        let paused = Arc::new(AtomicBool::new(true));
         let worker = Worker {
             reads,
             urgent,
@@ -3875,7 +4091,7 @@ mod tests {
             background,
             queued: Queued::default(),
             tasks: Arc::new(Vec::new()),
-            paused: paused.clone(),
+            paused: Arc::new(MailboxPause(std::sync::Mutex::new(true))),
         };
 
         let refused = worker.run_background(Work::SyncAll).await;
@@ -3883,14 +4099,23 @@ mod tests {
             matches!(refused, Err(Error::Paused)),
             "the paused mailbox refuses the work"
         );
-        assert!(paused.load(Ordering::Relaxed), "and stays paused");
+        assert!(worker.is_paused(), "and stays paused");
         assert!(
             urgent_rx.try_recv().is_err(),
             "nothing is queued among the user's actions"
         );
 
-        // A mailbox that is not paused runs it, on the quiet line and not the urgent one.
-        paused.store(false, Ordering::Relaxed);
+        let (result, ()) = tokio::join!(worker.run(Work::SyncAll), async {
+            let (work, reply) = tokio::time::timeout(Duration::from_secs(1), urgent_rx.recv())
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(matches!(work, Work::SyncAll));
+            assert!(!worker.is_paused());
+            assert!(reply.send(Ok(Output::None)).is_ok());
+        });
+        result.unwrap();
+
         let run = async {
             let mut call = std::pin::pin!(worker.run_background(Work::Quota));
             tokio::select! {
@@ -3985,7 +4210,7 @@ mod tests {
         let (_quiet_tx, mut quiet) = mpsc::channel(8);
         let (_background_tx, mut background) = mpsc::channel(8);
         let mut deferred = VecDeque::new();
-        let mut tick = ticker().await;
+        let mut tick = SyncSchedule::new();
         for uid in 0..3 {
             urgent_tx.send(mv("INBOX", "Archive", uid)).await.unwrap();
         }
@@ -4032,7 +4257,7 @@ mod tests {
         let (urgent_tx, mut urgent) = mpsc::channel(8);
         let (_quiet_tx, mut quiet) = mpsc::channel(8);
         let (_background_tx, mut background) = mpsc::channel(8);
-        let mut tick = ticker().await;
+        let mut tick = SyncSchedule::new();
         // A body read taken out while gathering a batch runs before anything else.
         let mut deferred = VecDeque::new();
         deferred.push_back(load(7));
@@ -4064,7 +4289,7 @@ mod tests {
         let (quiet_tx, mut quiet) = mpsc::channel(8);
         let (_background_tx, mut background) = mpsc::channel(8);
         let mut deferred = VecDeque::new();
-        let mut tick = ticker().await;
+        let mut tick = SyncSchedule::new();
         quiet_tx.send((Work::Quota, oneshot::channel().0)).await.unwrap();
         urgent_tx.send(mv("INBOX", "Archive", 1)).await.unwrap();
         // The user's move goes first; the quiet work after it.
@@ -4235,7 +4460,7 @@ mod tests {
     use depesha_core::domain::{Flags, Folder};
     use depesha_core::message::Summary;
     use depesha_core::store::NewMessage;
-    use std::sync::atomic::AtomicUsize;
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
     use tokio::net::{TcpListener, TcpStream};
 
@@ -4599,7 +4824,10 @@ mod tests {
     async fn dialed(port: u16) -> Result<Conn> {
         let account = account_at(port);
         let creds = Credentials::new("u", "p");
-        connect_again_if_cut(&account.id, || mail::connect(&account, &creds)).await
+        connect_again_if_cut(&account.id, &MailboxPause::default(), || {
+            mail::connect(&account, &creds)
+        })
+        .await
     }
 
     #[tokio::test]
@@ -4621,6 +4849,39 @@ mod tests {
         let (port, connections) = fake_cutting_imap(|_| false, "NO [AUTHENTICATIONFAILED] invalid credentials").await;
         assert!(dialed(port).await.is_err());
         assert_eq!(connections.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn a_refused_idle_login_stops_both_the_retry_and_the_next_dial() {
+        let paused = MailboxPause::default();
+        let attempts = AtomicUsize::new(0);
+        let denied = Notify::new();
+        let dial = || async {
+            if attempts.fetch_add(1, Ordering::SeqCst) == 0 {
+                denied.notified().await;
+            }
+            Err(Error::Closed)
+        };
+        let (result, ()) = tokio::join!(
+            biased;
+            connect_again_if_cut("a", &paused, dial),
+            async {
+                paused.publish(
+                    AccountStatus {
+                        state: AccountState::Paused,
+                        error: Some(CmdError::from(Error::Auth("invalid credentials".into()))),
+                    },
+                    |_| {},
+                );
+                denied.notify_one();
+            }
+        );
+        assert!(matches!(result, Err(Error::Paused)));
+        assert!(matches!(
+            connect_again_if_cut("a", &paused, dial).await,
+            Err(Error::Paused)
+        ));
+        assert_eq!(attempts.load(Ordering::SeqCst), 1);
     }
 
     #[tokio::test]
@@ -4668,7 +4929,7 @@ mod tests {
             &mut VecDeque::new(),
             &mut background_rx,
             &worker.queued.inbox,
-            &mut tokio::time::interval(FULL_SYNC_EVERY),
+            &mut SyncSchedule::new(),
             false,
             None,
         )
