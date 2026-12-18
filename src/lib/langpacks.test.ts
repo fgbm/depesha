@@ -44,6 +44,18 @@ describe("a language pack as the interface takes it", () => {
   });
 });
 
+describe("the packs in the repo", () => {
+  const packs = Object.entries(import.meta.glob<LanguagePack>("../../languages/*.json", { eager: true, import: "default" }));
+
+  it("exist", () => {
+    expect(packs.length).toBeGreaterThan(0);
+  });
+
+  it.each(packs)("%s loses no string to an unknown key or placeholder", (_, p) => {
+    expect(accept(p).translated).toBe(Object.keys(p.strings).length);
+  });
+});
+
 describe("the interface with a language pack", () => {
   it("shows the pack's text and English where the pack has none", () => {
     usePack(pack({ "toast.sent": "Gesendet: {subject}" }));

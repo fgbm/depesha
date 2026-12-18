@@ -420,4 +420,20 @@ mod tests {
         assert!(install_into(&dir, &file).is_err());
         assert!(list_in(&dir).unwrap().is_empty());
     }
+
+    #[test]
+    fn the_packs_in_the_repo_pass_the_install_checks() {
+        crate::lang::pin(crate::lang::Lang::En);
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../languages");
+        let mut seen = 0;
+        for entry in std::fs::read_dir(&dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().is_some_and(|e| e == "json") {
+                let pack = read_checked(&path).unwrap_or_else(|e| panic!("{}: {e:?}", path.display()));
+                assert_eq!(path.file_stem().unwrap().to_str(), Some(pack.id.as_str()));
+                seen += 1;
+            }
+        }
+        assert!(seen > 0);
+    }
 }

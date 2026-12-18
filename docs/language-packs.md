@@ -50,3 +50,7 @@ A string can use the placeholders of the English string, such as `{subject}`. A 
 - **Not translated by a pack**: the text of plugins and the words of search operators stay in English. The messages of the backend stay in English too: notifications, the tray and errors.
 
 The list of packs in Settings shows the share of the English keys that a pack translates.
+
+## Packs in this repository
+
+The folder `languages` keeps the packs that the project maintains, for example `languages/de.json`. They are not built into the app: you install them like any other pack. The tests check each pack with the install rules and with the English keys, so a key that goes away shows as a failed test.
