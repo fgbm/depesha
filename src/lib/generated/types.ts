@@ -571,6 +571,26 @@ export type LabelCheck = "saves" | "not-saves" | "claimed-but-lost";
 
 export type LabelCount = { keyword: string, count: number, };
 
+export type LanguagePack = { format: number, 
+/**
+ * The value of the `language` setting: `de`, `pt-br`.
+ */
+id: string, 
+/**
+ * The name in the language itself, as the list shows it.
+ */
+name: string, 
+/**
+ * The tag for dates, numbers and plural rules: `de-DE`.
+ */
+locale: string, version: string, author?: string, strings: { [key in string]: PackString }, };
+
+export type LanguagePackInfo = { id: string, name: string, locale: string, version: string, author?: string, 
+/**
+ * Why the installed file is not used: it fails the checks. The list shows it so it can be removed.
+ */
+problem?: string, };
+
 export type ListQuery = { account_id?: string | null, folder?: string | null, 
 /**
  * Folder role across all accounts, e.g. every inbox. Defaults to inbox
@@ -886,6 +906,8 @@ export type OutgoingAttachment = { name: string, mime: string, data: string, };
 
 export type Owner = { "kind": "mine" } | { "kind": "shared" } | { "kind": "other", "name": string };
 
+export type PackString = string | { [key in string]: string };
+
 export type Participation = "accepted" | "declined" | "tentative" | "needs_action" | "delegated" | "other";
 
 export type Party = { 
@@ -1040,9 +1062,10 @@ bulk_ask_above: number, templates: Array<Template>,
  */
 updates: "auto" | "notify" | "off", 
 /**
- * `auto` (from the system locale, default), `en` or `ru`.
+ * `auto` (from the system locale, default), `en`, `ru`, or the id of an installed
+ * language pack (#3).
  */
-language: "auto" | "en" | "ru", 
+language: string, 
 /**
  * `system` (light or dark as the system says, default), `light` or `dark`. The themes
  * before 0.8.12 (`paper`, `night`, `snow`, `graphite`) are read by `src/lib/theme.ts`.

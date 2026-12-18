@@ -2537,10 +2537,17 @@ pub async fn unsubscribe(state: St<'_>, id: i64, way: String) -> CmdResult<Unsub
     }
 }
 
-/// The language the interface is shown in, resolved from the settings and the locale.
+/// The language the interface is shown in: `en`, `ru`, or the id of an installed language pack.
 #[tauri::command]
-pub fn language(state: St<'_>) -> crate::lang::Lang {
-    state.settings().lang()
+pub fn language(app: tauri::AppHandle, state: St<'_>) -> String {
+    let settings = state.settings();
+    if crate::langpacks::installed(&app, &settings.language) {
+        return settings.language;
+    }
+    match settings.lang() {
+        crate::lang::Lang::En => "en".into(),
+        crate::lang::Lang::Ru => "ru".into(),
+    }
 }
 
 #[tauri::command]
@@ -4619,6 +4626,60 @@ pub fn extension_storage_set(
     value: serde_json::Value,
 ) -> CmdResult<()> {
     crate::extensions::storage_set(&app, &id, &key, value)
+}
+
+#[tauri::command(async)]
+pub fn language_packs(app: tauri::AppHandle) -> CmdResult<Vec<crate::langpacks::LanguagePackInfo>> {
+    crate::langpacks::list(&app)
+}
+
+/// An installed pack with its strings; none when it is not installed, an error when it fails the checks.
+#[tauri::command(async)]
+pub fn language_pack(app: tauri::AppHandle, id: String) -> CmdResult<Option<crate::langpacks::LanguagePack>> {
+    crate::langpacks::get(&app, &id)
+}
+
+/// A language pack file picked in the open dialog; nothing when it was closed.
+#[tauri::command]
+pub async fn pick_language_pack(window: tauri::Window, state: St<'_>, title: String) -> CmdResult<Option<String>> {
+    let builder = dialog(&window, title).add_filter(pick("Language pack", "Языковой пакет"), &["json"]);
+    let Some(path) = dialog_answer(|done| builder.pick_file(done))
+        .await
+        .and_then(|p| p.into_path().ok())
+    else {
+        return Ok(None);
+    };
+    state.paths.allow(Use::LanguagePack, path.clone());
+    Ok(Some(path.to_string_lossy().into_owned()))
+}
+
+/// Installs a checked language pack, replacing one with the same id.
+#[tauri::command(async)]
+pub fn language_pack_install(
+    app: tauri::AppHandle,
+    state: St<'_>,
+    path: String,
+) -> CmdResult<crate::langpacks::LanguagePackInfo> {
+    let from = state.paths.check(Use::LanguagePack, &path)?;
+    let info = crate::langpacks::install(&app, &from)?;
+    state.emit("languages-changed", serde_json::json!({ "id": info.id }));
+    Ok(info)
+}
+
+/// Removes a language pack; when it was the interface's language, the setting goes back to `auto`.
+#[tauri::command(async)]
+pub fn language_pack_remove(app: tauri::AppHandle, state: St<'_>, id: String) -> CmdResult<()> {
+    crate::langpacks::remove(&app, &id)?;
+    let before = state.settings();
+    if before.language == id {
+        let after = state.update_settings(|s| {
+            s.language = "auto".into();
+            Ok(())
+        })?;
+        apply_side_effects(state.inner(), before, after);
+    }
+    state.emit("languages-changed", serde_json::json!({ "id": id }));
+    Ok(())
 }
 
 /// Cached rows by id, for extensions that look at new mail.

@@ -15,6 +15,7 @@ mod followups;
 mod install_secret;
 mod label_strip;
 mod lang;
+mod langpacks;
 mod localize;
 #[cfg(test)]
 mod log_sink;
@@ -396,6 +397,11 @@ pub fn run() {
             commands::extension_remove,
             commands::extension_storage_get,
             commands::extension_storage_set,
+            commands::language_packs,
+            commands::language_pack,
+            commands::pick_language_pack,
+            commands::language_pack_install,
+            commands::language_pack_remove,
             commands::update_status,
             commands::update_check,
             commands::update_install,
@@ -681,6 +687,9 @@ mod tests {
             "extension_install",
             "extension_approve",
             "extension_remove",
+            "pick_language_pack",
+            "language_pack_install",
+            "language_pack_remove",
             "update_status",
             "update_check",
             "update_install",

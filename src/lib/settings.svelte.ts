@@ -7,7 +7,7 @@ import type { UiController } from "./ui.svelte";
 import type { SelectionController } from "./selection.svelte";
 import { api } from "./api";
 import { applyTheme } from "./theme";
-import { i18n, t } from "./i18n.svelte";
+import { i18n, t, usePack } from "./i18n.svelte";
 import { shortcuts } from "./shortcuts.svelte";
 import type { KeySettings, Settings, UpdateStatus } from "./types";
 
@@ -73,13 +73,24 @@ export class SettingsController {
     shortcuts.use(() => this.settings.keybindings);
   }
 
-  /** The language resolved by the backend: the setting, or the system locale. */
-  async loadLanguage() {
+  /**
+   * The language resolved by the backend: the setting, or the system locale; a pack's strings with it.
+   * `reread`: the pack's file changed, so the same language is read again.
+   */
+  async loadLanguage(reread = false) {
     try {
-      i18n.lang = await api.language();
-      document.documentElement.lang = i18n.lang;
+      const lang = await api.language();
+      if (lang === "en" || lang === "ru") {
+        usePack(null);
+        i18n.lang = lang;
+      } else if (reread || i18n.pack?.id !== lang) {
+        // A pack removed in the meantime leaves the interface in English.
+        usePack(await api.languagePack(lang));
+        if (!i18n.pack) i18n.lang = "en";
+      }
+      document.documentElement.lang = i18n.pack?.locale ?? i18n.lang;
     } catch {
-      // Stays English.
+      // Stays as it was: English at the start.
     }
   }
 

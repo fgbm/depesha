@@ -47,6 +47,7 @@ import type {
 } from "./types";
 import type { Added, Forgotten, Merge, Merged, Person, Snapshot, Split, Suggestion } from "./people";
 import type { HintCount, HintState } from "./hints";
+import type { LanguagePack, LanguagePackInfo } from "./generated/types";
 import type { NotificationOpen } from "./arrivals.svelte";
 
 /** Backend errors arrive as `CmdError`; anything else is wrapped so callers can rely on the shape. */
@@ -137,7 +138,13 @@ export const api = {
   followupUnpark: (accountId: string, messageId: string) => call<void>("followup_unpark", { accountId, messageId }),
   unsubscribe: (id: number, way: "one-click" | "mail") => call<Unsubscribed>("unsubscribe", { id, way }),
   settings: () => call<Settings>("settings_get"),
-  language: () => call<"en" | "ru">("language"),
+  /** `en`, `ru`, or the id of an installed language pack. */
+  language: () => call<string>("language"),
+  languagePacks: () => call<LanguagePackInfo[]>("language_packs"),
+  languagePack: (id: string) => call<LanguagePack | null>("language_pack", { id }),
+  pickLanguagePack: (title: string) => call<string | null>("pick_language_pack", { title }),
+  languagePackInstall: (path: string) => call<LanguagePackInfo>("language_pack_install", { path }),
+  languagePackRemove: (id: string) => call<void>("language_pack_remove", { id }),
   extensions: () => call<Extension[]>("extensions"),
   extensionInspect: (path: string) => call<ExtPreview>("extension_inspect", { path }),
   extensionInstall: (path: string, grant: ExtGrant) => call<ExtManifest>("extension_install", { path, ...grant }),

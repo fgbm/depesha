@@ -18,6 +18,7 @@ import type { AppStore } from "./store.svelte";
 import type { AccountStatus, Answer, CmdError, Moved, Task, UpdateStatus } from "./types";
 import { labels } from "./labels.svelte";
 import { meetingAnswers } from "./meetingAnswers.svelte";
+import { languagePacks } from "./langpacks.svelte";
 
 interface MailChanged {
   account_id: string;
@@ -51,6 +52,8 @@ function common(app: AppStore) {
     listen("people-changed", () => peopleBook.changed()),
     // Settings saved elsewhere (another window, a plugin) may change the language too.
     listen("settings-changed", () => settingsChanged()),
+    // A language pack installed or removed: it may be the language on screen (#3).
+    listen("languages-changed", () => languagesChanged(app)),
     // A mailbox changed outside its page in Settings (an agent edited, added or removed one): the mailboxes follow.
     listen("accounts-changed", () => void accountsChanged(app).catch((e) => app.ui.fail(e))),
     // A label taken off every letter finishes in the background: the list follows.
@@ -63,6 +66,11 @@ function common(app: AppStore) {
       if (app.windowOf === null) app.selection.scheduleReload();
     }),
   ];
+}
+
+function languagesChanged(app: AppStore) {
+  void app.settingsCtl.loadLanguage(true);
+  if (app.windowOf === null) void languagePacks.refresh().catch((e) => app.ui.fail(e));
 }
 
 /**

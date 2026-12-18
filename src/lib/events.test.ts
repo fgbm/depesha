@@ -361,6 +361,18 @@ describe("settings and mailboxes changed outside the window", () => {
     expect(app.mailboxes[read]).toHaveBeenCalledTimes(1);
     expect(app.ui.fail).not.toHaveBeenCalled();
   });
+
+  it.each([
+    ["the main window", listenMain, 1],
+    ["a letter's window", listenWindow, 0],
+  ] as const)("reads the language again in %s when a language pack was installed or removed (#3)", async (_, listen, lists) => {
+    const app = await outside({ threads: true }, listen);
+    emit("languages-changed", { id: "de" });
+    await flush();
+    expect(app.settingsCtl.loadLanguage).toHaveBeenCalledWith(true);
+    // A letter's window may not list the packs: it only shows the language.
+    expect(api.languagePacks).toHaveBeenCalledTimes(lists);
+  });
 });
 
 describe("a mailbox reconnecting while its account list is being read", () => {
