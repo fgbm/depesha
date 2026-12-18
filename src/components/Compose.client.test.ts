@@ -32,6 +32,7 @@ let view: ReturnType<typeof mount> | null = null;
 
 beforeEach(() => {
   i18n.lang = "ru";
+  Object.defineProperty(document, "queryCommandEnabled", { configurable: true, value: () => false });
   for (const m of Object.values(api)) m.mockReset();
   api.draftSave.mockResolvedValue({ id: 7, message_id: "<m@x>" });
   app.settingsCtl.settings = settings();
@@ -41,6 +42,8 @@ afterEach(() => {
   if (view) unmount(view);
   view = null;
   registry.removeOwner("typography");
+  Reflect.deleteProperty(document, "queryCommandEnabled");
+  Reflect.deleteProperty(document, "execCommand");
   document.body.innerHTML = "";
 });
 
@@ -365,6 +368,204 @@ function type(field: HTMLTextAreaElement, keys: string) {
 }
 
 const body = (t: HTMLElement) => t.querySelector<HTMLTextAreaElement>(".body-area > textarea");
+
+const undo = (t: HTMLElement) => t.querySelector<HTMLButtonElement>('footer [data-history="undo"]')!;
+const redo = (t: HTMLElement) => t.querySelector<HTMLButtonElement>('footer [data-history="redo"]')!;
+
+function nativeHistory() {
+  let undone = false;
+  const execute = vi.fn((cmd: string) => {
+    undone = cmd === "undo";
+    document.activeElement?.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: undone ? "historyUndo" : "historyRedo" }));
+    return true;
+  });
+  Object.defineProperty(document, "queryCommandEnabled", { configurable: true, value: (cmd: string) => cmd === (undone ? "redo" : "undo") });
+  Object.defineProperty(document, "execCommand", { configurable: true, value: execute });
+  return execute;
+}
+
+describe("undo and redo of a letter", () => {
+  it("shows both shortcuts, keeps the caret on mouse down and restores focus after keyboard activation", () => {
+    const execute = nativeHistory();
+    const { target } = open(false);
+    const field = body(target)!;
+    field.focus();
+    flushSync();
+    expect(undo(target).disabled).toBe(true);
+    expect(redo(target).disabled).toBe(true);
+    expect(undo(target).title).toContain("Ctrl+Z");
+    expect(redo(target).title).toContain("Ctrl+Y");
+    expect(redo(target).title).toContain("Ctrl+Shift+Z");
+    type(field, "а");
+    expect(undo(target).disabled).toBe(false);
+    const down = new MouseEvent("mousedown", { bubbles: true, cancelable: true });
+    undo(target).dispatchEvent(down);
+    expect(down.defaultPrevented).toBe(true);
+    undo(target).click();
+    flushSync();
+    expect(execute).toHaveBeenLastCalledWith("undo");
+    expect(undo(target).disabled).toBe(true);
+    expect(redo(target).disabled).toBe(false);
+    redo(target).focus();
+    redo(target).click();
+    flushSync();
+    expect(execute).toHaveBeenLastCalledWith("redo");
+    expect(document.activeElement).toBe(field);
+    expect(redo(target).disabled).toBe(true);
+  });
+
+  it("does not undo another field's typing when WebKit still reports an available command", () => {
+    const execute = nativeHistory();
+    const { target } = open(false);
+    const field = body(target)!;
+    field.focus();
+    type(field, "а");
+    const subject = target.querySelector<HTMLInputElement>(".subject")!;
+    subject.focus();
+    flushSync();
+    expect(undo(target).disabled).toBe(true);
+    subject.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText" }));
+    flushSync();
+    expect(undo(target).disabled).toBe(false);
+    field.focus();
+    flushSync();
+    undo(target).click();
+    expect(execute).not.toHaveBeenCalled();
+    subject.focus();
+    flushSync();
+    undo(target).focus();
+    undo(target).click();
+    expect(execute).toHaveBeenCalledWith("undo");
+    expect(document.activeElement).toBe(subject);
+  });
+});
+
+describe("the limits of a letter's history", () => {
+  beforeEach(() => {
+    Object.defineProperty(document, "queryCommandEnabled", { configurable: true, value: () => true });
+  });
+
+  it("stops at the first edit since the subject changed, even if the document has more history", () => {
+    const { target } = open(false);
+    const subject = target.querySelector<HTMLInputElement>(".subject")!;
+    subject.focus();
+    subject.dispatchEvent(new Event("input", { bubbles: true }));
+    const field = body(target)!;
+    field.focus();
+    type(field, "а");
+    field.value = "";
+    field.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "historyUndo" }));
+    flushSync();
+    expect(undo(target).disabled).toBe(true);
+    expect(redo(target).disabled).toBe(false);
+    field.value = "а";
+    field.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "historyRedo" }));
+    flushSync();
+    expect(undo(target).disabled).toBe(false);
+  });
+
+  it("leaves typing elsewhere in the document alone", () => {
+    const { target } = open(false);
+    const field = body(target)!;
+    field.focus();
+    type(field, "а");
+    const other = document.body.appendChild(document.createElement("textarea"));
+    other.focus();
+    type(other, "б");
+    field.focus();
+    flushSync();
+    expect(undo(target).disabled).toBe(true);
+    expect(redo(target).disabled).toBe(true);
+  });
+
+  it("disables the action when the edited quote is folded away", () => {
+    const { target } = open(true);
+    dots(target)!.click();
+    flushSync();
+    const field = quote(target)!;
+    field.focus();
+    type(field, "а");
+    expect(undo(target).disabled).toBe(false);
+    dots(target)!.click();
+    flushSync();
+    expect(undo(target).disabled).toBe(true);
+  });
+});
+
+describe("the history buttons alongside other controls", () => {
+  it("keeps a checkbox change out of the editor's undo stack", () => {
+    const execute = nativeHistory();
+    const { target } = open(false);
+    const field = body(target)!;
+    field.focus();
+    type(field, "а");
+    const checkbox = target.querySelector(".compose")!.appendChild(document.createElement("input"));
+    checkbox.type = "checkbox";
+    checkbox.focus();
+    checkbox.click();
+    flushSync();
+    expect(undo(target).disabled).toBe(false);
+    undo(target).click();
+    expect(execute).toHaveBeenCalledWith("undo");
+    expect(document.activeElement).toBe(field);
+  });
+
+  it("only hints at the shortcuts that the user left to the editor", () => {
+    const { target } = open(false);
+    app.settingsCtl.settings.keybindings = { custom: { "compose.send": ["Mod+z", "Mod+y"] }, dismissed: [] };
+    flushSync();
+    expect(undo(target).title).toBe("Отменить");
+    expect(redo(target).title).toBe("Повторить (Ctrl+Shift+Z)");
+    app.settingsCtl.settings.keybindings = { custom: { "core.sync": ["Mod+z"], "compose.save": ["Mod+y", "Mod+Shift+z"] }, dismissed: [] };
+    flushSync();
+    expect(undo(target).title).toBe("Отменить (Ctrl+Z)");
+    expect(redo(target).title).toBe("Повторить");
+  });
+});
+
+describe("undo across fields by keyboard and button", () => {
+  it("only redoes the steps the keyboard undid in this field", () => {
+    const { target } = open(false);
+    const field = body(target)!;
+    const subject = target.querySelector<HTMLInputElement>(".subject")!;
+    Object.defineProperty(document, "queryCommandEnabled", { configurable: true, value: () => true });
+    field.focus();
+    type(field, "аб");
+    subject.focus();
+    subject.dispatchEvent(new Event("input", { bubbles: true }));
+    subject.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "historyUndo" }));
+    field.focus();
+    for (const value of ["а", ""]) {
+      field.value = value;
+      field.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "historyUndo" }));
+      flushSync();
+      expect(undo(target).disabled).toBe(true);
+      expect(redo(target).disabled).toBe(false);
+    }
+    for (const value of ["а", "аб"]) {
+      field.value = value;
+      field.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "historyRedo" }));
+      flushSync();
+      expect(redo(target).disabled).toBe(value === "аб");
+    }
+  });
+
+  it("forgets the subject after CodeMirror typing reached the document stack", () => {
+    nativeHistory();
+    const { target } = open(false);
+    const subject = target.querySelector<HTMLInputElement>(".subject")!;
+    subject.focus();
+    subject.dispatchEvent(new Event("input", { bubbles: true }));
+    const cm = target.querySelector(".body-area")!.appendChild(document.createElement("div"));
+    cm.className = "cm-content";
+    cm.setAttribute("contenteditable", "true");
+    cm.focus();
+    cm.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText" }));
+    subject.focus();
+    flushSync();
+    expect(undo(target).disabled).toBe(true);
+  });
+});
 
 describe("the typography of a plain letter", () => {
   it("turns the second hyphen into an em dash and the third dot into an ellipsis, the caret right after", () => {

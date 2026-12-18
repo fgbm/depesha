@@ -4,7 +4,7 @@
 
 import { Compartment, EditorSelection, EditorState, Prec, StateEffect, StateField, type Extension } from "@codemirror/state";
 import { Decoration, EditorView, WidgetType, keymap, placeholder, type DecorationSet } from "@codemirror/view";
-import { defaultKeymap, history, historyKeymap, redo, undo } from "@codemirror/commands";
+import { defaultKeymap, history, historyKeymap, redo, redoDepth, undo, undoDepth } from "@codemirror/commands";
 import { HighlightStyle, syntaxHighlighting, syntaxTree } from "@codemirror/language";
 import { markdownKeymap } from "@codemirror/lang-markdown";
 import { tags } from "@lezer/highlight";
@@ -535,11 +535,14 @@ function typing(o: EditorOptions): Extension {
   });
 }
 
+const historyCommands = { undo, redo };
+const historyDepth = { undo: undoDepth, redo: redoDepth };
+
 /** Undo and redo on a layout whose letters the keymap does not name: on WebKitGTK a Cyrillic press has no key code to go by. */
 function historyByPlace(view: EditorView, e: KeyboardEvent): boolean {
   const command = historyKey(e);
   if (!command) return false;
-  (command === "undo" ? undo : redo)(view);
+  historyCommands[command](view);
   return true;
 }
 
@@ -562,6 +565,10 @@ function fieldOf(view: EditorView): MarkdownField {
       view.scrollDOM.scrollTop = v;
     },
     focus: () => view.focus(),
+    canHistory: (command) => !view.state.readOnly && historyDepth[command](view.state) > 0,
+    runHistory(command) {
+      if (historyCommands[command](view)) view.focus();
+    },
     setSelectionRange(from, to) {
       const max = view.state.doc.length;
       view.dispatch({ selection: EditorSelection.single(Math.min(from, max), Math.min(to, max)), scrollIntoView: true });
@@ -624,7 +631,7 @@ export function createEditor(o: EditorOptions): MarkdownEditorHandle {
         EditorView.focusChangeEffect.of((_, focusing) => setFocused.of(focusing)),
         EditorView.updateListener.of((u) => {
           if (u.docChanged) o.onchange(u.state.doc.toString());
-          if (u.selectionSet || u.focusChanged || u.transactions.some((tr) => tr.effects.some((e) => e.is(cellFocus)))) o.onselection();
+          if (u.docChanged || u.selectionSet || u.focusChanged || u.transactions.some((tr) => tr.effects.some((e) => e.is(cellFocus)))) o.onselection();
         }),
         editable.of(readonlyOf(o.readonly)),
         hint.of(placeholder(o.placeholder)),

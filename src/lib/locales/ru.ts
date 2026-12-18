@@ -942,6 +942,7 @@ export const ru: Record<keyof typeof en, string | Plural> = {
   "toast.meeting.trash": "Приглашение — в Корзине",
   "toast.sentParked": "Отправлено: {subject}. Письмо — в «Ждут ответа»",
   "undo": "Отменить",
+  "redo": "Повторить",
   "update.available": "Доступна версия {version}",
   "update.downloading": "Загружается версия {version}…",
   "update.install": "Установить",

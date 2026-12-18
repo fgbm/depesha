@@ -26,6 +26,7 @@
   import RichEditor from "./RichEditor.svelte";
   import SignaturePicker from "./SignaturePicker.svelte";
   import FormatBar from "./FormatBar.svelte";
+  import ComposeHistory from "./ComposeHistory.svelte";
   import MarkdownEditor from "./MarkdownEditor.svelte";
   import MarkdownPartsNote from "./MarkdownPartsNote.svelte";
   import RecipientRule from "./RecipientRule.svelte";
@@ -59,6 +60,7 @@
   let showBcc = $state(untrack(() => c.draft.bcc.length > 0));
   let toInput = $state<AddressInput | null>(null);
   let bodyFrame = $state<HTMLDivElement | null>(null);
+  let historyBar = $state<ComposeHistory | null>(null);
   let ccInput = $state<AddressInput | null>(null);
   let bccInput = $state<AddressInput | null>(null);
   /** The window's width: the formatting row folds in a narrow one. */
@@ -159,6 +161,12 @@
   const fromAccount = $derived(app.mailboxes.account(c.account_id));
   const fromFull = $derived(fromAccount ? (fromAccount.display_name ? `${fromAccount.display_name} <${fromAccount.email}>` : fromAccount.email) : "");
   const hasQuote = $derived(fmt.format !== "html" && !!fmt.quote);
+  $effect(() => {
+    void fmt.format;
+    void (hasQuote && fmt.quoteOpen);
+    historyBar?.refresh();
+  });
+
   /** Whether a plugin has a control for the line of state (the wait's box and reminder). */
   const hasState = $derived(sending.controls.some((x) => x.slot === "line"));
 
@@ -323,6 +331,7 @@
   aria-label={c.draft.subject.trim() || t("compose.newMessage")}
   tabindex="-1"
   onkeydown={(e: KeyboardEvent) => sending.onKey(e)}
+  onfocusin={(e) => historyBar?.track(e.target)}
 >
   <!-- The mailbox is in the title (#103, 1.1 Б): there is no «From» row. A plugin that names the
        mailbox colour puts it on this bar through `--row-tint` (account-color). -->
@@ -436,7 +445,7 @@
               label={t("compose.body")}
               placeholder={t("compose.markdownPlaceholder")}
               onfocus={() => fmt.onBodyFocus()}
-              onselection={() => fmt.bar?.refresh()}
+              onselection={() => { fmt.bar?.refresh(); historyBar?.refresh(); }}
               onpictures={(b: Blob[]) => files.pastedPictures(b)}
             />
           {:else}
@@ -598,9 +607,10 @@
           <button class="btn ghost icon" onclick={() => sending.toggleImportance()} title={t("compose.importance.off")} aria-label={t("compose.importance.off")}><X size={13} /></button>
         </span>
       {/if}
-      <button class="btn" onclick={() => files.attach()} disabled={sending.busy} title={t("compose.attachHint")} aria-label={t("compose.files")}><Paperclip size={15} />{#if width >= 460} {t("compose.files")}{/if}</button>
+      <button class="btn" onclick={() => files.attach()} disabled={sending.busy} title={t("compose.attachHint")} aria-label={t("compose.files")}><Paperclip size={15} />{#if width >= 530} {t("compose.files")}{/if}</button>
       {#each sending.controls.filter((x) => !x.slot || x.slot === "footer") as x (x)}<x.component {...x.props} compose={sending.contextFor(x)} />{/each}
       <span class="spacer"></span>
+      <ComposeHistory bind:this={historyBar} field={fmt.body} disabled={sending.busy || fmt.switching} />
       <!-- The format of this letter, the only place it is shown (#103, 3.2 А): a button whose
            label says the current one. In a narrow window only its icon shows. -->
       <span class="anchor">
@@ -614,7 +624,7 @@
           aria-expanded={menuOpen}
         >
           {@render formatIcon(fmt.format)}
-          {#if width >= 460}<span>{formatLabel(fmt.format)}</span>{/if}
+          {#if width >= 530}<span>{formatLabel(fmt.format)}</span>{/if}
           <ChevronDown size={12} />
         </button>
         <Popover bind:open={menuOpen}>
@@ -1132,6 +1142,7 @@
 
   footer {
     display: flex;
+    flex-wrap: wrap;
     flex: none;
     align-items: center;
     gap: 8px;

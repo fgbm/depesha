@@ -12,6 +12,8 @@ export interface MarkdownField {
   readonly selectionStart: number;
   readonly selectionEnd: number;
   focus(): void;
+  canHistory(command: "undo" | "redo"): boolean;
+  runHistory(command: "undo" | "redo"): void;
   setSelectionRange(from: number, to: number): void;
   /** The scroll of the letter, as a textarea's. */
   scrollTop: number;

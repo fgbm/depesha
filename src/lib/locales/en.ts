@@ -950,6 +950,7 @@ export const en = {
   "toast.meeting.trash": "The invitation is in the trash",
   "toast.sentParked": "Sent: {subject}. The letter is in “Waiting for reply”",
   "undo": "Undo",
+  "redo": "Redo",
   "update.available": "Version {version} is available",
   "update.downloading": "Downloading version {version}…",
   "update.install": "Install",

@@ -25,7 +25,7 @@ const TEXT = `${EDITORS}, ${SELECTABLE}`;
 const TYPED_INPUT = "input:is(:not([type]), [type=text], [type=search], [type=email], [type=url], [type=tel], [type=password], [type=number])";
 
 /** What is typed into and has typing to take back. */
-const TYPED = `${TYPED_INPUT}:not([readonly], :disabled), textarea:not([readonly], :disabled), [contenteditable]:not([contenteditable=false])`;
+export const TYPED = `${TYPED_INPUT}:not([readonly], :disabled), textarea:not([readonly], :disabled), [contenteditable]:not([contenteditable=false])`;
 
 /** The `selector` element a press or a click landed in; null when it landed elsewhere. A text node has no `closest`. */
 const zoneOf = (target: EventTarget | null, selector: string): Element | null => (target as Element | null)?.closest?.(selector) ?? null;

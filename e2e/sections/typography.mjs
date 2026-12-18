@@ -43,6 +43,7 @@ export async function run() {
 
   const plain = () => d.exec("return document.querySelector('.compose textarea')?.value ?? ''");
   const plainCaret = () => d.exec("const t = document.querySelector('.compose textarea'); return { start: t.selectionStart, end: t.selectionEnd };");
+  const rich = () => textOf(".compose .rich");
   const markdown = async () => textOf(".compose .cm-content");
   /** Where the caret is, and the text of the node it is in: the visual editor keeps its own selection. */
   const caret = () =>
@@ -63,6 +64,19 @@ export async function run() {
       const last = seen;
       await d.chord(mods, "z");
       await d.until(`Ctrl+Z меняет ${JSON.stringify(last)}`, async () => (await read()) !== last);
+    }
+  };
+  const checkHistoryButtons = async (css, read) => {
+    await dismissToasts();
+    const typed = await read();
+    for (const action of ["undo", "redo"]) {
+      const button = await d.until(`${action} доступна`, () => d.find(`.compose footer [data-history='${action}']:enabled`));
+      await d.click(button);
+      await d.until(`${action} в ${css}`, async () => {
+        const current = await read();
+        return action === "undo" ? current !== typed : current === typed;
+      });
+      await d.until(`фокус в ${css} после ${action}`, () => d.exec("return document.activeElement.matches(arguments[0])", css));
     }
   };
   /** The plain field emptied by its own keys. */
@@ -122,6 +136,7 @@ export async function run() {
     await clearPlain();
     await d.type(await d.find(".compose textarea"), "плоский--текст...");
     await d.until("both replaced", async () => (await plain()) === "плоский\u2014текст\u2026");
+    await checkHistoryButtons(".compose textarea", plain);
   });
 
   await step("10.9.4", "визуальное письмо: замена на месте каретки, а каретка в конце замены", async () => {
@@ -142,10 +157,10 @@ export async function run() {
     if (!sel.collapsed || sel.node !== 3 || sel.text !== "плоский\u2014текст\u2026визуальный\u2014текст\u2026") throw new Error(`каретка не в текстовом узле письма: ${JSON.stringify(sel)}`);
     if (sel.offset !== sel.text.length) throw new Error(`каретка не в конце узла: ${sel.offset} из ${sel.text.length}`);
     await screenshot("typography-html");
+    await checkHistoryButtons(".compose .rich", rich);
   });
 
   await step("5.17", "Ctrl+Z отменяет набранное в визуальном письме и в теме, а Ctrl+Shift+Z возвращает (#207)", async () => {
-    const rich = () => textOf(".compose .rich");
     const subject = () => d.exec("return document.querySelector('.compose .subject').value");
     const before = await rich();
     // The caret moved by the keys starts a typing of its own: the undo does not reach past it.
@@ -183,6 +198,7 @@ export async function run() {
     const sel = await caret();
     if (!sel.collapsed || sel.node !== 3 || !sel.text.endsWith("маркдаун\u2014текст\u2026")) throw new Error(`каретка не сразу за набранным: ${JSON.stringify(sel)}`);
     if (sel.offset !== sel.text.length) throw new Error(`каретка не в конце узла: ${sel.offset} из ${sel.text.length}`);
+    await checkHistoryButtons(".compose .cm-content", markdown);
   });
 
   await step("10.9.6", "выключенная на том же письме типографика оставляет «--» как набрано", async () => {
