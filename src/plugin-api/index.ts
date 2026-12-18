@@ -336,6 +336,18 @@ export interface ComposeContext {
   send(at?: number | null): void;
 }
 
+/**
+ * A plugin's own small store, read synchronously: what it needs at its first frame, such as the
+ * count of a sidebar row. Keys are the plugin's alone, values are JSON. A missing or broken
+ * value reads as `fallback`, and a store that refuses does not throw. Not reactive, kept when
+ * the plugin is switched off, and not synced between machines.
+ */
+export interface PluginStorage {
+  get<T>(key: string, fallback: T): T;
+  set(key: string, value: unknown): void;
+  remove(key: string): void;
+}
+
 export interface PluginContext {
   readonly id: string;
   lang(): Lang;
@@ -451,6 +463,7 @@ export interface PluginContext {
     get<T>(key: string, fallback: T): T;
     set(key: string, value: unknown): void;
   };
+  storage: PluginStorage;
 
   ui: {
     command(c: Command): void;

@@ -513,6 +513,7 @@ export interface PluginContext {
         get<T>(key: string, fallback: T): T;
         set(key: string, value: unknown): void;
     };
+    storage: PluginStorage;
     ui: {
         command(c: Command): void;
         keybinding(b: KeyBinding): void;
@@ -563,6 +564,12 @@ export interface PluginManifest {
     name: Text;
     description: Text;
     defaultOff?: boolean;
+}
+
+export interface PluginStorage {
+    get<T>(key: string, fallback: T): T;
+    set(key: string, value: unknown): void;
+    remove(key: string): void;
 }
 
 export interface PluralForms {

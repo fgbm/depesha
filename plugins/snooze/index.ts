@@ -6,7 +6,7 @@ import { readerButtonAnchor } from "./anchor";
 import { fmtDay } from "./format";
 import SnoozeButton from "./SnoozeButton.svelte";
 import SnoozeOverlay from "./SnoozeOverlay.svelte";
-import { closeSnooze, openSnooze, setCount, snooze } from "./state.svelte";
+import { closeSnooze, openSnooze, setCount, snooze, startCount } from "./state.svelte";
 import { S } from "./strings";
 import { slots, type SlotId } from "./times";
 
@@ -28,10 +28,11 @@ function presetCommands(ctx: PluginContext) {
 export default {
   manifest: { id: "snooze", name: S.name, description: S.about },
   activate(ctx) {
+    startCount(ctx.storage);
     const refresh = () =>
       ctx
         .backend<{ snoozed: number }>("counters")
-        .then((c) => setCount(c.snoozed))
+        .then((c) => setCount(ctx.storage, c.snoozed))
         // The counter is a sidebar nicety; the next refresh reads it again.
         .catch(() => {});
     refresh();

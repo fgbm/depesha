@@ -19,6 +19,7 @@ import { addressesOf, allMailQuery, blankPerson, matchPerson } from "../lib/peop
 import { peopleBook } from "../lib/peopleBook.svelte";
 import { registry } from "./registry.svelte";
 import { awaited, guardCommand, guardKey, guardListFilter, guardPage, guardView } from "./guard";
+import { pluginStorage } from "./storage";
 
 function fill(s: string, params?: Record<string, string | number>): string {
   return params ? s.replace(/\{(\w+)\}/g, (m, k: string) => (k in params ? String(params[k]) : m)) : s;
@@ -233,6 +234,7 @@ function context(plugin: Plugin, disposers: (() => void)[], live: () => boolean)
       get: <T>(key: string, fallback: T) => (key in own() ? ($state.snapshot(own()[key]) as T) : fallback),
       set: (key, value) => app.settingsCtl.savePluginSettings(id, { ...own(), [key]: value }),
     },
+    storage: pluginStorage(id),
     ui: {
       command: (c) => add("commands", id, guardCommand(id, c, fail)),
       // A key alone, as before named keys (#46): its command is named by the plugin and the key.

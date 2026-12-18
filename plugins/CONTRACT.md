@@ -92,6 +92,7 @@ The app counts calls, errors, timeouts, the last error and the start time per wi
 | `onAction` of a compose control | One owner per action | The app refuses the second owner with a console warning |
 | `ctx.ui.keybinding` | A default key that is in use stays unassigned. `Mod+k` belongs to the palette | The user sees the key as lost until they dismiss the notice |
 | `ctx.settings` | No size limit | If a save fails, the app shows an error toast |
+| `ctx.storage` | Small values only. All plugins share one store of a few megabytes | The app does not keep the value. The console shows a warning |
 
 ## Errors of a plugin
 
@@ -105,7 +106,7 @@ The app counts calls, errors, timeouts, the last error and the start time per wi
 - **A failed `run` or `select`**, thrown or rejected, also shows an error toast.
 - **An error boundary contains the component of a page.** A throw while the component renders or runs its effects costs only the page. The error goes to the console with the name of the plugin, and the area of the page shows one line. The sidebar and the rest of the app work. The boundary does not contain the event handlers, timers and async work of the page.
 - **Errors that are not contained** reach the code that called the plugin. This applies to `query` of a view, and to the event handlers, timers and async work of a page. The other components that a plugin adds have no error boundary.
-- **What stays after the user switches a plugin off**: its settings (`ctx.settings`) and its data in `localStorage`. The interface goes, but backend services continue (see [`README.md`](README.md)). If the main window shows a page of the plugin, the window goes to the home list.
+- **What stays after the user switches a plugin off**: its settings (`ctx.settings`) and its data in `ctx.storage`. The interface goes, but backend services continue (see [`README.md`](README.md)). If the main window shows a page of the plugin, the window goes to the home list.
 
 ### Community plugins
 
