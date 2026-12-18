@@ -52,7 +52,7 @@
     void document.fonts?.ready.then(() => fonts++);
   });
 
-  const key = $derived(`${i18n.lang}|${fonts}|${saveDir ? 1 : 0}|${files.map((f) => `${f.index}:${f.name}:${f.size}`).join("|")}`);
+  const key = $derived(`${i18n.pack?.id ?? i18n.lang}|${fonts}|${saveDir ? 1 : 0}|${files.map((f) => `${f.index}:${f.name}:${f.size}`).join("|")}`);
   // While a new measure is taken the old one stays: the strip and its list are not unmounted for it.
   const fit = $derived(keepFit(measured, files.length));
 

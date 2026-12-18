@@ -3,6 +3,7 @@ import type { Settings } from "./types";
 import { i18n } from "./i18n.svelte";
 import { MENU, OWN_PAGES, PAGES, menuPages, pageSpec, pageTitle, resolvePage, type RowSpec } from "./settingsCatalog";
 import { choiceMode } from "./settingsRows";
+import { languagePacks } from "./langpacks.svelte";
 
 const rows = (): RowSpec[] => PAGES.flatMap((p) => p.groups.flatMap((g) => g.rows));
 
@@ -76,7 +77,7 @@ describe("every setting in its section, as the table of screen 3 has it (0.8.12,
     ["later", null, ["waiting"]],
     ["storage", "Офлайн-доступ", ["offline", "offline_attachments"]],
     ["storage", "Заполнение ящиков", ["quota_warn", "quota_levels", "quota_repeat", "quota_own", "large_mb"]],
-    ["look", "Язык и оформление", ["language", "look", "theme"]],
+    ["look", "Язык и оформление", ["language", "language_packs", "look", "theme"]],
     ["look", "Подсказки", ["hints", "markdown_parts_note", "hints_list"]],
     ["notify", "Уведомления и значок", ["notify", "tray_count", "tray_always"]],
     ["notify", "Фон и запуск", ["close_action", "tray_consent", "autostart"]],
@@ -165,6 +166,17 @@ describe("the working time, which «Snooze» and the calendar share (0.9.1)", ()
     i18n.lang = "en";
     expect(pageSpec("later")?.groups[0].title?.()).toBe("Working time");
     expect(hint("work_days")).toBe("The calendar shades the other days");
+  });
+});
+
+describe("the language choice (#3)", () => {
+  it("offers each installed language pack by its own name", () => {
+    languagePacks.list = [{ id: "de", name: "Deutsch", locale: "de-DE", version: "1.0" }];
+    const r = rows().find((x) => x.id === "language");
+    if (r?.kind !== "choice") throw new Error("language");
+    const options = r.options({ accounts: [], noTray: false });
+    languagePacks.list = [];
+    expect(options.map((o) => [o.value, o.label()]).slice(-1)).toEqual([["de", "Deutsch"]]);
   });
 });
 

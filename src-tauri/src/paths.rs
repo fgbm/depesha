@@ -22,6 +22,8 @@ pub enum Use {
     SaveFolder,
     /// A plugin folder to install from.
     Plugin,
+    /// A language pack file to install from (#3).
+    LanguagePack,
 }
 
 #[derive(Default)]
@@ -192,6 +194,10 @@ fn not_chosen(to: Use) -> CmdError {
             Use::Plugin => tr!(
                 "this plugin folder was not chosen in a dialog; choose it again",
                 "папка плагина не выбрана в диалоге; выберите её ещё раз"
+            ),
+            Use::LanguagePack => tr!(
+                "this language pack was not chosen in a dialog; choose it again",
+                "языковой пакет не выбран в диалоге; выберите его ещё раз"
             ),
         },
     )

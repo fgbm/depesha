@@ -79,6 +79,7 @@
     "allow-temp-attachment",
     "allow-extension-storage-get",
     "allow-extension-storage-set",
+    "allow-language-pack",
     "allow-plugin-settings-set",
     "allow-inline-image",
     "allow-file-info",

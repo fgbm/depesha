@@ -219,3 +219,56 @@ describe("the notes the page keeps (#102)", () => {
     expect(page.row("updates").textContent).toContain("подписано ключом проекта");
   });
 });
+
+describe("the language packs under the choice of the language (#3)", () => {
+  const info = { id: "de", name: "Deutsch", locale: "de-DE", version: "1.0" };
+  // The page also draws the theme row, which asks the system for dark mode; jsdom has no matchMedia.
+  beforeEach(() => {
+    vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener() {}, removeEventListener() {} }));
+    api.hints.mockResolvedValue([]);
+  });
+  afterEach(() => vi.unstubAllGlobals());
+  const settle = async () => {
+    for (let i = 0; i < 5; i++) await tick();
+    flushSync();
+  };
+
+  it("lists an installed pack with its share and removes it", async () => {
+    api.languagePacks.mockResolvedValue([info]);
+    api.languagePack.mockResolvedValue({ ...info, format: 1, strings: { "toast.sent": "Gesendet: {subject}" } });
+    page = setup("look");
+    await settle();
+    const block = page.row("language_packs");
+    expect(block.textContent).toContain("Deutsch");
+    expect(block.textContent).toMatch(/1\.0 · переведено 0%/);
+    api.languagePacks.mockResolvedValue([]);
+    block.querySelector<HTMLButtonElement>(".row button")!.click();
+    await settle();
+    expect(api.languagePackRemove).toHaveBeenCalledWith("de");
+    expect(page.row("language_packs").textContent).toContain("Языковых пакетов нет");
+  });
+
+  it("shows a pack that fails the checks with its problem, so it can be removed", async () => {
+    api.languagePacks.mockResolvedValue([{ id: "fr", name: "fr", locale: "", version: "", problem: "This is not a language pack" }]);
+    page = setup("look");
+    await settle();
+    const block = page.row("language_packs");
+    expect(block.textContent).toContain("This is not a language pack");
+    expect(api.languagePack).not.toHaveBeenCalledWith("fr");
+    block.querySelector<HTMLButtonElement>(".row button")!.click();
+    await settle();
+    expect(api.languagePackRemove).toHaveBeenCalledWith("fr");
+  });
+
+  it("installs the file the user picks", async () => {
+    api.languagePacks.mockResolvedValue([]);
+    api.pickLanguagePack.mockResolvedValue("/home/me/de.json");
+    api.languagePackInstall.mockResolvedValue(info);
+    page = setup("look");
+    await settle();
+    const buttons = page.row("language_packs").querySelectorAll<HTMLButtonElement>("button");
+    buttons[buttons.length - 1].click();
+    await settle();
+    expect(api.languagePackInstall).toHaveBeenCalledWith("/home/me/de.json");
+  });
+});

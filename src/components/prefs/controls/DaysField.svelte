@@ -1,7 +1,7 @@
 <script lang="ts">
   // The weekdays that count as working (#102): seven buttons, Monday first. The cursor is the
   // day that ← / → stopped on and Space or Enter switches; the digits 1–7 switch a day at once.
-  import { i18n } from "../../../lib/i18n.svelte";
+  import { locale } from "../../../lib/i18n.svelte";
 
   let {
     days,
@@ -15,7 +15,7 @@
 
   /** «Пн», «Mon»: ISO day 1 is a Monday; 1 January 2024 was one. */
   function weekday(iso: number): string {
-    const name = new Intl.DateTimeFormat(i18n.lang, { weekday: "short" }).format(new Date(2024, 0, iso));
+    const name = new Intl.DateTimeFormat(locale(), { weekday: "short" }).format(new Date(2024, 0, iso));
     return name.charAt(0).toUpperCase() + name.slice(1);
   }
 </script>
