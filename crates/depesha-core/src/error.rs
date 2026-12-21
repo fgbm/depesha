@@ -21,6 +21,9 @@ pub enum Error {
     InvalidHost(String),
     #[error("the server rejected the login: {0}")]
     Auth(String),
+    /// The system keyring did not answer (locked, not started yet); the text is worded by the app.
+    #[error("{0}")]
+    Keyring(String),
     /// The login methods the server offers, or none when empty.
     #[error("the server offers no supported login method (offers: {}); PLAIN or LOGIN is needed", offers_text(.0))]
     AuthMechanism(String),
@@ -150,6 +153,7 @@ impl Clone for Error {
             Self::NoTls => Self::NoTls,
             Self::InvalidHost(h) => Self::InvalidHost(h.clone()),
             Self::Auth(m) => Self::Auth(m.clone()),
+            Self::Keyring(m) => Self::Keyring(m.clone()),
             Self::AuthMechanism(m) => Self::AuthMechanism(m.clone()),
             Self::ImapUnavailable => Self::ImapUnavailable,
             Self::Imap(e) => match e {
@@ -361,10 +365,10 @@ impl ErrorKind {
 }
 
 impl Error {
-    /// Worth retrying later without user action: network trouble and SMTP 4xx.
+    /// Worth retrying later without user action: network trouble, SMTP 4xx, a keyring that does not answer.
     pub fn is_transient(&self) -> bool {
         match self {
-            Self::Io(_) | Self::Timeout(_) | Self::Closed | Self::Bye(_) => true,
+            Self::Io(_) | Self::Timeout(_) | Self::Closed | Self::Bye(_) | Self::Keyring(_) => true,
             Self::Smtp { code, .. } | Self::SmtpHello { code, .. } => (400..500).contains(code),
             Self::Ews { code, .. } => matches!(
                 code.as_str(),
@@ -570,6 +574,7 @@ impl Error {
             Self::TooLarge { .. } => ErrorKind::TooLarge,
             Self::NotFound => ErrorKind::NotFound,
             Self::Paused => ErrorKind::Paused,
+            Self::Keyring(_) => ErrorKind::Keyring,
             Self::CacheTooNew { .. } => ErrorKind::CacheTooNew,
             Self::FolderChanged => ErrorKind::FolderChanged,
             Self::MeetingNotAnswerable => ErrorKind::Unsupported,
@@ -593,6 +598,7 @@ impl Error {
             Self::NoTls => "no-tls",
             Self::InvalidHost(_) => "invalid-host",
             Self::Auth(_) => "auth",
+            Self::Keyring(_) => "keyring",
             Self::AuthMechanism(_) => "auth-mechanism",
             Self::ImapUnavailable => "imap-unavailable",
             Self::Imap(e) => match e {
@@ -1204,5 +1210,14 @@ mod tests {
         assert!(!Error::Io(std::io::Error::new(std::io::ErrorKind::NetworkUnreachable, "x")).append_refused());
         assert_eq!(Error::CopyRefused("full".into()).to_string(), "full");
         assert!(!Error::CopyRefused("full".into()).is_transient());
+    }
+
+    #[test]
+    fn a_keyring_that_does_not_answer_is_tried_again_and_asks_for_no_login() {
+        let e = Error::Keyring("the keyring is locked".into());
+        assert_eq!(e.kind(), ErrorKind::Keyring);
+        assert!(e.is_transient() && e.retry_later());
+        assert!(!e.link_lost());
+        assert_eq!(e.to_string(), "the keyring is locked");
     }
 }

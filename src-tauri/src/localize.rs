@@ -33,6 +33,7 @@ fn error_ru(err: &Error) -> String {
         Error::NoTls => "сервер не поддерживает шифрование (STARTTLS); пароль не отправлен".into(),
         Error::InvalidHost(h) => format!("неверное имя сервера: {h}"),
         Error::Auth(m) => format!("сервер отклонил вход: {m}"),
+        Error::Keyring(m) => m.clone(),
         Error::AuthMechanism(m) => {
             let m = if m.is_empty() { "ничего" } else { m };
             format!("сервер не предлагает поддерживаемый способ входа (предлагает: {m}); нужен PLAIN или LOGIN")

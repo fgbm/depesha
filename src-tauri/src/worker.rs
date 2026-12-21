@@ -1522,8 +1522,9 @@ impl Ops {
                     Err(e) => {
                         op.log_failure(&self.account.id, "connect", attempt + 1, false, &e);
                         // A failure the user must fix (a wrong password) is not "no
-                        // network"; a network one backs off, growing, with a ceiling.
-                        if e.is_transient() && !needs_user(&e) {
+                        // network", nor is a silent keyring; a network one backs off,
+                        // growing, with a ceiling.
+                        if e.is_transient() && !needs_user(&e) && !matches!(e, Error::Keyring(_)) {
                             self.net_backoff = net_backoff(self.net_backoff);
                             self.no_network_until = Some(SystemTime::now() + self.net_backoff);
                         }

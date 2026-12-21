@@ -63,6 +63,7 @@ fn samples() -> Vec<(String, Error)> {
     add("no-tls", Error::NoTls);
     add("invalid-host", Error::InvalidHost("bad host".into()));
     add("auth", Error::Auth("no way".into()));
+    add("keyring", Error::Keyring("the keyring said no".into()));
     add("auth-mechanism", Error::AuthMechanism("CRAM-MD5".into()));
     add("imap-unavailable", Error::ImapUnavailable);
     add("imap-no", Error::Imap(I::No("code: None, info: Some(\"Internal error\")".into())));

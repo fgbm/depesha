@@ -24,6 +24,7 @@ En|certificate|untrusted certificate mail.example.org: the reason
 En|no-tls|the server does not support encryption (STARTTLS); the password was not sent
 En|invalid-host|invalid server name: bad host
 En|auth|the server rejected the login: no way
+En|keyring|the keyring said no
 En|auth-mechanism|the server offers no supported login method (offers: CRAM-MD5); PLAIN or LOGIN is needed
 En|imap-unavailable|the server accepted the password but did not open the mailbox over IMAP. On Exchange: IMAP is off for the mailbox (ImapEnabled) or the MSExchangeIMAP4BE service is not running
 En|imap-no|IMAP: refused: Internal error
@@ -102,6 +103,7 @@ Ru|certificate|недоверенный сертификат mail.example.org: t
 Ru|no-tls|сервер не поддерживает шифрование (STARTTLS); пароль не отправлен
 Ru|invalid-host|неверное имя сервера: bad host
 Ru|auth|сервер отклонил вход: no way
+Ru|keyring|the keyring said no
 Ru|auth-mechanism|сервер не предлагает поддерживаемый способ входа (предлагает: CRAM-MD5); нужен PLAIN или LOGIN
 Ru|imap-unavailable|сервер принял пароль, но не открыл ящик по IMAP. На Exchange: для ящика выключен IMAP (ImapEnabled) или не запущена служба MSExchangeIMAP4BE
 Ru|imap-no|IMAP: сервер отказал: Internal error

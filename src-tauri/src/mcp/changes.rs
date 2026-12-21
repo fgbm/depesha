@@ -175,6 +175,7 @@ pub(super) fn reason(error: &CmdError) -> String {
             "The mail server cannot be reached now."
         }
         ErrorKind::Paused | ErrorKind::Auth => PAUSED,
+        ErrorKind::Keyring => "Depesha cannot read the system keyring now.",
         _ => "The mail server refused.",
     }
     .to_owned()

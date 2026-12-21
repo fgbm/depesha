@@ -331,14 +331,13 @@ impl AppState {
         if let AuthMethod::OAuth { provider } = account.auth {
             return self.oauth_credentials(account, provider).await;
         }
-        match secrets::get(&account.id).await {
-            Ok(Some(password)) => Ok(Credentials::new(account.username.clone(), password)),
-            Ok(None) => Err(depesha_core::Error::Auth(tr!(
+        let password = saved_secret(secrets::get(&account.id).await, || {
+            tr!(
                 "no saved password: enter it in the account settings",
                 "пароль не сохранён, введите его в настройках ящика"
-            ))),
-            Err(e) => Err(depesha_core::Error::Auth(e.message)),
-        }
+            )
+        })?;
+        Ok(Credentials::new(account.username.clone(), password))
     }
 
     /// A valid access token: the cached one, or a fresh one from the refresh token.
@@ -361,17 +360,13 @@ impl AppState {
         if let Some(token) = cached(self) {
             return Ok(Credentials::oauth(account.username.clone(), token));
         }
-        let refresh_token = match secrets::get(&account.id).await {
-            Ok(Some(t)) => t,
-            Ok(None) => {
-                return Err(depesha_core::Error::Auth(tr!(
-                    "no saved sign-in: sign in with {} again",
-                    "вход не сохранён: войдите через {} заново",
-                    crate::localize::provider_title(provider, crate::lang::current())
-                )));
-            }
-            Err(e) => return Err(depesha_core::Error::Auth(e.message)),
-        };
+        let refresh_token = saved_secret(secrets::get(&account.id).await, || {
+            tr!(
+                "no saved sign-in: sign in with {} again",
+                "вход не сохранён: войдите через {} заново",
+                crate::localize::provider_title(provider, crate::lang::current())
+            )
+        })?;
         let client = self
             .settings()
             .oauth_client(provider)
@@ -494,10 +489,34 @@ impl AppState {
     }
 }
 
+/// Only a secret that is not there asks for a login: a failing keyring may answer on the next try.
+fn saved_secret(
+    found: CmdResult<Option<String>>,
+    missing: impl FnOnce() -> String,
+) -> Result<String, depesha_core::Error> {
+    match found {
+        Ok(Some(secret)) => Ok(secret),
+        Ok(None) => Err(depesha_core::Error::Auth(missing())),
+        Err(e) => Err(depesha_core::Error::Keyring(e.message)),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use depesha_core::removed;
+
+    #[test]
+    fn a_keyring_that_fails_is_not_a_refused_login() {
+        use depesha_core::ErrorKind;
+        let failed = CmdError::new(ErrorKind::Keyring, "the keyring is locked");
+        let e = saved_secret(Err(failed), String::new).unwrap_err();
+        assert_eq!((e.kind(), e.is_transient()), (ErrorKind::Keyring, true));
+        assert_eq!(e.to_string(), "the keyring is locked");
+        let e = saved_secret(Ok(None), || "no password".into()).unwrap_err();
+        assert_eq!((e.kind(), e.is_transient()), (ErrorKind::Auth, false));
+        assert_eq!(saved_secret(Ok(Some("secret".into())), String::new).unwrap(), "secret");
+    }
 
     #[test]
     fn a_newer_open_makes_an_older_one_stale() {
