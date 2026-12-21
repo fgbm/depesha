@@ -52,13 +52,15 @@ pub use waiting::{ParkJob, ParkKind, Parking, WaitFolder, moves, parks, waiting_
 /// corrupt the file, and commits are lost from the end only: folder states are written
 /// after their mail, so they never run ahead of it, and the next sync fetches it again.
 /// `busy_timeout`: a writer waits for a reader rather than failing at once.
-const PRAGMAS: &str =
-    "PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;";
+/// `cache_size`: negative is KiB; the default 2 MiB is small for a mailbox.
+const PRAGMAS: &str = "PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = ON; \
+     PRAGMA busy_timeout = 5000; PRAGMA cache_size = -16384;";
 
 /// The read connection: no `journal_mode` (a read-only connection cannot set it, and WAL is
 /// already the file's), `query_only` so nothing here can write, and the same wait as the
 /// writer for a lock held meanwhile.
-const READ_PRAGMAS: &str = "PRAGMA busy_timeout = 5000; PRAGMA foreign_keys = ON; PRAGMA query_only = ON;";
+const READ_PRAGMAS: &str =
+    "PRAGMA busy_timeout = 5000; PRAGMA foreign_keys = ON; PRAGMA query_only = ON; PRAGMA cache_size = -16384;";
 
 /// A change of the cache: run once, in one transaction with the new `user_version`.
 type Step = fn(&Connection) -> Result<()>;
@@ -4239,6 +4241,10 @@ mod tests {
         assert_eq!(query_only, 1);
         let busy: i64 = read.query_row("PRAGMA busy_timeout", [], |r| r.get(0)).unwrap();
         assert_eq!(busy, 5000);
+        for conn in [&*read, &*store.conn()] {
+            let cache: i64 = conn.query_row("PRAGMA cache_size", [], |r| r.get(0)).unwrap();
+            assert_eq!(cache, -16384);
+        }
         assert!(
             read.execute("CREATE TABLE probe (x)", []).is_err(),
             "a write is refused"
