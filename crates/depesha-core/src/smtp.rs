@@ -24,6 +24,7 @@ use crate::{Error, Result, tls};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
 const REPLY_TIMEOUT: Duration = Duration::from_secs(120);
+const WRITE_CHUNK: usize = 16 * 1024;
 
 /// `Importance: high` (RFC 2156) and `X-Priority: 1 (Highest)`, the pair Outlook writes.
 fn importance_headers(
@@ -792,10 +793,20 @@ impl Conn {
         }
     }
 
+    /// The limit is on a stall, not on the whole upload: each chunk and the flush get their own.
+    async fn write(&mut self, bytes: &[u8]) -> Result<()> {
+        let stalled = |_| Error::Timeout("SMTP upload");
+        for chunk in bytes.chunks(WRITE_CHUNK) {
+            timeout(REPLY_TIMEOUT, self.stream.write_all(chunk))
+                .await
+                .map_err(stalled)??;
+        }
+        timeout(REPLY_TIMEOUT, self.stream.flush()).await.map_err(stalled)??;
+        Ok(())
+    }
+
     async fn command(&mut self, line: &str) -> Result<Reply> {
-        self.stream.write_all(line.as_bytes()).await?;
-        self.stream.write_all(b"\r\n").await?;
-        self.stream.flush().await?;
+        self.write(format!("{line}\r\n").as_bytes()).await?;
         self.reply().await
     }
 
@@ -1140,8 +1151,7 @@ pub async fn send_with_stage(
 }
 
 async fn data(conn: &mut Conn, raw: &[u8]) -> Result<()> {
-    conn.stream.write_all(&dot_stuff(raw)).await?;
-    conn.stream.flush().await?;
+    conn.write(&dot_stuff(raw)).await?;
     // Once the terminator may have reached the server, a retry can duplicate the message.
     let reply = conn
         .command(".")
@@ -1958,5 +1968,54 @@ mod tests {
         assert!(!line.contains("tag="), "{line}");
         // A failure without codes names its variant on its own.
         assert!(line.contains("error=\"auth\""), "{line}");
+    }
+
+    fn conn_to(client: tokio::io::DuplexStream) -> Conn {
+        Conn {
+            stream: BufStream::new(Box::new(client) as Box<dyn Io>),
+            name: "test".into(),
+        }
+    }
+
+    /// Long enough to tell a hang from a slow upload, on the paused clock.
+    const HANG: Duration = Duration::from_secs(24 * 3600);
+
+    #[tokio::test(start_paused = true)]
+    async fn a_server_that_stops_reading_the_letter_times_out_and_the_send_may_be_retried() {
+        let (client, _server) = tokio::io::duplex(1024);
+        let letter = vec![b'a'; 100 * 1024];
+        let err = timeout(HANG, data(&mut conn_to(client), &letter))
+            .await
+            .expect("the upload hangs")
+            .unwrap_err();
+        assert!(matches!(err, Error::Timeout("SMTP upload")), "{err:?}");
+        assert!(err.is_transient());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_slow_upload_that_keeps_moving_is_not_cut() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let (client, mut server) = tokio::io::duplex(1024);
+        let letter = vec![b'a'; 160 * 1024];
+        let server = tokio::spawn(async move {
+            let mut got = Vec::new();
+            let mut part = vec![0; 16 * 1024];
+            while !got.ends_with(b"\r\n.\r\n") {
+                tokio::time::sleep(Duration::from_secs(60)).await;
+                let mut filled = 0;
+                while filled < part.len() && !got.ends_with(b"\r\n.\r\n") {
+                    let n = server.read(&mut part[filled..]).await.unwrap();
+                    assert!(n > 0, "the client gave up");
+                    got.extend_from_slice(&part[filled..filled + n]);
+                    filled += n;
+                }
+            }
+            server.write_all(b"250 queued\r\n").await.unwrap();
+            got.len()
+        });
+        let started = tokio::time::Instant::now();
+        data(&mut conn_to(client), &letter).await.unwrap();
+        assert!(started.elapsed() > REPLY_TIMEOUT * 4, "the upload was not slow");
+        assert_eq!(server.await.unwrap(), letter.len() + b"\r\n.\r\n".len());
     }
 }

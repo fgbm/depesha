@@ -126,6 +126,7 @@ fn timeout_ru(what: &str) -> &str {
         "TLS handshake" => "согласование TLS",
         "search answer" => "ответ на поиск",
         "SMTP answer" => "ответ SMTP",
+        "SMTP upload" => "отправка по SMTP",
         "operation" => "операция",
         "connecting to the list server" => "подключение к серверу рассылки",
         "list server answer" => "ответ сервера рассылки",
