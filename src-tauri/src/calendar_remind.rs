@@ -464,7 +464,8 @@ mod tests {
                 account_id: "b".into(),
                 calendar: None,
                 href: None,
-                error: CmdError::new(ErrorKind::Network, "down"),
+                // A secret the keyring did not give: the mailbox was not even asked.
+                error: CmdError::new(ErrorKind::Keyring, "locked"),
             }],
             calendars: Vec::new(),
         });
@@ -694,6 +695,7 @@ mod tests {
             ErrorKind::Auth,
             ErrorKind::RateLimited,
             ErrorKind::Certificate,
+            ErrorKind::Keyring,
             ErrorKind::Other,
         ] {
             assert!(!network_failed(&[failed(kind)]), "{kind:?}");

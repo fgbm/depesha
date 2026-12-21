@@ -57,6 +57,8 @@ struct Marks {
     held: HashSet<String>,
     // Mailboxes whose last ask, from any path, was refused the login as a whole.
     refused: HashSet<String>,
+    // Mailboxes whose calendar's secret the keyring did not give at its last read, from any path.
+    unread: HashSet<String>,
 }
 
 impl<S> Default for Service<S> {
@@ -70,14 +72,15 @@ impl<S> Default for Service<S> {
 
 impl<S> Service<S> {
     /// Drops the mailbox's session and lets the background ask it again: its settings changed,
-    /// or the mailbox is gone. True when it cleared the mark of a refused login, for
-    /// [`tell_refused`].
+    /// or the mailbox is gone. True when it cleared a mark the status is told by, for
+    /// [`tell_changed`].
     pub fn forget(&self, account_id: &str) -> bool {
         lock(&self.sessions).remove(account_id);
         let mut marks = lock(&self.marks);
         *marks.generations.entry(account_id.to_owned()).or_default() += 1;
         marks.held.remove(account_id);
-        marks.refused.remove(account_id)
+        let unread = marks.unread.remove(account_id);
+        marks.refused.remove(account_id) || unread
     }
 
     fn slot(&self, account_id: &str) -> Slot<S> {
@@ -112,6 +115,19 @@ impl<S> Service<S> {
             }
             Some(ErrorKind::Auth) => changed = marks.refused.insert(account_id.to_owned()),
             Some(_) => {}
+        });
+        changed
+    }
+
+    // `read`: the keyring answered, with a secret or without one. True when the mark changed.
+    fn note_secret(&self, account_id: &str, begun: &Generations, read: bool) -> bool {
+        let mut changed = false;
+        self.mark(account_id, begun, |marks| {
+            changed = if read {
+                marks.unread.remove(account_id)
+            } else {
+                marks.unread.insert(account_id.to_owned())
+            };
         });
         changed
     }
@@ -236,10 +252,10 @@ pub struct Failed {
 /// `keep`, the asks of the grid, the cache stands in for what did not answer and keeps what did.
 pub async fn events(state: &Arc<AppState>, from: i64, to: i64, keep: bool) -> CmdResult<Span> {
     let (from, to) = window(from, to)?;
-    let (mailboxes, begun) = sources(state).await;
-    let asked: Vec<String> = mailboxes.iter().map(|m| m.id().to_owned()).collect();
-    let (mut span, refused_changed) = ask_all(&state.calendar, mailboxes, &begun, from, to, |_| true).await;
-    tell_refused(state, refused_changed);
+    let sources = sources(state).await;
+    let asked: Vec<String> = sources.ids().map(str::to_owned).collect();
+    let (mut span, changed) = ask_all(&state.calendar, sources, from, to, |_| true).await;
+    tell_changed(state, changed);
     if keep {
         span = with_saved(state, span, asked, (from.timestamp(), to.timestamp())).await?;
     }
@@ -256,9 +272,9 @@ pub async fn background_events(
     running: impl Fn(&str) -> bool,
 ) -> CmdResult<Span> {
     let (from, to) = window(from, to)?;
-    let (mailboxes, begun) = sources(state).await;
-    let (mut span, refused_changed) = ask_background(&state.calendar, mailboxes, &begun, from, to, running).await;
-    tell_refused(state, refused_changed);
+    let sources = sources(state).await;
+    let (mut span, changed) = ask_background(&state.calendar, sources, from, to, running).await;
+    tell_changed(state, changed);
     cancel_by_letters(&state.store, &mut span.events).await;
     Ok(span)
 }
@@ -672,30 +688,54 @@ async fn forget_saved(store: &Arc<Store>, account_id: &str, id: &str, cut: Optio
     }
 }
 
-// The plugin reads the marks of refused logins through `status` and hears of a change here, once
-// the lock of the marks is released. A mark that changed nothing tells nothing, so the plugin's
-// asks that follow cannot loop.
-pub fn tell_refused(state: &AppState, changed: bool) {
+// The plugin asks `status` again when a mark of a refused login or of an unread secret changed. It
+// hears of that here, once the lock of the marks is released. A mark that changed nothing tells
+// nothing, so the plugin's asks that follow cannot loop.
+pub fn tell_changed(state: &AppState, changed: bool) {
     if changed {
         state.emit("calendar-changed", serde_json::json!({}));
     }
 }
 
-pub async fn status(state: &Arc<AppState>) -> CmdResult<Vec<Status>> {
-    let mut all = Vec::new();
+pub async fn status(state: &Arc<AppState>) -> Vec<Status> {
+    let begun = state.calendar.generations();
+    let mut found = Vec::new();
     for account in state.accounts() {
         let Some(kind) = kind(&account) else {
             continue;
         };
-        let has_secret = kind != Kind::Exchange && secrets::get(&calendar_key(&account.id)).await?.is_some();
-        let refused = state.calendar.refused(&account.id);
-        all.push(Status {
-            state: state_of(kind, has_secret, refused),
-            account_id: account.id,
-            kind,
-        });
+        let has_secret = match kind {
+            Kind::Exchange => Ok(false),
+            Kind::Yandex | Kind::Google => secrets::get(&calendar_key(&account.id)).await.map(|s| s.is_some()),
+        };
+        found.push((account.id, kind, has_secret));
     }
-    Ok(all)
+    let (all, changed) = statuses(&state.calendar, &begun, found);
+    tell_changed(state, changed);
+    all
+}
+
+// By mailbox, whether its calendar's secret is kept. A secret the keyring did not give may well be
+// there: such a mailbox is ready, and the grid tells of the failure and offers to ask again. The
+// flag is true when a mark of an unread secret changed.
+fn statuses<S>(
+    service: &Service<S>,
+    begun: &Generations,
+    found: Vec<(String, Kind, CmdResult<bool>)>,
+) -> (Vec<Status>, bool) {
+    let mut changed = false;
+    let all = found
+        .into_iter()
+        .map(|(account_id, kind, has_secret)| {
+            changed |= service.note_secret(&account_id, begun, has_secret.is_ok());
+            Status {
+                state: state_of(kind, has_secret.unwrap_or(true), service.refused(&account_id)),
+                account_id,
+                kind,
+            }
+        })
+        .collect();
+    (all, changed)
 }
 
 // The app password is kept only once Yandex lists the calendars with it. A refused one comes
@@ -720,16 +760,14 @@ pub async fn list(state: &Arc<AppState>, account_id: &str) -> CmdResult<Vec<Cale
         return Err(no_password());
     };
     let begun = state.calendar.generations();
-    let source = Source::of(state, kind, account, &state.settings())
-        .await?
-        .ok_or_else(not_connected)?;
+    let source = source(state, &begun, kind, account).await?;
     let slot = state.calendar.slot(account_id);
     let answer = ask(&slot, &source, Ask::Calendars).await;
     let failed = answer.as_ref().err().map(Error::kind);
-    let refused_changed = state
+    let changed = state
         .calendar
         .note_login(account_id, &begun, failed, source.renews_login());
-    tell_refused(state, refused_changed);
+    tell_changed(state, changed);
     Ok(calendars_of(account_id, answer?.calendars))
 }
 
@@ -743,9 +781,7 @@ pub async fn remove(state: &Arc<AppState>, account_id: &str, id: &str, version: 
     let kind = kind(&account).ok_or_else(not_connected)?;
     removable(kind)?;
     let begun = state.calendar.generations();
-    let source = Source::of(state, kind, account, &state.settings())
-        .await?
-        .ok_or_else(not_connected)?;
+    let source = source(state, &begun, kind, account).await?;
     let slot = state.calendar.slot(account_id);
     let removal = Ask::Remove {
         id,
@@ -754,10 +790,10 @@ pub async fn remove(state: &Arc<AppState>, account_id: &str, id: &str, version: 
     };
     let answer = ask(&slot, &source, removal).await;
     let failed = answer.as_ref().err().map(Error::kind);
-    let refused_changed = state
+    let changed = state
         .calendar
         .note_login(account_id, &begun, failed, source.renews_login());
-    tell_refused(state, refused_changed);
+    tell_changed(state, changed);
     let cut = answer?.removed;
     forget_saved(&state.store, account_id, id, cut).await;
     // To every window: a removal from a letter's window refreshes the grid of the main one. A
@@ -879,31 +915,83 @@ fn not_connected() -> CmdError {
     )
 }
 
-// The mailboxes to ask, in the order of the settings: every Exchange one, and every CalDAV one
-// whose app password or grant is kept. The sessions of the mailboxes not among them go. The
-// generations are taken before a secret is read.
-async fn sources(state: &Arc<AppState>) -> (Vec<Source>, Generations) {
+// The mailbox a person asked about.
+async fn source(state: &Arc<AppState>, begun: &Generations, kind: Kind, account: Account) -> CmdResult<Source> {
+    let id = account.id.clone();
+    let found = Source::of(state, kind, account, &state.settings()).await;
+    tell_changed(state, state.calendar.note_secret(&id, begun, found.is_ok()));
+    found?.ok_or_else(not_connected)
+}
+
+struct Sources<M> {
+    // In the order of the settings: every Exchange mailbox, and every CalDAV one whose app password
+    // or grant is kept.
+    mailboxes: Vec<M>,
+    // The mailboxes whose secret the keyring did not give: each failed as a whole, without an ask.
+    unread: Vec<Failed>,
+    // Taken before a secret is read.
+    begun: Generations,
+}
+
+async fn sources(state: &Arc<AppState>) -> Sources<Source> {
     let begun = state.calendar.generations();
     let settings = state.settings();
-    let mut sources = Vec::new();
+    let mut found = Vec::new();
     for account in state.accounts() {
         let Some(kind) = kind(&account) else {
             continue;
         };
-        let tag = mailbox_tag(&account.id);
-        match Source::of(state, kind, account, &settings).await {
-            Ok(Some(mailbox)) => sources.push(mailbox),
-            Ok(None) => {}
-            Err(e) => tracing::warn!(
-                account = %tag,
-                kind = e.kind.as_str(),
-                tag = e.tag,
-                "calendar: the secret of the calendar was not read"
-            ),
-        }
+        let id = account.id.clone();
+        found.push((id, Source::of(state, kind, account, &settings).await));
     }
-    lock(&state.calendar.sessions).retain(|id, _| sources.iter().any(|s| s.id() == id));
-    (sources, begun)
+    let (sources, changed) = Sources::of(&state.calendar, begun, found);
+    tell_changed(state, changed);
+    sources
+}
+
+impl<M: Mailbox> Sources<M> {
+    // The sessions of the mailboxes not among them go. The flag is true when a mark of an unread
+    // secret changed.
+    fn of(
+        service: &Service<M::Session>,
+        begun: Generations,
+        found: Vec<(String, CmdResult<Option<M>>)>,
+    ) -> (Self, bool) {
+        let mut sources = Self {
+            mailboxes: Vec::new(),
+            unread: Vec::new(),
+            begun,
+        };
+        let mut changed = false;
+        for (account_id, mailbox) in found {
+            changed |= service.note_secret(&account_id, &sources.begun, mailbox.is_ok());
+            match mailbox {
+                Ok(Some(mailbox)) => sources.mailboxes.push(mailbox),
+                Ok(None) => {}
+                Err(error) => {
+                    tracing::warn!(
+                        account = %mailbox_tag(&account_id),
+                        kind = error.kind.as_str(),
+                        tag = error.tag,
+                        "calendar: the secret of the calendar was not read"
+                    );
+                    sources.unread.push(Failed {
+                        account_id,
+                        calendar: None,
+                        href: None,
+                        error,
+                    });
+                }
+            }
+        }
+        lock(&service.sessions).retain(|id, _| sources.ids().any(|s| s == id));
+        (sources, changed)
+    }
+
+    fn ids(&self) -> impl Iterator<Item = &str> {
+        let unread = self.unread.iter().map(|f| f.account_id.as_str());
+        self.mailboxes.iter().map(Mailbox::id).chain(unread)
+    }
 }
 
 // The hrefs of the mailbox's calendars the user unticked. The plugin keeps them under `hidden`
@@ -1441,33 +1529,37 @@ impl Mailbox for Google {
 
 async fn ask_background<M: Mailbox>(
     service: &Service<M::Session>,
-    mailboxes: Vec<M>,
-    begun: &Generations,
+    sources: Sources<M>,
     from: DateTime<Utc>,
     to: DateTime<Utc>,
     running: impl Fn(&str) -> bool,
 ) -> (Span, bool) {
+    let begun = sources.begun.clone();
     let asked = |id: &str| running(id) && !service.held(id);
-    let (span, refused_changed) = ask_all(service, mailboxes, begun, from, to, asked).await;
+    let (span, changed) = ask_all(service, sources, from, to, asked).await;
     for f in &span.failed {
         if f.href.is_none() && kind_needs_user(f.error.kind) {
-            service.hold(&f.account_id, begun);
+            service.hold(&f.account_id, &begun);
         }
     }
-    (span, refused_changed)
+    (span, changed)
 }
 
 // The mailboxes are asked at once, so a slow one does not hold the others up. The order of the
-// answer does not depend on which mailbox answers first. `begun` was taken before the
-// credentials of `mailboxes` were read. The flag is true when a mark of a refused login changed.
+// answer does not depend on which mailbox answers first. The flag is true when a mark of a refused
+// login changed.
 async fn ask_all<M: Mailbox>(
     service: &Service<M::Session>,
-    mailboxes: Vec<M>,
-    begun: &Generations,
+    sources: Sources<M>,
     from: DateTime<Utc>,
     to: DateTime<Utc>,
     asked: impl Fn(&str) -> bool,
 ) -> (Span, bool) {
+    let Sources {
+        mailboxes,
+        unread,
+        begun,
+    } = sources;
     let mailboxes: Vec<M> = mailboxes.into_iter().filter(|m| asked(m.id())).collect();
     let ids: Vec<(String, bool)> = mailboxes
         .iter()
@@ -1489,14 +1581,14 @@ async fn ask_all<M: Mailbox>(
     }
     let mut span = Span {
         events: Vec::new(),
-        failed: Vec::new(),
+        failed: unread.into_iter().filter(|f| asked(&f.account_id)).collect(),
         calendars: Vec::new(),
     };
-    let mut refused_changed = false;
+    let mut changed = false;
     for ((account_id, renews_login), result) in ids.into_iter().zip(results) {
         let result = result.unwrap_or(Err(Error::Closed));
         let failed = result.as_ref().err().map(Error::kind);
-        refused_changed |= service.note_login(&account_id, begun, failed, renews_login);
+        changed |= service.note_login(&account_id, &begun, failed, renews_login);
         match result {
             Ok(answer) => {
                 span.events.extend(answer.events);
@@ -1518,7 +1610,7 @@ async fn ask_all<M: Mailbox>(
         }
     }
     sort(&mut span.events);
-    (span, refused_changed)
+    (span, changed)
 }
 
 // A kept session may carry an OAuth bearer that ran out after it was opened (the bearer is fixed
@@ -2338,12 +2430,20 @@ mod tests {
         ask_marking(service, mailboxes, asked).await.0
     }
 
+    // The keyring gave the secrets of these mailboxes.
+    fn sources_of(service: &Service<Seat>, mailboxes: &[&Fake]) -> Sources<Fake> {
+        Sources {
+            mailboxes: mailboxes.iter().map(|&m| m.clone()).collect(),
+            unread: Vec::new(),
+            begun: service.generations(),
+        }
+    }
+
     // With whether a mark of a refused login changed.
     async fn ask_marking(service: &Service<Seat>, mailboxes: &[&Fake], asked: impl Fn(&str) -> bool) -> (Span, bool) {
         let from = Utc.with_ymd_and_hms(2026, 12, 6, 21, 0, 0).unwrap();
         let to = Utc.with_ymd_and_hms(2026, 12, 13, 21, 0, 0).unwrap();
-        let mailboxes = mailboxes.iter().map(|&m| m.clone()).collect();
-        ask_all(service, mailboxes, &service.generations(), from, to, asked).await
+        ask_all(service, sources_of(service, mailboxes), from, to, asked).await
     }
 
     fn ids(span: &Span) -> Vec<&str> {
@@ -2385,10 +2485,109 @@ mod tests {
     async fn background(service: &Service<Seat>, mailboxes: &[&Fake]) -> Span {
         let from = Utc.with_ymd_and_hms(2026, 12, 9, 15, 0, 0).unwrap();
         let to = Utc.with_ymd_and_hms(2026, 12, 9, 17, 0, 0).unwrap();
-        let mailboxes = mailboxes.iter().map(|&m| m.clone()).collect();
-        ask_background(service, mailboxes, &service.generations(), from, to, |_| true)
+        ask_background(service, sources_of(service, mailboxes), from, to, |_| true)
             .await
             .0
+    }
+
+    fn locked() -> CmdError {
+        CmdError::new(ErrorKind::Keyring, "the keyring is locked")
+    }
+
+    // The mailbox `a`, whose secret the keyring gives or not, beside `b`.
+    fn with_secret(service: &Service<Seat>, a: CmdResult<Option<Fake>>, b: &Fake) -> (Sources<Fake>, bool) {
+        let found = vec![("a".to_owned(), a), ("b".to_owned(), Ok(Some(b.clone())))];
+        Sources::of(service, service.generations(), found)
+    }
+
+    #[tokio::test]
+    async fn a_mailbox_whose_secret_is_not_read_fails_as_a_whole_and_keeps_its_session_and_saved_meetings() {
+        let service = Service::default();
+        let a = fake(
+            "a",
+            vec![Ok(vec![meeting("a", "m", 9)]), Ok(vec![meeting("a", "m", 9)])],
+        );
+        let b = fake("b", vec![Ok(Vec::new()), Ok(vec![meeting("b", "n", 10)])]);
+        ask_once(&service, &[&a, &b]).await;
+        let (from, to) = days(9, 10);
+        let window = |t| DateTime::from_timestamp(t, 0).unwrap();
+        for background in [false, true] {
+            let (sources, _) = with_secret(&service, Err(locked()), &b);
+            let ids: Vec<String> = sources.ids().map(str::to_owned).collect();
+            assert_eq!(ids, ["b", "a"], "the saved meetings are looked up for both");
+            let (mut span, _) = if background {
+                ask_background(&service, sources, window(from), window(to), |_| true).await
+            } else {
+                ask_all(&service, sources, window(from), window(to), |_| true).await
+            };
+            assert_eq!(failed_calendars(&span), [("a", None, None)]);
+            assert_eq!(span.failed[0].error.kind, ErrorKind::Keyring);
+            let saved = saved_by(vec![(
+                "a",
+                Saved {
+                    events: vec![meeting("a", "old", 9)],
+                    calendars: Vec::new(),
+                },
+            )]);
+            merge(&mut span, &ids, &saved, (from, to), &HashMap::new());
+            assert!(ids_of(&span.events).contains(&"old"));
+        }
+        assert!(!service.held("a"), "the background asks it again");
+        let (sources, _) = with_secret(&service, Ok(Some(a.clone())), &b);
+        let (span, _) = ask_all(&service, sources, window(from), window(to), |_| true).await;
+        assert_eq!((ids(&span), failed(&span)), (vec!["m"], Vec::new()));
+        assert_eq!(opened_and_asked(&a), (1, vec![1, 1]), "over the session kept");
+    }
+
+    // A paused mailbox is left out of the background with its secret unread too.
+    #[tokio::test]
+    async fn an_unread_secret_of_a_mailbox_left_out_is_no_failure() {
+        let service = Service::default();
+        let (sources, _) = with_secret(&service, Err(locked()), &fake("b", Vec::new()));
+        let (from, to) = days(9, 10);
+        let window = |t| DateTime::from_timestamp(t, 0).unwrap();
+        let (span, _) = ask_background(&service, sources, window(from), window(to), |id| id != "a").await;
+        assert!(span.failed.is_empty());
+    }
+
+    // The plugin asks the statuses again on each `calendar-changed` this change brings.
+    #[test]
+    fn a_secret_is_told_of_when_it_stops_or_starts_to_be_read() {
+        let service = Service::default();
+        let b = fake("b", Vec::new());
+        let mut told = Vec::new();
+        for secret in [Ok(None), Err(locked()), Err(locked()), Ok(None), Ok(None)] {
+            told.push(with_secret(&service, secret, &b).1);
+        }
+        assert_eq!(told, [false, true, false, true, false]);
+        assert!(with_secret(&service, Err(locked()), &b).1);
+        let begun = service.generations();
+        assert!(service.forget("a"), "the mark goes with the settings it was of");
+        assert!(
+            !service.note_secret("a", &begun, false),
+            "a read begun before `forget` changes no mark"
+        );
+    }
+
+    #[test]
+    fn a_secret_not_read_is_ready_and_leaves_the_other_statuses() {
+        let service: Service<Seat> = Service::default();
+        let status = |a: CmdResult<bool>| {
+            let found = vec![
+                ("a".to_owned(), Kind::Yandex, a),
+                ("b".to_owned(), Kind::Exchange, Ok(false)),
+                ("c".to_owned(), Kind::Google, Ok(false)),
+            ];
+            let (all, changed) = statuses(&service, &service.generations(), found);
+            (all.iter().map(|s| s.state).collect::<Vec<_>>(), changed)
+        };
+        let ready = [State::Ready, State::Ready, State::NeedsAccess];
+        assert_eq!(status(Err(locked())), (ready.to_vec(), true));
+        assert_eq!(status(Err(locked())), (ready.to_vec(), false));
+        assert_eq!(
+            status(Ok(false)),
+            (vec![State::NeedsPassword, State::Ready, State::NeedsAccess], true)
+        );
     }
 
     // A wrong password tried again and again locks an AD account.

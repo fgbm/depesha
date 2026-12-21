@@ -433,7 +433,7 @@ pub(crate) async fn remove_mailbox(state: &AppState, id: &str) -> CmdResult<usiz
         state.emit("settings-changed", serde_json::json!({}));
     }
     state.forget_token(id);
-    crate::calendar::tell_refused(state, state.calendar.forget(id));
+    crate::calendar::tell_changed(state, state.calendar.forget(id));
     // Each secret is deleted even when deleting the other one fails.
     let own = secrets::delete(id).await;
     let calendar = secrets::delete(&secrets::calendar_key(id)).await;
@@ -2125,7 +2125,7 @@ pub async fn calendar_saved(state: St<'_>, from: i64, to: i64) -> CmdResult<Opti
 
 #[tauri::command]
 pub async fn calendar_status(state: St<'_>) -> CmdResult<Vec<crate::calendar::Status>> {
-    crate::calendar::status(state.inner()).await
+    Ok(crate::calendar::status(state.inner()).await)
 }
 
 // `password` is an app password of Yandex of the «Calendar» kind.
