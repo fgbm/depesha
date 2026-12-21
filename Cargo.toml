@@ -15,7 +15,6 @@ version = "0.9.5"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/fgbm/depesha"
-homepage = "https://github.com/fgbm/depesha"
 
 # The rules of #152. CI runs clippy with `-D warnings`, so `warn` fails there; an exception is
 # a local `#[allow(…, reason = "…")]` that says why, never a switch-off here.

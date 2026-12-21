@@ -1,0 +1,5 @@
+# The one place the Rust version is set: rustup reads it here and in every CI job.
+[toolchain]
+channel = "1.100.1"
+profile = "minimal"
+components = ["clippy", "rustfmt"]

@@ -10,6 +10,7 @@ on:
       - "src-tauri/**"
       - "Cargo.toml"
       - "Cargo.lock"
+      - "rust-toolchain.toml"
       - "package.json"
       - "package-lock.json"
       - "vite.config.*"
@@ -22,6 +23,8 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
+  # Every run starts from the cache, so incremental files only make it bigger.
+  CARGO_INCREMENTAL: 0
   # As in ci.yml (#185).
   CARGO_PROFILE_DEV_DEBUG: line-tables-only
 
@@ -34,7 +37,8 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
+      # The version is in rust-toolchain.toml.
+      - run: rustup toolchain install --no-self-update
       - uses: Swatinem/rust-cache@v2
         with:
           # Branches read the cache but do not write it: one writer (main) keeps the entry
@@ -53,7 +57,8 @@ jobs:
       - name: Where the print test crashed
         if: failure()
         run: |
-          bin=$(ls -t target/debug/deps/mac_print-* | grep -v '\.d$' | head -1)
+          bin=$(cargo test -p depesha --test mac_print --no-run --message-format=json \
+            | jq -r 'select(.target.name == "mac_print" and .executable != null) | .executable')
           lldb --batch -o run -o "bt all" -o quit -- "$bin" || true
 
   mac-build:
@@ -61,9 +66,8 @@ jobs:
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: clippy
+      # The version is in rust-toolchain.toml.
+      - run: rustup toolchain install --no-self-update
       - uses: Swatinem/rust-cache@v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}

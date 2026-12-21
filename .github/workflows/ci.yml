@@ -27,6 +27,8 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
+  # Every run starts from the cache, so incremental files only make it bigger.
+  CARGO_INCREMENTAL: 0
   # line-tables-only: debug builds keep file/line in a backtrace but drop the rest of the
   # debug info, so the target directory and the rust-cache entry are much smaller (#185).
   CARGO_PROFILE_DEV_DEBUG: line-tables-only
@@ -51,7 +53,7 @@ jobs:
           # What a platform build and the drop code need: the core and the shell of the app
           # (src-tauri/ covers tauri.conf.json and the icons), the dependencies, the frontend
           # build config, the drop code and the letter's frame (#124), their scripts and this file.
-          paths='^(crates/|src-tauri/|Cargo\.(toml|lock)$|package(-lock)?\.json$|vite\.config\.|src/lib/(drops|frameKeys|frameLink|frameRelay)\.ts|src/components/MailFrame\.svelte|e2e/((drops|drop-steps|frame-steps|webdriver)\.mjs|(native-drop|windows-display)\.ps1)|\.github/workflows/ci\.yml)'
+          paths='^(crates/|src-tauri/|Cargo\.(toml|lock)$|rust-toolchain\.toml$|package(-lock)?\.json$|vite\.config\.|src/lib/(drops|frameKeys|frameLink|frameRelay)\.ts|src/components/MailFrame\.svelte|e2e/((drops|drop-steps|frame-steps|webdriver)\.mjs|(native-drop|windows-display)\.ps1)|\.github/workflows/ci\.yml)'
           platform=false
           if [ "$ALWAYS" = true ]; then
             platform=true
@@ -136,9 +138,8 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libsoup-3.0-dev libjavascriptcoregtk-4.1-dev librsvg2-dev
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: rustfmt, clippy
+      # The version is in rust-toolchain.toml.
+      - run: rustup toolchain install --no-self-update
       - uses: Swatinem/rust-cache@v2
         with:
           # Branches read the cache but do not write it: one writer (main) keeps the entry
@@ -194,7 +195,8 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
+      # The version is in rust-toolchain.toml.
+      - run: rustup toolchain install --no-self-update
       - uses: Swatinem/rust-cache@v2
         with:
           # Branches read the cache but do not write it: one writer (main) keeps the entry
@@ -223,7 +225,8 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libsoup-3.0-dev libjavascriptcoregtk-4.1-dev librsvg2-dev \
             webkit2gtk-driver xvfb gnome-keyring libsecret-tools dbus-x11
-      - uses: dtolnay/rust-toolchain@stable
+      # The version is in rust-toolchain.toml.
+      - run: rustup toolchain install --no-self-update
       - uses: Swatinem/rust-cache@v2
         with:
           # Branches read the cache but do not write it: one writer (main) keeps the entry
@@ -282,7 +285,8 @@ jobs:
       DEPESHA_LOG: debug,depesha_lib=debug,depesha_core=debug
     steps:
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
+      # The version is in rust-toolchain.toml.
+      - run: rustup toolchain install --no-self-update
       - uses: Swatinem/rust-cache@v2
         with:
           # Branches read the cache but do not write it: one writer (main) keeps the entry
@@ -368,9 +372,8 @@ jobs:
           # appindicator library through pkg-config and aborts without one (the app's
           # tray is ksni, so the library is bundled into the AppImage but unused).
           sudo apt-get install -y libwebkit2gtk-4.1-dev libsoup-3.0-dev libjavascriptcoregtk-4.1-dev librsvg2-dev libayatana-appindicator3-dev
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: clippy
+      # The version is in rust-toolchain.toml.
+      - run: rustup toolchain install --no-self-update
       - uses: Swatinem/rust-cache@v2
         with:
           # Branches read the cache but do not write it: one writer (main) keeps the entry

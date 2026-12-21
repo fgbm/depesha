@@ -222,6 +222,7 @@ One-line fixes, a quick file read, running a build or test, committing, answerin
 
 ### Закреплённые версии
 
+- Rust — в `rust-toolchain.toml`, и только там: rustup берёт версию из файла и локально, и в CI (`rustup toolchain install` без аргументов). Почему: на плавающем `stable` выход новой версии роняет `main` на clippy без наших правок, а зелёная локальная проверка ничего не обещает. Поднимай версию отдельным коммитом вместе с правкой новых предупреждений; что изменилось — https://doc.rust-lang.org/stable/releases.html.
 - `typescript@5`: svelte-check 4.7 принимает peer `^5 || ^6`, TypeScript 7 роняет `npm install` с ERESOLVE.
 - `@codemirror/language@6.12.4`: `6.13.0` импортирует `@codemirror/streamparser`, но не объявляет его, vitest падает с «Cannot find package».
 - `@eslint/js@^9`: свежий `@eslint/js@10` требует eslint ^10 и даёт ERESOLVE при eslint 9.
