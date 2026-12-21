@@ -670,6 +670,13 @@ impl Store {
 
     /// A letter was opened: back with the reply, it no longer says so. Whether one did.
     pub fn followup_noticed(&self, account_id: &str, message_id: &str) -> Result<bool> {
+        if !self.any_row(
+            "SELECT 1 FROM followups
+             WHERE account_id = ?1 AND park = 'returned' AND noticed = 0 AND (anchor = ?2 OR answer_id = ?2)",
+            params![account_id, bare(message_id)],
+        )? {
+            return Ok(false);
+        }
         Ok(self.conn().execute(
             "UPDATE followups SET noticed = 1
              WHERE account_id = ?1 AND park = 'returned' AND noticed = 0 AND (anchor = ?2 OR answer_id = ?2)",

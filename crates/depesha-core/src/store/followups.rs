@@ -482,7 +482,7 @@ impl Store {
     /// letter is no longer in the cache is not counted: it is not in the list either, and
     /// counting it would leave a badge pointing at nothing.
     pub fn followups_count(&self) -> Result<FollowupCounts> {
-        Ok(self.conn().query_row(
+        Ok(self.read().query_row(
             &format!(
                 "SELECT COUNT(*) FILTER (WHERE fu.status = 'waiting'), COUNT(*) FILTER (WHERE fu.status != 'waiting')
                  FROM followups fu

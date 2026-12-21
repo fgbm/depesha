@@ -103,7 +103,7 @@ pub(super) fn v28_local_labels(conn: &Connection) -> Result<()> {
 impl Store {
     /// The account's labels, in the user's order (by name).
     pub fn labels(&self, account_id: &str) -> Result<Vec<Label>> {
-        let conn = self.conn();
+        let conn = self.read();
         let mut stmt = conn.prepare(
             "SELECT name, keyword, color, stripping FROM labels WHERE account_id = ?1 ORDER BY name COLLATE NOCASE",
         )?;
@@ -218,12 +218,12 @@ impl Store {
 
     /// The props of one folder: what the card shows.
     pub fn folder_prop(&self, account_id: &str, folder: &str) -> Result<Option<FolderProps>> {
-        Ok(folder_prop_of(&self.conn(), account_id, folder))
+        Ok(folder_prop_of(&self.read(), account_id, folder))
     }
 
     /// Everything known about a folder list, by name; the "Folders" subsection reads it.
     pub fn folder_props(&self, account_id: &str) -> Result<Vec<FolderProps>> {
-        let conn = self.conn();
+        let conn = self.read();
         let mut stmt = conn.prepare(
             "SELECT display_name, owner_kind, owner_name, rights, labels_on_server, permanent, label_check, refused, checked, folder
              FROM folder_props WHERE account_id = ?1",

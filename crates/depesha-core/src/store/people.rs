@@ -681,7 +681,7 @@ impl Store {
     /// without one as a person of that address. `query` keeps the ones whose name, an
     /// address or note holds it. Sorted by the name shown, so the list reads as people.
     pub fn people(&self, query: &str) -> Result<Vec<Person>> {
-        let conn = self.conn();
+        let conn = self.read();
         let mail = mail_index(&conn, None)?;
         let mut by_person: HashMap<i64, Vec<AddressRow>> = HashMap::new();
         let mut owned: std::collections::HashSet<String> = std::collections::HashSet::new();
@@ -755,7 +755,7 @@ impl Store {
     /// addresses of the correspondence without a rule are not records, so this tells a rule
     /// from their absence.
     pub fn person(&self, email: &str) -> Result<Option<Person>> {
-        let conn = self.conn();
+        let conn = self.read();
         match owner(&conn, &key_of(email))? {
             Some(id) => load(&conn, id),
             None => Ok(None),
@@ -1440,7 +1440,7 @@ impl Store {
 
     /// Every decision about the suggestions, in a settled order.
     pub fn hints(&self) -> Result<Vec<HintState>> {
-        let conn = self.conn();
+        let conn = self.read();
         let mut stmt = conn
             .prepare("SELECT id, subject, decision, shows, refusals, decided, shown FROM hints ORDER BY id, subject")?;
         Ok(stmt.query_map([], hint_row)?.collect::<rusqlite::Result<_>>()?)

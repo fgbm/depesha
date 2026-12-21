@@ -1445,6 +1445,12 @@ impl Store {
         }
     }
 
+    /// Asked before an `UPDATE` that usually changes nothing, so that it does not wait for the
+    /// writer. The guard is gone on return: in memory it is the writer's own lock.
+    fn any_row(&self, sql: &str, params: impl rusqlite::Params) -> Result<bool> {
+        Ok(self.read().query_row(sql, params, |_| Ok(())).optional()?.is_some())
+    }
+
     /// Runs `sql` on the cache to break it, for the tests of what the rules do when it fails.
     #[cfg(test)]
     pub(crate) fn break_for_test(&self, sql: &str) {
@@ -2099,7 +2105,7 @@ impl Store {
 
     /// The whole conversation, oldest first, from every folder but the trash and spam.
     pub fn thread(&self, account_id: &str, thread: &str) -> Result<Vec<MessageRow>> {
-        let conn = self.conn();
+        let conn = self.read();
         let mut stmt = conn.prepare(&format!(
             "SELECT {COLUMNS} FROM messages m JOIN folders f ON f.account_id = m.account_id AND f.name = m.folder
              WHERE m.account_id = ?1 AND m.thread = ?2 AND COALESCE(f.role, '') NOT IN ('trash', 'junk')
@@ -2299,7 +2305,7 @@ impl Store {
 
     /// What the reader answered to the invitation with this Message-ID, queued or sent.
     pub fn meeting_answer(&self, account_id: &str, message_id: &str) -> Result<Option<crate::calendar::Answer>> {
-        meeting_answers::of(&self.conn(), account_id, message_id)
+        meeting_answers::of(&self.read(), account_id, message_id)
     }
 
     /// The letter of the mailbox that brought the calendar's meeting `uid`, as `(id, Message-ID)`;
@@ -2500,7 +2506,7 @@ impl Store {
                     (SELECT COUNT(*) FROM messages m WHERE {cond})"
         );
         let (done, total): (i64, i64) = self
-            .conn()
+            .read()
             .prepare_cached(&sql)?
             .query_row(params![account_id, since], |r| Ok((r.get(0)?, r.get(1)?)))?;
         Ok((done as u64, total as u64))
@@ -2768,7 +2774,7 @@ impl Store {
         } else {
             "SELECT COUNT(*) FROM snoozed"
         };
-        Ok(self.conn().query_row(sql, [], |r| r.get(0))?)
+        Ok(self.read().query_row(sql, [], |r| r.get(0))?)
     }
 
     /// Everything cached for an account, all or none of it; shared data (trusted senders,
@@ -3310,7 +3316,7 @@ impl Store {
 
     pub fn is_trusted_sender(&self, email: &str) -> Result<bool> {
         Ok(self
-            .conn()
+            .read()
             .query_row("SELECT 1 FROM trusted_senders WHERE email = lower(?1)", [email], |_| {
                 Ok(())
             })
@@ -3321,7 +3327,7 @@ impl Store {
     /// A cached sender picture: `Some((uri, fetched))`, uri `None` when there was none.
     pub fn avatar(&self, key: &str) -> Result<Option<(Option<String>, i64)>> {
         Ok(self
-            .conn()
+            .read()
             .query_row("SELECT uri, fetched FROM avatars WHERE key = ?1", [key], |r| {
                 Ok((r.get(0)?, r.get(1)?))
             })
@@ -3355,6 +3361,12 @@ impl Store {
     /// had no verdict, and a re-sync does not bring headers of a letter already cached.
     /// True when the verdict changed: the list shows a logo by it.
     pub fn note_verdict(&self, id: i64, dmarc: bool) -> Result<bool> {
+        if !self.any_row(
+            "SELECT 1 FROM messages WHERE id = ?1 AND dmarc != ?2",
+            params![id, dmarc],
+        )? {
+            return Ok(false);
+        }
         let changed = self.conn().execute(
             "UPDATE messages SET dmarc = ?2 WHERE id = ?1 AND dmarc != ?2",
             params![id, dmarc],
@@ -3433,7 +3445,12 @@ impl Store {
     /// nothing keeps what the cache knows: Exchange tells its importance by a property the
     /// MIME of an opened letter may not carry.
     pub fn note_importance(&self, id: i64, importance: Importance) -> Result<()> {
-        if importance == Importance::Normal {
+        if importance == Importance::Normal
+            || !self.any_row(
+                "SELECT 1 FROM messages WHERE id = ?1 AND importance IS NOT ?2",
+                params![id, importance.to_db()],
+            )?
+        {
             return Ok(());
         }
         self.conn().execute(
@@ -4226,6 +4243,56 @@ mod tests {
             read.execute("CREATE TABLE probe (x)", []).is_err(),
             "a write is refused"
         );
+    }
+
+    #[test]
+    fn what_the_window_reads_does_not_wait_for_the_writer() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path().join("mail.sqlite")).unwrap();
+        store
+            .replace_folders("a", &[folder("INBOX", Some(FolderRole::Inbox))])
+            .unwrap();
+        let id = put(&store, "INBOX", 1, &with_ids("Привет", 100, "m@x", None), false);
+        let thread = store.get(id).unwrap().unwrap().thread;
+        store
+            .save_person(&crate::store::people::Person {
+                email: "ivan@example.org".into(),
+                note: "заметка".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let held = store.conn();
+        let answered = std::thread::scope(|scope| {
+            let store = &store;
+            scope.spawn(move || {
+                store.label_counts("a").unwrap();
+                assert_eq!(store.thread("a", &thread).unwrap().len(), 1);
+                store.is_trusted_sender("ivan@example.org").unwrap();
+                store.avatar("key").unwrap();
+                store.meeting_answer("a", "m@x").unwrap();
+                assert!(!store.people("").unwrap().is_empty());
+                assert!(store.person("ivan@example.org").unwrap().is_some());
+                store.labels("a").unwrap();
+                store.folder_prop("a", "INBOX").unwrap();
+                store.folder_props("a").unwrap();
+                store.hints().unwrap();
+                store.snoozed_count(false).unwrap();
+                store.snoozed_count(true).unwrap();
+                store.followups_count().unwrap();
+                assert_eq!(store.offline_progress("a", 0, false).unwrap(), (0, 1));
+                // Nothing to change: the writer is not asked.
+                assert!(!store.note_verdict(id, false).unwrap());
+                store.note_importance(id + 1, Importance::High).unwrap();
+                assert!(!store.followup_noticed("a", "<m@x>").unwrap());
+                tx.send(()).unwrap();
+            });
+            let answered = rx.recv_timeout(Duration::from_secs(10));
+            // Freed before the scope joins, or a waiting reader would hang the test.
+            drop(held);
+            answered
+        });
+        answered.expect("a read waited for the writer's lock");
     }
 
     /// "Snooze" on a series is one commit; a letter snoozed again keeps where it first came
