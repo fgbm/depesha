@@ -562,7 +562,7 @@ mod tests {
         let after = custom(&[("core.reply", &["q"]), ("core.archive", &["g"])]);
         let done = put_in(&config, &dir.path(), "core.archive", &wanted).unwrap();
         assert_eq!(done, Some((None, after.clone())));
-        let written = config::load(&dir.path());
+        let written = config::load(&dir.path()).unwrap().config;
         assert_eq!(written.settings.keybindings.custom, after);
         assert_eq!(lock(&config).settings, written.settings);
 
@@ -649,7 +649,7 @@ mod tests {
             custom(&[("core.reply", &["q"])])
         );
         assert_eq!(
-            config::load(&dir.path()).settings.keybindings.custom,
+            config::load(&dir.path()).unwrap().config.settings.keybindings.custom,
             custom(&[("core.reply", &["q"])])
         );
         assert!(matches!(

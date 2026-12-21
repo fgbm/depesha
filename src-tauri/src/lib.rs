@@ -110,20 +110,34 @@ fn init_logging(dir: &std::path::Path) -> Option<tracing_appender::non_blocking:
     Some(guard)
 }
 
-/// The cache cannot be opened (one from a newer version, a broken file): say why and
-/// quit, instead of starting without the mail, outbox and reminders kept in it.
-fn refuse_to_start(app: &tauri::App, e: &depesha_core::Error) {
+/// The cache or the settings cannot be read: say why and quit, instead of starting without
+/// the mailboxes, mail, outbox and reminders kept in them.
+fn refuse_to_start(app: &tauri::App, message: String) {
     use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
-    tracing::error!(kind = e.kind().as_str(), tag = e.tag(), "the cache did not open");
     if let Some(w) = app.get_webview_window("main") {
         best_effort("hide the window", w.hide());
     }
     let handle = app.handle().clone();
     app.dialog()
-        .message(crate::localize::error_now(e))
+        .message(message)
         .title(crate::lang::pick("Depesha", "Депеша"))
         .kind(MessageDialogKind::Error)
         .show(move |_| handle.exit(1));
+}
+
+/// The settings file did not parse and was set aside: without a word the mailboxes would
+/// seem to be gone.
+fn tell_config_set_aside(app: &tauri::App, kept: &std::path::Path) {
+    use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
+    let kept = kept.display();
+    app.dialog()
+        .message(crate::tr!(
+            "The settings file is damaged, and Depesha started with a clean slate. The previous file is kept: {kept}. To get your mailboxes back, close Depesha and rename it to accounts.json. If you went back to an older version, update Depesha first.",
+            "Файл настроек повреждён, и Депеша начала с чистого листа. Прежний файл сохранён: {kept}. Чтобы вернуть ящики, закройте Депешу и переименуйте его в accounts.json. Если вы вернулись на старую версию, сначала обновите Депешу."
+        ))
+        .title(crate::lang::pick("Depesha", "Депеша"))
+        .kind(MessageDialogKind::Warning)
+        .show(|_| {});
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -194,14 +208,33 @@ pub fn run() {
             }
 
             let config_path = config_dir.join("accounts.json");
-            let mut config = config::load(&config_path);
+            let config::Loaded { mut config, set_aside } = match config::load(&config_path) {
+                Ok(loaded) => loaded,
+                Err(e) => {
+                    crate::lang::set(config::Settings::default().lang());
+                    tracing::error!(kind = ?e.kind(), "accounts.json could not be read or set aside");
+                    let path = config_path.display();
+                    let why = crate::tr!(
+                        "The settings file could not be read: {path}\n\n{e}",
+                        "Не удалось прочитать файл настроек: {path}\n\n{e}"
+                    );
+                    refuse_to_start(app, why);
+                    return Ok(());
+                }
+            };
             // The language before the cache opens: its refusal is shown to the user.
             crate::lang::set(config.settings.lang());
             config::adopt_old_signatures(&mut config);
             let store = match Store::open(data_dir.join("mail.sqlite")) {
                 Ok(store) => store,
                 Err(e) => {
-                    refuse_to_start(app, &e);
+                    tracing::error!(kind = e.kind().as_str(), tag = e.tag(), "the cache did not open");
+                    // This run saves nothing: the file goes back, so that a start which works
+                    // still tells of it instead of finding no file.
+                    if let Some(kept) = &set_aside {
+                        best_effort("put accounts.json back", std::fs::rename(kept, &config_path));
+                    }
+                    refuse_to_start(app, crate::localize::error_now(&e));
                     return Ok(());
                 }
             };
@@ -287,6 +320,9 @@ pub fn run() {
             }
             background::sync_autostart(app.handle(), None, &settings);
             tray::start(app.handle());
+            if let Some(kept) = &set_aside {
+                tell_config_set_aside(app, kept);
+            }
 
             let handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {

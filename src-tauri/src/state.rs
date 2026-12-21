@@ -581,7 +581,7 @@ mod tests {
         assert_ne!(settings.undo_send_secs, 0, "an even thread's key was lost");
         assert_ne!(settings.dnd_until, 0, "an odd thread's key was lost");
         // The file on disk agrees with memory.
-        let saved = config::load(&path);
+        let saved = config::load(&path).unwrap().config;
         assert_eq!(saved.settings.undo_send_secs, settings.undo_send_secs);
         assert_eq!(saved.settings.dnd_until, settings.dnd_until);
         removed("remove the test folder", std::fs::remove_dir_all(&dir));
@@ -709,7 +709,7 @@ mod tests {
             |config: &Config| -> Vec<Vec<String>> { config.mcp.clients.iter().map(|c| c.accounts.clone()).collect() };
         let left = [vec!["b".to_owned()], vec![], vec!["b".to_owned()]];
         assert_eq!(access(&lock(&config)), left);
-        let saved = config::load(&path);
+        let saved = config::load(&path).unwrap().config;
         assert_eq!(access(&saved), left);
         assert_eq!(saved.accounts.iter().map(|a| a.id.as_str()).collect::<Vec<_>>(), ["b"]);
         removed("remove the test folder", std::fs::remove_dir_all(&dir));

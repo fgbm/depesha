@@ -1,4 +1,5 @@
-use std::path::Path;
+use std::io::{self, Write as _};
+use std::path::{Path, PathBuf};
 
 use crate::lang::{self, Lang};
 use depesha_core::account::{Account, OAuthProvider};
@@ -319,13 +320,31 @@ pub struct Template {
     pub text: String,
 }
 
-pub fn load(path: &Path) -> Config {
-    let mut config = match std::fs::read_to_string(path) {
-        Ok(text) => serde_json::from_str(&text).unwrap_or_else(|err| {
-            tracing::error!(%err, "accounts.json is broken, starting without accounts");
-            Config::default()
-        }),
-        Err(_) => Config::default(),
+pub struct Loaded {
+    pub config: Config,
+    /// Where a file that did not parse now is.
+    pub set_aside: Option<PathBuf>,
+}
+
+/// No file is a first start. An error means the mailboxes may be there and could not be read
+/// or kept, so the caller must not go on with an empty config.
+pub fn load(path: &Path) -> io::Result<Loaded> {
+    let (mut config, set_aside) = match std::fs::read(path) {
+        Ok(bytes) => match serde_json::from_slice(&bytes) {
+            Ok(config) => (config, None),
+            Err(err) => {
+                // Not the message: it may quote the file.
+                tracing::error!(
+                    line = err.line(),
+                    column = err.column(),
+                    category = ?err.classify(),
+                    "accounts.json does not parse, setting it aside"
+                );
+                (Config::default(), Some(move_aside(path)?))
+            }
+        },
+        Err(e) if e.kind() == io::ErrorKind::NotFound => (Config::default(), None),
+        Err(e) => return Err(e),
     };
     // Templates moved into the templates plugin (0.5.0).
     let s = &mut config.settings;
@@ -334,7 +353,21 @@ pub fn load(path: &Path) -> Config {
         s.plugin_settings
             .insert("templates".into(), serde_json::json!({ "list": list }));
     }
-    config
+    Ok(Loaded { config, set_aside })
+}
+
+// The next save would overwrite the file, so it moves beside itself first.
+fn move_aside(path: &Path) -> io::Result<PathBuf> {
+    let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+    let secs = chrono::Utc::now().timestamp();
+    let mut kept = path.with_file_name(format!("{stem}.broken-{secs}.json"));
+    let mut n = 1;
+    while kept.try_exists()? {
+        n += 1;
+        kept = path.with_file_name(format!("{stem}.broken-{secs}-{n}.json"));
+    }
+    std::fs::rename(path, &kept)?;
+    Ok(kept)
 }
 
 /// Moves the one plain-text signature of a mailbox from before 0.6.0 into its list of
@@ -364,12 +397,17 @@ pub fn merge(base: &mut serde_json::Value, patch: serde_json::Value) {
 }
 
 /// Writes through a temporary file so a crash never leaves half a config.
-pub fn save(path: &Path, config: &Config) -> std::io::Result<()> {
+pub fn save(path: &Path, config: &Config) -> io::Result<()> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
     let tmp = path.with_extension("json.tmp");
-    std::fs::write(&tmp, serde_json::to_vec_pretty(config).map_err(std::io::Error::other)?)?;
+    let bytes = serde_json::to_vec_pretty(config).map_err(io::Error::other)?;
+    let mut file = std::fs::File::create(&tmp)?;
+    file.write_all(&bytes)?;
+    // Without this a power cut can leave the renamed file empty.
+    file.sync_all()?;
+    drop(file);
     std::fs::rename(tmp, path)
 }
 
@@ -541,7 +579,7 @@ mod tests {
               "settings":{}}"#,
         )
         .unwrap();
-        let mut config = load(&path);
+        let mut config = load(&path).unwrap().config;
         adopt_old_signatures(&mut config);
         let a = &config.accounts[0];
         assert_eq!(a.signatures.len(), 1);
@@ -552,7 +590,7 @@ mod tests {
         // Saved and read again, it is the same, and the old field is not written back.
         save(&path, &config).unwrap();
         assert!(!std::fs::read_to_string(&path).unwrap().contains("\"signature\""));
-        let mut again = load(&path);
+        let mut again = load(&path).unwrap().config;
         adopt_old_signatures(&mut again);
         assert_eq!(again.accounts[0].signatures, config.accounts[0].signatures);
         assert_eq!(
@@ -578,11 +616,79 @@ mod tests {
                 "close_action":"explode","autostart":"maybe","updates":"never-ever","language":"klingon","quota_repeat":"hourly"}}"#,
         )
         .unwrap();
-        let config = load(&path);
+        let config = load(&path).unwrap().config;
         std::fs::remove_dir_all(&dir).ok();
         assert_eq!(config.accounts.len(), 1, "the mailbox stays");
         assert_eq!(config.accounts[0].email, "a@example.org");
         assert_eq!(config.settings.theme, "future");
         assert_eq!(config.settings.offline, "forever");
+    }
+
+    fn scratch(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("depesha-config-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn a_file_that_does_not_parse_is_set_aside_as_it_was() {
+        let unknown_enum = r#"{"accounts":[{"id":"a","display_name":"A","email":"a@example.org","username":"a",
+            "imap":{"host":"i","port":993,"security":"quantum"},"smtp":{"host":"s","port":465,"security":"tls"}}]}"#;
+        let cases: [(&str, &[u8]); 4] = [
+            ("broken", b"{\"accounts\":["),
+            ("enum", unknown_enum.as_bytes()),
+            ("empty", b""),
+            ("binary", b"\xff\xfe\x00"),
+        ];
+        for (name, bytes) in cases {
+            let dir = scratch(name);
+            let path = dir.join("accounts.json");
+            std::fs::write(&path, bytes).unwrap();
+            let loaded = load(&path).unwrap();
+            assert!(loaded.config.accounts.is_empty(), "{name}");
+            let kept = loaded.set_aside.unwrap();
+            assert_eq!(kept.parent(), Some(dir.as_path()), "{name}");
+            let file = kept.file_name().unwrap().to_str().unwrap();
+            assert!(
+                file.starts_with("accounts.broken-") && file.ends_with(".json"),
+                "{file}"
+            );
+            assert_eq!(std::fs::read(&kept).unwrap(), bytes, "{name}");
+            assert!(!path.exists(), "{name}");
+            std::fs::remove_dir_all(&dir).ok();
+        }
+    }
+
+    #[test]
+    fn a_second_broken_file_does_not_overwrite_the_first() {
+        let dir = scratch("twice");
+        let path = dir.join("accounts.json");
+        std::fs::write(&path, "first").unwrap();
+        let first = load(&path).unwrap().set_aside.unwrap();
+        std::fs::write(&path, "second").unwrap();
+        let second = load(&path).unwrap().set_aside.unwrap();
+        assert_ne!(first, second);
+        assert_eq!(std::fs::read_to_string(&first).unwrap(), "first");
+        assert_eq!(std::fs::read_to_string(&second).unwrap(), "second");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn no_file_is_a_first_start() {
+        let dir = scratch("none");
+        let loaded = load(&dir.join("accounts.json")).unwrap();
+        assert!(loaded.config.accounts.is_empty() && loaded.set_aside.is_none());
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_read_is_not_an_empty_config() {
+        let dir = scratch("unreadable");
+        let path = dir.join("accounts.json");
+        std::fs::create_dir_all(&path).unwrap();
+        assert!(load(&path).is_err());
+        assert!(path.is_dir(), "left where it is");
+        std::fs::remove_dir_all(&dir).ok();
     }
 }

@@ -5480,7 +5480,7 @@ mod tests {
         let patch: OwnPatch = serde_json::from_str(r#"{"label":"Work"}"#).unwrap();
         let saved = crate::state::patch_account_locked(&config, &path, "a", |a| apply_own(a, patch)).unwrap();
         assert_eq!(saved.label, "Work");
-        assert_eq!(crate::config::load(&path).accounts[0].label, "Work");
+        assert_eq!(crate::config::load(&path).unwrap().config.accounts[0].label, "Work");
         removed("remove the test folder", std::fs::remove_dir_all(&dir));
     }
 
