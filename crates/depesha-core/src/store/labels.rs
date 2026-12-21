@@ -486,14 +486,20 @@ impl Store {
     /// How many cached messages carry each label's keyword, by keyword. The label list
     /// shows it as approximate («≈N»): older mail beyond the sync window is not cached.
     pub fn label_counts(&self, account_id: &str) -> Result<Vec<(String, u32)>> {
-        let conn = self.conn();
+        let conn = self.read();
+        // One pass over the letters, not one per label. `json_each` fails the whole query
+        // on a row that does not parse.
         let mut stmt = conn.prepare(
-            "SELECT l.keyword, COUNT(m.id)
-             FROM labels l
-             LEFT JOIN messages m ON m.account_id = l.account_id
-                 AND EXISTS (SELECT 1 FROM json_each(m.keywords) WHERE json_each.value = l.keyword)
-             WHERE l.account_id = ?1
-             GROUP BY l.keyword",
+            "SELECT l.keyword, COALESCE(c.letters, 0)
+             FROM (SELECT DISTINCT keyword FROM labels WHERE account_id = ?1) l
+             LEFT JOIN (
+                 SELECT j.value AS keyword, COUNT(DISTINCT m.id) AS letters
+                 FROM messages m,
+                     json_each(CASE WHEN json_valid(m.keywords) THEN m.keywords ELSE '[]' END) j
+                 WHERE m.account_id = ?1 AND m.keywords != '[]'
+                 GROUP BY j.value
+             ) c ON c.keyword = l.keyword
+             ORDER BY l.keyword",
         )?;
         let rows = stmt.query_map([account_id], |r| Ok((r.get(0)?, r.get(1)?)))?;
         Ok(rows.collect::<Result<_, _>>()?)
@@ -782,6 +788,44 @@ mod tests {
         assert_eq!(store.label_counts("a").unwrap(), [(kw.clone(), 0)]);
         assert!(store.get(a).unwrap().unwrap().keywords.is_empty());
         assert!(store.get(b).unwrap().unwrap().keywords.is_empty());
+    }
+
+    #[test]
+    fn counts_each_label_once_per_letter_of_its_own_mailbox() {
+        use super::super::tests::put;
+        use crate::store::tests::with_ids;
+        let store = mailbox();
+        for uid in 1..=3 {
+            put(&store, "INBOX", uid, &with_ids("Раз", 100, "q@x", None), false);
+        }
+        for (account, name, keyword) in [
+            ("a", "Первая", "one"),
+            ("a", "Вторая", "two"),
+            ("a", "Пустая", "none"),
+            ("b", "Чужая", "one"),
+        ] {
+            let own = Label {
+                keyword: keyword.into(),
+                ..label(name, "")
+            };
+            store.save_label(account, &own).unwrap();
+        }
+        let set = |uid, keywords: &[&str]| {
+            let keywords: Vec<String> = keywords.iter().map(|k| (*k).to_owned()).collect();
+            store.set_keywords("a", "INBOX", uid, &keywords).unwrap();
+        };
+        set(1, &["one", "two", "no-label"]);
+        set(2, &["one", "one"]);
+        let expected = [("none".to_owned(), 0), ("one".to_owned(), 2), ("two".to_owned(), 1)];
+        assert_eq!(store.label_counts("a").unwrap(), expected);
+        assert_eq!(store.label_counts("b").unwrap(), [("one".to_owned(), 0)]);
+        // A row whose keywords do not parse counts for no label and does not fail the rest.
+        store
+            .conn()
+            .execute("UPDATE messages SET keywords = '{' WHERE uid = 3", [])
+            .unwrap();
+        assert_eq!(store.label_counts("a").unwrap(), expected);
+        assert!(store.label_counts("nobody").unwrap().is_empty());
     }
 
     #[test]

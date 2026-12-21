@@ -1722,7 +1722,7 @@ pub struct LabelCount {
 }
 
 /// How many letters carry each label of the mailbox, counted in the cache.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn label_counts(state: St<'_>, account_id: String) -> CmdResult<Vec<LabelCount>> {
     Ok(state
         .store
