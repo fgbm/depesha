@@ -12,6 +12,7 @@ vi.mock("./theme", () => ({ applyTheme: () => {} }));
 import { AppStore, app } from "./store.svelte";
 import { extensions } from "./extensions.svelte";
 import { i18n } from "./i18n.svelte";
+import { peopleBook } from "./peopleBook.svelte";
 import { QuickReplyState } from "../components/reader/useQuickReply.svelte";
 import { ComposeFormat } from "./compose/format.svelte";
 import { GAP, QUOTE_CLASS, SIGNATURE_CLASS, findBlock } from "./richtext";
@@ -53,6 +54,16 @@ describe("the main window starting", () => {
     for (const name of ["mail-changed", "account-status", "sent", "window-moved", "window-view"]) expect(handlers.has(name)).toBe(true);
     expect(s.ui.wizard).toBeNull();
     expect(api.messages).toHaveBeenCalled();
+  });
+
+  it("reads the list while the address book has not answered yet", async () => {
+    const load = vi.spyOn(peopleBook, "load").mockReturnValueOnce(new Promise(() => {}));
+    const s = new AppStore();
+    void s.init();
+    await flush();
+    expect(load).toHaveBeenCalled();
+    expect(api.messages).toHaveBeenCalled();
+    load.mockRestore();
   });
 
   it("tells about every request that failed, not only the first", async () => {

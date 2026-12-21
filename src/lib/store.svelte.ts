@@ -76,6 +76,8 @@ export class AppStore {
     await listenMain(this);
     await this.settingsCtl.loadLanguage();
     const settings = this.settingsCtl.loadFirst();
+    // Not awaited: the first list does not wait for the address book. It tells its own failure.
+    void peopleBook.load();
     // Each request that fails is told and does not hold up the others.
     const [accounts] = await Promise.all([
       this.mailboxes.loadAccounts(settings).then(() => true, (e) => (this.ui.fail(e), false)),
@@ -83,7 +85,6 @@ export class AppStore {
       settings,
       extensions.load(),
       hints.load(),
-      peopleBook.load(),
       api.tasks().then((tasks) => (this.ui.tasks = tasks), (e) => this.ui.fail(e)),
       api.updateStatus().then((u) => (this.settingsCtl.update = u), (e) => this.ui.fail(e)),
     ]);
