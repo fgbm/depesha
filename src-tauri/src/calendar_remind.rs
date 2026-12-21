@@ -7,7 +7,8 @@ use std::time::Duration;
 use chrono::{DateTime, TimeZone, Utc};
 use depesha_calendar::{Event, Mine};
 use depesha_core::{ErrorKind, mailbox_tag};
-use serde_json::{Value, json};
+use serde::Serialize;
+use serde_json::Value;
 
 use crate::calendar::{self, Span, instant};
 use crate::config::Settings;
@@ -121,15 +122,30 @@ fn ask_after(failures: u32) -> i64 {
     }
 }
 
+/// What `calendar-reminder` carries, sent when a meeting is near and the main window is in front.
+#[derive(Debug, Clone, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct Reminder {
+    title: String,
+    body: String,
+    /// The way into the meeting's call, a web link.
+    link: Option<String>,
+}
+
+fn reminder(m: &Meeting, title: String, body: String) -> Reminder {
+    Reminder {
+        title,
+        body,
+        link: m.link.clone(),
+    }
+}
+
 // The main window in front shows it as a toast; otherwise the system does, and a click brings
 // the window up. Either offers to join the call when the meeting has a link to one.
 fn tell(state: &AppState, m: &Meeting, now: i64) {
     let (title, body) = (heading(m, now), when(m, &chrono::Local));
     if crate::background::main_in_front(&state.app) {
-        state.emit_main(
-            "calendar-reminder",
-            json!({ "title": title, "body": body, "link": m.link }),
-        );
+        state.emit_main("calendar-reminder", reminder(m, title, body));
     } else {
         state.notifier.remind(&state.app, &title, &body, m.link.as_deref());
     }
@@ -516,6 +532,18 @@ mod tests {
                 "{odd}"
             );
         }
+    }
+
+    #[test]
+    fn the_reminder_reaches_the_window_in_its_shape() {
+        let mut m = meeting_at(0, "Sync", None);
+        let sent = |m: &Meeting| serde_json::to_value(reminder(m, "T".into(), "B".into())).unwrap();
+        assert_eq!(sent(&m), json!({ "title": "T", "body": "B", "link": null }));
+        m.link = Some("https://telemost.yandex.ru/j/1".into());
+        assert_eq!(
+            sent(&m),
+            json!({ "title": "T", "body": "B", "link": "https://telemost.yandex.ru/j/1" })
+        );
     }
 
     fn meeting_at(start: i64, title: &str, location: Option<&str>) -> Meeting {

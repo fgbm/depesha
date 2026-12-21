@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # The TypeScript types of the interface are written from the Rust structs they travel as (#143):
-# src/lib/generated/types.ts, from src-tauri/src/ts_types.rs.
+# src/lib/generated/types.ts and plugins/*/generated.ts, listed in src-tauri/src/ts_types.rs.
 #
-#   scripts/gen-types.sh           write the file (after a type that reaches the interface changes)
-#   scripts/gen-types.sh --check   fail when the committed file is not what the Rust types give
+#   scripts/gen-types.sh           write the files (after a type that reaches the interface changes)
+#   scripts/gen-types.sh --check   fail when a committed file is not what the Rust types give
 set -euo pipefail
 cd "$(dirname "$0")/.."
 

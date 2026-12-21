@@ -15,6 +15,11 @@ depesha-core = { path = "../depesha-core" }
 roxmltree = "0.21.1"
 serde = { version = "1.0.229", features = ["derive"] }
 tracing = "0.1.44"
+ts-rs = { version = "12", default-features = false, features = ["serde-compat", "serde-json-impl", "no-serde-warnings"], optional = true }
 
 [dev-dependencies]
 tokio = { version = "1.53.1", features = ["net", "io-util", "macros", "rt"] }
+
+[features]
+# TypeScript types of the calendar plugin are generated from the structs; only the tests of the app build them.
+ts = ["dep:ts-rs", "depesha-core/ts"]

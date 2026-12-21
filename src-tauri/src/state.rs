@@ -474,7 +474,7 @@ impl AppState {
     }
 
     /// An event only the main window handles (a letter's window never answers it).
-    pub fn emit_main(&self, event: &str, payload: serde_json::Value) {
+    pub fn emit_main(&self, event: &str, payload: impl serde::Serialize + Clone) {
         best_effort("tell the window", self.app.emit_to("main", event, payload));
     }
 

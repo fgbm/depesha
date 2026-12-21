@@ -30,7 +30,7 @@ else
       rg --files src plugins e2e scripts -g '*.ts' -g '*.svelte' -g '*.js' -g '*.mjs'
     } 2>/dev/null |
       grep -vE '(^|/)(node_modules|vendor|target|dist|dist-demo|dist-demo\.zip)/' |
-      grep -vE '^src/lib/generated/|^src/lib/bindings|^docs/plugin-api\.snapshot\.d\.ts$|^scripts/testdata/' |
+      grep -vE '^src/lib/generated/|^plugins/(calendar|mcp)/generated\.ts$|^src/lib/bindings|^docs/plugin-api\.snapshot\.d\.ts$|^scripts/testdata/' |
       sort -u
   )
 fi

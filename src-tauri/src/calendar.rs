@@ -133,6 +133,7 @@ impl<S> Service<S> {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum Kind {
     Exchange,
@@ -158,6 +159,7 @@ fn kind(account: &Account) -> Option<Kind> {
 }
 
 #[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct Status {
     pub account_id: String,
     pub kind: Kind,
@@ -165,14 +167,15 @@ pub struct Status {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum State {
     Ready,
     NeedsPassword,
-    // A Google mailbox whose calendar the user has not allowed yet.
+    /// A Google mailbox whose calendar the user has not allowed yet.
     NeedsAccess,
-    // The last ask of the mailbox, from any path, met a refused login: the app password or the
-    // grant was revoked.
+    /// The last ask of the mailbox, from any path, met a refused login: the app password or the
+    /// grant was revoked.
     Refused,
 }
 
@@ -188,9 +191,10 @@ fn state_of(kind: Kind, has_secret: bool, refused: bool) -> State {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct CalendarOf {
     pub account_id: String,
-    // The path on the mailbox's CalDAV server or the EWS folder id, as `Event::calendar` gives it.
+    /// The path on the mailbox's CalDAV server or the EWS folder id, as `Event::calendar` gives it.
     pub href: String,
     pub name: String,
 }
@@ -207,21 +211,23 @@ fn calendars_of(account_id: &str, calendars: Vec<Calendar>) -> Vec<CalendarOf> {
 }
 
 #[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct Span {
     pub events: Vec<Event>,
     /// Mailboxes and calendars that did not answer: one does not hide the meetings of the others.
     pub failed: Vec<Failed>,
-    // Every calendar of the mailboxes asked, hidden ones too, in the server's order: a calendar
-    // keeps its place among its mailbox's, and so its shade, whatever is ticked.
+    /// Every calendar of the mailboxes asked, hidden ones too, in the server's order: a calendar
+    /// keeps its place among its mailbox's, and so its shade, whatever is ticked.
     pub calendars: Vec<CalendarOf>,
 }
 
 #[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct Failed {
     pub account_id: String,
-    // The name of the calendar that did not answer; none when the whole mailbox did not.
+    /// The name of the calendar that did not answer; null when the whole mailbox did not.
     pub calendar: Option<String>,
-    // That calendar's href, as `Event::calendar` gives it.
+    /// That calendar's href, as `Event::calendar` gives it.
     pub href: Option<String>,
     pub error: CmdError,
 }

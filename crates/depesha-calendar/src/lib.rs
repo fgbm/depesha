@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 /// A meeting of one of a mailbox's calendars in the window asked for. Exchange gives its walls in
 /// UTC; a CalDAV meeting keeps its own wall clock, with `offset` from its `VTIMEZONE` or `None` when unknown.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub struct Event {
     pub account_id: String,
@@ -26,11 +27,16 @@ pub struct Event {
     pub title: String,
     pub start: Wall,
     pub end: Wall,
+    /// On Exchange `start` and `end` of such a meeting are the UTC instants of the mailbox's
+    /// midnights, with their own `all_day` false. The days run from the local midnight nearest to
+    /// `start` to the one nearest to `end`. That is a day off when the mailbox's and the reader's
+    /// zones are 12 h or more apart.
     pub all_day: bool,
     pub location: Option<String>,
     /// The way into the meeting's call, which «Подключиться» opens: see
     /// [`depesha_core::calendar::meeting_link`].
     pub link: Option<String>,
+    /// Plain text: the card shows it as text and makes only its addresses links.
     pub description: Option<String>,
     pub organizer: Option<Party>,
     pub mine: Mine,
@@ -46,6 +52,7 @@ pub struct Event {
 
 /// What the mailbox's owner is to the meeting: its organizer, or what they answered the invitation with.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum Mine {
     Organizer,

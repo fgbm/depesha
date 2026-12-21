@@ -1,7 +1,8 @@
 //! The TypeScript types of the interface, written from the Rust structs they travel as (#143).
-//! One file, `src/lib/generated/types.ts`, so the interface imports its types from one place and
-//! a plugin API can later be built on the same source (#155). Run
-//! `scripts/gen-types.sh` after a type changes; the test below fails when the file is stale.
+//! `src/lib/generated/types.ts` is the interface's one place for its types, and a plugin API can
+//! later be built on the same source (#155). A plugin may not import from there, so the types only
+//! its backend answers with go to a file in its own folder. Run `scripts/gen-types.sh` after a type
+//! changes; the test below fails when a file is stale.
 
 use ts_rs::{Config, TS};
 
@@ -11,6 +12,27 @@ struct Decls {
     declared: std::collections::BTreeMap<String, String>,
     used: std::collections::BTreeSet<String>,
 }
+
+/// A generated file: where it lives from the root, its types, and the names it takes from the
+/// plugin contract instead of declaring them.
+struct File {
+    path: &'static str,
+    imports: &'static [&'static str],
+    types: fn(&Config) -> Decls,
+}
+
+const FILES: &[File] = &[
+    File {
+        path: "src/lib/generated/types.ts",
+        imports: &[],
+        types: core,
+    },
+    File {
+        path: "plugins/calendar/generated.ts",
+        imports: &["Answer", "Party", "Wall"],
+        types: calendar,
+    },
+];
 
 fn decl<T: TS + 'static + ?Sized>(cfg: &Config, out: &mut Decls) {
     let name = T::name(cfg);
@@ -24,7 +46,7 @@ fn decl<T: TS + 'static + ?Sized>(cfg: &Config, out: &mut Decls) {
     clippy::too_many_lines,
     reason = "a list of declarations, one line each: the list is the function"
 )]
-fn all(cfg: &Config) -> Decls {
+fn core(cfg: &Config) -> Decls {
     let mut out = Decls::default();
     decl::<crate::tasks::TaskKind>(cfg, &mut out);
     decl::<crate::tasks::TaskState>(cfg, &mut out);
@@ -147,16 +169,42 @@ fn all(cfg: &Config) -> Decls {
     out
 }
 
-/// The whole generated file, as one string.
-pub fn render() -> String {
+/// What the calendar plugin gets from its backend.
+fn calendar(cfg: &Config) -> Decls {
+    let mut out = Decls::default();
+    decl::<depesha_calendar::Event>(cfg, &mut out);
+    decl::<depesha_calendar::Mine>(cfg, &mut out);
+    decl::<crate::calendar::Span>(cfg, &mut out);
+    decl::<crate::calendar::Failed>(cfg, &mut out);
+    decl::<crate::calendar::CalendarOf>(cfg, &mut out);
+    decl::<crate::calendar::Kind>(cfg, &mut out);
+    decl::<crate::calendar::State>(cfg, &mut out);
+    decl::<crate::calendar::Status>(cfg, &mut out);
+    decl::<crate::calendar_remind::Reminder>(cfg, &mut out);
+    decl::<crate::commands::MeetingLetter>(cfg, &mut out);
+    decl::<crate::error::CmdError>(cfg, &mut out);
+    decl::<depesha_core::ErrorKind>(cfg, &mut out);
+    decl::<depesha_core::tls::CertProblem>(cfg, &mut out);
+    decl::<depesha_core::tls::CertWhy>(cfg, &mut out);
+    out
+}
+
+fn config() -> Config {
     // `i64` timestamps travel as JSON numbers: they are far below 2^53.
-    let cfg = Config::new().with_large_int("number");
-    let decls = all(&cfg).declared;
+    Config::new().with_large_int("number")
+}
+
+/// A whole generated file, as one string.
+fn render(file: &File) -> String {
     let mut text = String::from(
         "// Generated from the Rust structs by `scripts/gen-types.sh` (#143). Do not edit by hand:\n\
          // change the Rust type and run the script; the test `generated_types_are_current` checks it.\n\n",
     );
-    for d in decls.values() {
+    if !file.imports.is_empty() {
+        let names = file.imports.join(", ");
+        text.push_str(&format!("import type {{ {names} }} from \"@depesha/plugin-api\";\n\n"));
+    }
+    for d in (file.types)(&config()).declared.values() {
         text.push_str(d);
         text.push_str("\n\n");
     }
@@ -164,7 +212,7 @@ pub fn render() -> String {
 }
 
 /// Whether the committed file is what the Rust types give; the error says how to mend it.
-pub fn check(have: &str, want: &str) -> Result<(), String> {
+fn check(path: &str, have: &str, want: &str) -> Result<(), String> {
     if have == want {
         return Ok(());
     }
@@ -174,7 +222,7 @@ pub fn check(have: &str, want: &str) -> Result<(), String> {
         .position(|(h, w)| h != w)
         .map_or(have.lines().count().min(want.lines().count()) + 1, |n| n + 1);
     Err(format!(
-        "src/lib/generated/types.ts is not what the Rust types give (first difference at line {line}): \
+        "{path} is not what the Rust types give (first difference at line {line}): \
          run scripts/gen-types.sh and commit the file"
     ))
 }
@@ -183,20 +231,24 @@ pub fn check(have: &str, want: &str) -> Result<(), String> {
 mod tests {
     use super::*;
 
-    const FILE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../src/lib/generated/types.ts");
+    const ROOT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/..");
 
     #[test]
     fn generated_types_are_current() {
-        let want = render();
-        if std::env::var_os("UPDATE_TYPES").is_some() {
-            std::fs::create_dir_all(std::path::Path::new(FILE).parent().unwrap()).unwrap();
-            std::fs::write(FILE, &want).unwrap();
-            return;
+        let update = std::env::var_os("UPDATE_TYPES").is_some();
+        let mut stale = Vec::new();
+        for file in FILES {
+            let path = std::path::Path::new(ROOT).join(file.path);
+            let want = render(file);
+            if update {
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                std::fs::write(&path, &want).unwrap();
+                continue;
+            }
+            let have = std::fs::read_to_string(&path).unwrap_or_default();
+            stale.extend(check(file.path, &have, &want).err());
         }
-        let have = std::fs::read_to_string(FILE).unwrap_or_default();
-        if let Err(why) = check(&have, &want) {
-            panic!("{why}");
-        }
+        assert!(stale.is_empty(), "{}", stale.join("\n"));
     }
 
     /// A field changed in Rust makes the committed file stale, and the check says so.
@@ -222,9 +274,10 @@ mod tests {
         decl::<After>(&cfg, &mut changed);
         let have: String = committed.declared.values().cloned().collect();
         let want: String = changed.declared.values().cloned().collect();
-        assert!(check(&have, &have).is_ok());
-        let why = check(&have, &want).unwrap_err();
-        assert!(why.contains("scripts/gen-types.sh") && why.contains("line 1"), "{why}");
+        assert!(check("a.ts", &have, &have).is_ok());
+        let why = check("a.ts", &have, &want).unwrap_err();
+        assert!(why.starts_with("a.ts ") && why.contains("line 1"), "{why}");
+        assert!(why.contains("scripts/gen-types.sh"), "{why}");
     }
 
     /// Two Rust types that come out under one TypeScript name would overwrite each other in the
@@ -250,12 +303,31 @@ mod tests {
         decl::<Second>(&cfg, &mut out);
     }
 
-    /// A type used inside a listed one is listed too, or the file would name a type it does not declare.
+    /// A type used inside a listed one is listed or imported too, or the file would name a type it
+    /// does not know.
     #[test]
-    fn every_type_the_file_uses_is_declared_in_it() {
-        let cfg = Config::new().with_large_int("number");
-        let all = all(&cfg);
-        let missing: Vec<_> = all.used.iter().filter(|n| !all.declared.contains_key(*n)).collect();
-        assert!(missing.is_empty(), "add to ts_types::all: {missing:?}");
+    fn every_type_a_file_uses_is_declared_or_imported_in_it() {
+        for file in FILES {
+            let types = (file.types)(&config());
+            let imported = |n: &str| file.imports.contains(&n);
+            let missing: Vec<_> = types
+                .used
+                .iter()
+                .filter(|n| !types.declared.contains_key(*n) && !imported(n))
+                .collect();
+            assert!(missing.is_empty(), "{}: add to its list: {missing:?}", file.path);
+            for name in file.imports {
+                assert!(
+                    types.used.contains(*name),
+                    "{}: {name} is imported and not used",
+                    file.path
+                );
+                assert!(
+                    !types.declared.contains_key(*name),
+                    "{}: {name} is declared and imported",
+                    file.path
+                );
+            }
+        }
     }
 }
