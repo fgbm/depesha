@@ -11,7 +11,7 @@ use tauri::AppHandle;
 use super::PAUSED;
 use super::changes::{INTERRUPTED, app_state, reason, running};
 use super::questions::{self, Fresh, Question};
-use crate::commands;
+use crate::actions;
 use crate::error::CmdError;
 use crate::state::AppState;
 
@@ -50,7 +50,7 @@ async fn erase_now(
     // Only the rows just checked: a sync may have given a number of theirs to another letter since.
     let erased = erase_groups(by_folder(checked), |key, rows| {
         let state = state.clone();
-        async move { commands::erase_group(&state, &key, &rows).await }
+        async move { actions::erase_group(&state, &key, &rows).await }
     })
     .await?;
     state.emit_main("mcp-erased", json!({ "client": client.client_name, "letters": erased }));

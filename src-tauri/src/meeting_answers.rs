@@ -12,8 +12,8 @@ use depesha_core::{Error, mailbox_tag};
 use serde::Serialize;
 use serde_json::json;
 
+use crate::actions::{Moved, move_group, role_folder};
 use crate::background::main_in_front;
-use crate::commands::{Moved, move_group, role_folder};
 use crate::error::CmdError;
 use crate::lang::pick;
 use crate::state::{AppState, lock};

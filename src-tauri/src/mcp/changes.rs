@@ -16,7 +16,7 @@ use super::mailboxes::Own;
 use super::rules::Rule;
 use super::signatures::SignatureList;
 use super::{McpEntry, McpOutcome, PAUSED};
-use crate::commands::{self, Moved};
+use crate::actions::{self, Moved};
 use crate::error::CmdError;
 use crate::state::{AppState, lock};
 use crate::tr;
@@ -289,7 +289,7 @@ pub(super) async fn run(
             // `worker.run` takes a mailbox off its pause, so a paused one is checked here.
             Err(PAUSED.to_owned())
         } else if still_there(&state, &group) {
-            do_group(app, &state, &change, &key, &group).await
+            do_group(&state, &change, &key, &group).await
         } else {
             Err(CHANGED_MEANWHILE.to_owned())
         };
@@ -355,7 +355,6 @@ fn tell(
 }
 
 async fn do_group(
-    app: &AppHandle,
     state: &AppState,
     change: &Change,
     (account, folder): &(String, String),
@@ -367,33 +366,26 @@ async fn do_group(
         letters: if moved.is_empty() { 0 } else { rows.len() },
         moved,
     };
-    let current = || app.state::<Arc<AppState>>();
     match change {
         // An empty `own`: nothing is marked read, as unread is a sign to the user.
-        Change::Move(Target::Archive) => commands::archive(current(), ids, Some(Vec::new()))
+        Change::Move(Target::Archive) => actions::archive(state, ids, Some(Vec::new()))
             .await
             .map(moved_rows)
             .map_err(by),
-        Change::Move(Target::Spam) => commands::mark_spam(current(), ids, Some(Vec::new()))
+        Change::Move(Target::Spam) => actions::mark_spam(state, ids, Some(Vec::new()))
             .await
             .map(moved_rows)
             .map_err(by),
         Change::Move(Target::Inbox) => {
             let to = role_folder(state, account, FolderRole::Inbox, "Inbox")?;
-            commands::move_messages(current(), ids, to)
-                .await
-                .map(moved_rows)
-                .map_err(by)
+            actions::move_messages(state, ids, to).await.map(moved_rows).map_err(by)
         }
         // Never `delete_messages`: from the Trash it deletes for good.
         Change::Move(Target::Trash) => {
             let to = role_folder(state, account, FolderRole::Trash, "Trash")?;
-            commands::move_messages(current(), ids, to)
-                .await
-                .map(moved_rows)
-                .map_err(by)
+            actions::move_messages(state, ids, to).await.map(moved_rows).map_err(by)
         }
-        Change::Move(Target::Folder(name)) => commands::move_messages(current(), ids, name.clone())
+        Change::Move(Target::Folder(name)) => actions::move_messages(state, ids, name.clone())
             .await
             .map(moved_rows)
             .map_err(by),
@@ -401,7 +393,7 @@ async fn do_group(
             if snooze::trackable(rows.to_vec()).is_none() {
                 return Err("A letter without a Message-ID cannot be snoozed.".to_owned());
             }
-            let moved = commands::snooze(current(), ids, *until).await.map_err(by)?;
+            let moved = actions::snooze(state, ids, *until).await.map_err(by)?;
             // Letters already in the Snoozed folder only got a new time.
             let letters = if moved.is_empty() {
                 rows.len()
@@ -427,20 +419,20 @@ async fn do_group(
             };
             if let Some(on) = seen {
                 again()?;
-                commands::set_flag(current(), ids.clone(), FlagChange::Seen(*on))
+                actions::set_flag(state, ids.clone(), FlagChange::Seen(*on))
                     .await
                     .map_err(by)?;
             }
             if let Some(on) = flagged {
                 again()?;
-                commands::set_flag(current(), ids.clone(), FlagChange::Flagged(*on))
+                actions::set_flag(state, ids.clone(), FlagChange::Flagged(*on))
                     .await
                     .map_err(by)?;
             }
             for (name, on) in [(add_label, true), (remove_label, false)] {
                 if let Some(name) = name {
                     again()?;
-                    commands::set_label(current(), ids.clone(), name.clone(), on)
+                    actions::set_label(state, ids.clone(), name.clone(), on)
                         .await
                         .map_err(by)?;
                 }
@@ -550,9 +542,7 @@ async fn undo_now(app: &AppHandle, id: u64, client: Option<&str>) -> Result<(), 
         Undoable::Moved(moved) if client.is_some() && !moved.iter().all(|m| running(&state, &m.account_id)) => {
             Err(NotUndone::Paused)
         }
-        Undoable::Moved(moved) => commands::undo(app.state::<Arc<AppState>>(), moved.clone())
-            .await
-            .map_err(NotUndone::Failed),
+        Undoable::Moved(moved) => actions::undo(&state, moved.clone()).await.map_err(NotUndone::Failed),
         Undoable::Settings { settings, plugins } => {
             super::settings::restore(state.clone(), settings.clone(), plugins.clone()).await
         }
