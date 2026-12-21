@@ -1601,7 +1601,7 @@ impl Store {
 
     pub fn folder_by_role(&self, account_id: &str, role: FolderRole) -> Result<Option<String>> {
         Ok(self
-            .conn()
+            .read()
             .query_row(
                 "SELECT name FROM folders WHERE account_id = ?1 AND role = ?2",
                 params![account_id, role.as_str()],
@@ -2171,7 +2171,7 @@ impl Store {
         let row = |r: &Row<'_>| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?));
         if let Some(folder) = folder {
             let in_folder = self
-                .conn()
+                .read()
                 .query_row(
                     "SELECT id, folder FROM messages WHERE account_id = ?1 AND message_id = ?2 AND folder = ?3 LIMIT 1",
                     params![account_id, mid, folder],
@@ -2183,7 +2183,7 @@ impl Store {
             }
         }
         Ok(self
-            .conn()
+            .read()
             .query_row(
                 "SELECT id, folder FROM messages WHERE account_id = ?1 AND message_id = ?2 LIMIT 1",
                 params![account_id, mid],
@@ -4274,6 +4274,13 @@ mod tests {
             scope.spawn(move || {
                 store.label_counts("a").unwrap();
                 assert_eq!(store.thread("a", &thread).unwrap().len(), 1);
+                store.folder_by_role("a", FolderRole::Drafts).unwrap();
+                assert!(
+                    store
+                        .find_by_message_id_any("a", "m@x", Some("INBOX"))
+                        .unwrap()
+                        .is_some()
+                );
                 store.is_trusted_sender("ivan@example.org").unwrap();
                 store.avatar("key").unwrap();
                 store.meeting_answer("a", "m@x").unwrap();
