@@ -448,7 +448,7 @@ async fn upload<Q: MailQueue>(store: &Store, queue: &mut Q, copy: &SentCopy) -> 
         Some(folder) => folder.clone(),
         // With no folder list read yet, a new folder could sit beside the server's own Sent.
         None if store.cached_folder_names(&copy.account_id)?.is_empty() => {
-            return Err(crate::Error::Said(crate::Say::AccountNotRunning));
+            return Err(crate::Error::Said(crate::Say::FolderListUnread));
         }
         None => queue.ensure_sent_folder().await?,
     };
@@ -1321,6 +1321,10 @@ mod tests {
         );
         let kept = store.sent_copies().unwrap().remove(0);
         assert_eq!((kept.attempts, kept.refusals), (1, 0));
+        assert_eq!(
+            kept.last_error.as_deref(),
+            Some("network: the mailbox's folder list has not been read yet")
+        );
     }
 
     #[tokio::test]

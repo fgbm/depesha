@@ -106,6 +106,8 @@ pub enum Say {
     OauthNoAddress { provider: OAuthProvider },
     #[error("the account is not running")]
     AccountNotRunning,
+    #[error("the mailbox's folder list has not been read yet")]
+    FolderListUnread,
     /// A refusal of the login with what the server added to it.
     #[error("{message} ({detail})")]
     AuthDetail { message: String, detail: Xoauth2Detail },
@@ -161,6 +163,7 @@ impl Say {
             OauthNoAccess { .. } => "say/oauth-no-access",
             OauthNoAddress { .. } => "say/oauth-no-address",
             AccountNotRunning => "say/account-not-running",
+            FolderListUnread => "say/folder-list-unread",
             AuthDetail { .. } => "say/auth-detail",
         }
     }
@@ -168,9 +171,11 @@ impl Say {
     pub fn class(&self) -> Class {
         use Say::*;
         match self {
-            EwsUnavailable { .. } | CalendarUnavailable { .. } | CalendarUnconfirmed | AccountNotRunning => {
-                Class::Transient
-            }
+            EwsUnavailable { .. }
+            | CalendarUnavailable { .. }
+            | CalendarUnconfirmed
+            | AccountNotRunning
+            | FolderListUnread => Class::Transient,
             EwsKerberos
             | EwsWrongLogin
             | SignInTimeout

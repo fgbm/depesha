@@ -280,6 +280,7 @@ fn say_ru(say: &Say) -> String {
         ),
         Say::OauthNoAddress { provider } => format!("{} не сообщил адрес", title(provider)),
         Say::AccountNotRunning => "учётная запись не запущена".into(),
+        Say::FolderListUnread => "список папок ящика ещё не прочитан".into(),
         Say::AuthDetail { message, detail } => {
             let detail = match detail {
                 Xoauth2Detail::NoMailAccess(status) => {
@@ -664,6 +665,11 @@ mod tests {
                 Say::AccountNotRunning,
                 "network: the account is not running",
                 "сеть: учётная запись не запущена",
+            ),
+            (
+                Say::FolderListUnread,
+                "network: the mailbox's folder list has not been read yet",
+                "сеть: список папок ящика ещё не прочитан",
             ),
             (
                 Say::AuthDetail {
