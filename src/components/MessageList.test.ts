@@ -102,7 +102,7 @@ describe("the pictures of the list (#108)", () => {
   });
 
   it("never lets the network in when the logos are off: the circle asks without the brand flag", async () => {
-    draw([row(1, "ozon@three.example", { dmarc: true })], { sender_logos: false });
+    draw([row(1, "ozon@three.example", { dmarc: true })], { brand_logos: false });
     await tick();
     expect(api.avatar).toHaveBeenCalledWith("a", "ozon@three.example", null);
     expect(api.avatar).not.toHaveBeenCalledWith("a", "ozon@three.example", 1);

@@ -3103,7 +3103,7 @@ pub async fn avatar(
     let Some(message_id) = message_id else {
         return Ok(None);
     };
-    if !state.settings().sender_logos || !state.store.logo_allowed(message_id, &email)? {
+    if !state.settings().brand_logos || !state.store.logo_allowed(message_id, &email)? {
         return Ok(None);
     }
     // By the organizational domain only (#108): a subdomain is free to mint, and asking

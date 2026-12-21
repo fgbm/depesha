@@ -125,8 +125,9 @@ pub struct Settings {
     pub offline_attachments: bool,
     /// Brand logos published with BIMI next to mail that passed DMARC: a DNS
     /// lookup and a download from the brand's site, once a week per domain, in the list
-    /// and in the letter. Off, no lookup is made anywhere (#108).
-    pub sender_logos: bool,
+    /// and in the letter. Off, no lookup is made anywhere (#108). Off by default: the mark
+    /// certificate is not checked. Not `sender_logos`: every saved file has that one as on.
+    pub brand_logos: bool,
     /// Where attachments are saved without asking; empty asks every time.
     /// A mailbox may have its own (`Account::attachments_dir`).
     pub attachments_dir: String,
@@ -221,7 +222,7 @@ impl Default for Settings {
             oauth_clients: Default::default(),
             offline: "30".into(),
             offline_attachments: false,
-            sender_logos: true,
+            brand_logos: false,
             attachments_dir: String::new(),
             list_sort: Vec::new(),
             view_sorts: Default::default(),
@@ -484,6 +485,15 @@ mod tests {
             assert_eq!(s.autostart, "off");
             assert!(s.tray_count && s.tray_always);
         }
+    }
+
+    #[test]
+    fn brand_logos_are_off_until_asked_for_and_the_old_switch_does_not_count() {
+        assert!(!Settings::default().brand_logos);
+        let saved: Config = serde_json::from_str(r#"{"settings":{"sender_logos":true}}"#).unwrap();
+        assert!(!saved.settings.brand_logos);
+        let asked: Settings = serde_json::from_str(r#"{"brand_logos":true}"#).unwrap();
+        assert!(asked.brand_logos);
     }
 
     /// The times of «Snooze» (#95): a config from before them reads with the defaults.

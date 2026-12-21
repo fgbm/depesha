@@ -745,7 +745,7 @@ export const ru: Record<keyof typeof en, string | Plural> = {
   "settings.seconds": { one: "{n} секунду", few: "{n} секунды", many: "{n} секунд", other: "{n} секунды" },
   "settings.listAvatars": "Аватары в списке писем",
   "settings.senderLogos": "Загружать логотипы компаний",
-  "settings.senderLogosNote": "Логотип скачивается с сайта компании раз в неделю. Только у писем с проверкой DMARC.",
+  "settings.senderLogosNote": "Логотип скачивается с сайта компании раз в неделю, только для писем с проверкой DMARC. Права на логотип Депеша не проверяет: похожий домен может показать чужой.",
   "settings.bulkAsk": "Спрашивать, если затронуто больше",
   "settings.bulkAskUnit": "писем",
   "settings.bulkAskNote": "Удаление, перемещение, архив и спам спрашивают перед действием: случайное «выделить всё» не унесёт письма.",

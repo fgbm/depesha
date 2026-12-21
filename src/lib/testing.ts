@@ -106,7 +106,7 @@ export const settings = (): Settings => ({
   oauth_clients: {},
   offline: "30",
   offline_attachments: false,
-  sender_logos: true,
+  brand_logos: true,
   letter_view: "sender",
   meeting_letter: "stay",
   default_account_id: null,

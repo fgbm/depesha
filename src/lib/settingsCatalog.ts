@@ -180,10 +180,10 @@ const R = {
   // #108: two settings, one aim each. The first is the look of the list; the second is the
   // network (a DNS lookup and a download from the company's site) and works in the letter too.
   list_avatars: { id: "list_avatars", kind: "toggle", key: "list_avatars", label: () => t("settings.listAvatars") },
-  sender_logos: {
-    id: "sender_logos",
+  brand_logos: {
+    id: "brand_logos",
     kind: "toggle",
-    key: "sender_logos",
+    key: "brand_logos",
     label: () => t("settings.senderLogos"),
     hint: () => t("settings.senderLogosNote"),
     also: () => [t("settings.listAvatars")],
@@ -438,7 +438,7 @@ export const PAGES: PageSpec[] = [
     title: () => t("settings.page.reading"),
     icon: BookOpen,
     groups: [
-      group("list", () => t("settings.list"), [R.threads, R.list_avatars, R.sender_logos, R.bulk_ask]),
+      group("list", () => t("settings.list"), [R.threads, R.list_avatars, R.brand_logos, R.bulk_ask]),
       // The folder of the attachments received is about the letter read, not the one sent (0.8.12, 2.1 А).
       group("read", () => t("settings.letter"), [R.letter_view, R.layer_view, R.meeting_letter, R.attachments_dir]),
     ],

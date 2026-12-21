@@ -230,7 +230,7 @@ describe("the replacement table of a compose plugin", () => {
 
 // The settings an agent may change through the MCP plugin: it names each in its toast and journal.
 const OFFERED = [
-  "threads", "list_avatars", "offline_attachments", "sender_logos", "quota_warn", "tray_count", "hints", "markdown_parts_note", "notify",
+  "threads", "list_avatars", "offline_attachments", "brand_logos", "quota_warn", "tray_count", "hints", "markdown_parts_note", "notify",
   "language", "theme", "look", "offline", "compose_format", "letter_view", "meeting_letter", "quota_repeat", "undo_send_secs",
   "bulk_ask_above", "large_mb", "image_max_px", "quota_levels", "day_start", "evening_start", "work_days", "dnd_until", "default_account_id",
 ];

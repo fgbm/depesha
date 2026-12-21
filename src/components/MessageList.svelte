@@ -186,7 +186,7 @@
   function pictureOf(m: MessageRow) {
     const mine = isSentLike && (app.list.view.kind !== "plugin" || ["sent", "drafts"].includes(app.mailboxes.folder(m.account_id, m.folder)?.role ?? ""));
     const who = rowAvatar(m, mine, myAddresses);
-    const brand = who.brand && app.settingsCtl.settings.sender_logos && mayAskLogo(app.mailboxes.folder(m.account_id, m.folder)?.role);
+    const brand = who.brand && app.settingsCtl.settings.brand_logos && mayAskLogo(app.mailboxes.folder(m.account_id, m.folder)?.role);
     return { addr: who.addr, logoOf: brand ? who.id : null };
   }
 

@@ -123,9 +123,9 @@ const OPEN: &[Open] = &[
         "the offline download takes letters with attachments too",
     ),
     open(
-        "sender_logos",
+        "brand_logos",
         Kind::Flag,
-        "brand logos next to mail that passed DMARC: a DNS lookup and a download from the brand's site",
+        "brand logos next to mail that passed DMARC: a DNS lookup and a download from the brand's site; the right to the logo is not checked, so a look-alike domain can show another's",
     ),
     open(
         "large_mb",

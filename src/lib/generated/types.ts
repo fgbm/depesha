@@ -1090,9 +1090,10 @@ offline_attachments: boolean,
 /**
  * Brand logos published with BIMI next to mail that passed DMARC: a DNS
  * lookup and a download from the brand's site, once a week per domain, in the list
- * and in the letter. Off, no lookup is made anywhere (#108).
+ * and in the letter. Off, no lookup is made anywhere (#108). Off by default: the mark
+ * certificate is not checked. Not `sender_logos`: every saved file has that one as on.
  */
-sender_logos: boolean, 
+brand_logos: boolean, 
 /**
  * Where attachments are saved without asking; empty asks every time.
  * A mailbox may have its own (`Account::attachments_dir`).

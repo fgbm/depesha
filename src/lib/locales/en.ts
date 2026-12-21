@@ -753,7 +753,7 @@ export const en = {
   "settings.seconds": { one: "{n} second", other: "{n} seconds" },
   "settings.listAvatars": "Avatars in the message list",
   "settings.senderLogos": "Download company logos",
-  "settings.senderLogosNote": "A logo is downloaded from the company's site once a week. Only for mail that passed the DMARC check.",
+  "settings.senderLogosNote": "A logo is downloaded from the company's site once a week, only for mail that passed the DMARC check. Depesha does not check the right to the logo: a look-alike domain can show someone else's.",
   "settings.bulkAsk": "Ask before acting on more than",
   "settings.bulkAskUnit": "messages",
   "settings.bulkAskNote": "Delete, move, archive and spam ask first, so a slip of «select all» does not take the letters out.",

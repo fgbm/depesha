@@ -40,7 +40,7 @@
     msg ? avatarOf(
         msg.row.account_id,
         msg.view.summary.from?.email,
-        msg.view.authenticated && app.settingsCtl.settings.sender_logos && mayAskLogo(app.mailboxes.folder(msg.row.account_id, msg.row.folder)?.role)
+        msg.view.authenticated && app.settingsCtl.settings.brand_logos && mayAskLogo(app.mailboxes.folder(msg.row.account_id, msg.row.folder)?.role)
           ? msg.row.id
           : null,
       ) : null,
