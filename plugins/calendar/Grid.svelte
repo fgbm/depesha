@@ -52,8 +52,14 @@
   type Want = "first" | { edge: Dir; at: number };
   let want: Want | null = "first";
 
+  // «Повторить» was pressed and its ask has not left yet.
+  let retrying = false;
   const loader = latest(
-    (from, to) => eventsBetween(ctx, from, to, true),
+    (from, to) => {
+      const retry = retrying;
+      retrying = false;
+      return eventsBetween(ctx, from, to, true, retry);
+    },
     (answer, wasSaved) => {
       // A saved answer has no failures: the ones shown stay until the servers answer.
       span = wasSaved && span ? { ...answer, failed: span.failed } : answer;
@@ -167,6 +173,7 @@
   function retry() {
     heading.focus();
     want = "first";
+    retrying = true;
     loader.again();
   }
 

@@ -870,6 +870,20 @@ fn lifts_net_pause(user_waits: bool, last_try: Option<SystemTime>, now: SystemTi
     user_waits && may_retry_now(last_try, now)
 }
 
+// Before a login, with why the keyring gives no secret now. The rest of the keyring is lifted only here, where the
+// secret is needed, and for a person who waits: background work of the other mailboxes would open the window of the
+// system again. Once for one piece of work: its second login after a lost connection does not lift it.
+fn keyring_for_login(no_secret: Option<Error>, may_lift: &mut bool) -> Result<()> {
+    let Some(error) = no_secret else {
+        return Ok(());
+    };
+    if !std::mem::take(may_lift) {
+        return Err(error);
+    }
+    crate::secrets::lift_rest();
+    Ok(())
+}
+
 // A login refused after this work was queued must stop it from connecting again.
 async fn dispatch_quiet<F, Fut>(paused: &MailboxPause, handle: F) -> Result<Output>
 where
@@ -1487,8 +1501,8 @@ impl Ops {
 
     /// Runs `op`, connecting first if needed. A dropped connection (server timeout,
     /// sleep) gets one fresh retry; a busy server keeps its connection and comes back
-    /// as is: the caller decides how long to wait.
-    async fn attempt(&mut self, op: Op<'_>) -> Result<Output> {
+    /// as is: the caller decides how long to wait. `user_waits`: a person asked for it just now.
+    async fn attempt(&mut self, op: Op<'_>, user_waits: bool) -> Result<Output> {
         // The machine slept: TCP connections are probably dead, and the next command
         // would wait out its whole watchdog before failing. Start fresh; the network
         // pause has run on while the machine was under, so it is let go too.
@@ -1498,6 +1512,7 @@ impl Ops {
             self.net_backoff = Duration::ZERO;
         }
         let mut result = Err(Error::Closed);
+        let mut may_lift = user_waits;
         for attempt in 0..2 {
             if self.conn.is_none() {
                 // No network a moment ago: fail at once, do not try to connect again
@@ -1505,6 +1520,10 @@ impl Ops {
                 if out_of_touch(self.no_network_until, SystemTime::now()) {
                     let error = no_network();
                     op.log_failure(&self.account.id, "backoff", attempt, false, &error);
+                    return Err(error);
+                }
+                if let Err(error) = keyring_for_login(self.state.no_secret_now(&self.account.id), &mut may_lift) {
+                    op.log_failure(&self.account.id, "keyring", attempt, false, &error);
                     return Err(error);
                 }
                 self.set_status(AccountStatus {
@@ -1522,8 +1541,8 @@ impl Ops {
                     Err(e) => {
                         op.log_failure(&self.account.id, "connect", attempt + 1, false, &e);
                         // A failure the user must fix (a wrong password) is not "no
-                        // network", nor is a silent keyring; a network one backs off,
-                        // growing, with a ceiling.
+                        // network", nor is a silent keyring, which rests by itself
+                        // (`secrets`); a network one backs off, growing, with a ceiling.
                         if e.is_transient() && !needs_user(&e) && !matches!(e, Error::Keyring(_)) {
                             self.net_backoff = net_backoff(self.net_backoff);
                             self.no_network_until = Some(SystemTime::now() + self.net_backoff);
@@ -1615,7 +1634,7 @@ impl Ops {
         }
         let mut waited = false;
         loop {
-            match self.attempt(Op::Work(work)).await {
+            match self.attempt(Op::Work(work), user_waits).await {
                 Err(e) if e.is_busy() => {
                     let pause = self.throttled(&e);
                     if waited || pause > USER_WAITS_BUSY {
@@ -1711,12 +1730,12 @@ impl Ops {
         let result = if let Work::SyncFolder(folder) = &work
             && folder.eq_ignore_ascii_case("INBOX")
         {
-            let Some(result) = self.folder_attempt(Op::Work(&work), folder, reads).await else {
+            let Some(result) = self.folder_attempt(Op::Work(&work), folder, reads, false).await else {
                 return;
             };
             result
         } else {
-            self.attempt(Op::Work(&work)).await
+            self.attempt(Op::Work(&work), false).await
         };
         if let Err(e) = &result
             && e.is_busy()
@@ -1734,14 +1753,15 @@ impl Ops {
         op: Op<'_>,
         folder: &str,
         reads: &mut mpsc::Receiver<(Work, Reply)>,
+        user_waits: bool,
     ) -> Option<Result<Output>> {
         if self.account.is_ews() {
-            return Some(self.attempt(op).await);
+            return Some(self.attempt(op, user_waits).await);
         }
         let state = self.state.clone();
         let queued = self.queued.clone();
         let retry = matches!(op, Op::Work(_)).then_some((&queued.inbox, folder));
-        match sync_or_read(reads, &state.open_seq, retry, self.attempt(op)).await {
+        match sync_or_read(reads, &state.open_seq, retry, self.attempt(op, user_waits)).await {
             ControlFlow::Continue(result) => Some(result),
             ControlFlow::Break(read) => {
                 // A cancelled FETCH can still have unread replies on its socket.
@@ -1765,7 +1785,7 @@ impl Ops {
             0,
             0,
         );
-        match self.attempt(Op::Work(&Work::SyncAll)).await {
+        match self.attempt(Op::Work(&Work::SyncAll), reply.is_some()).await {
             Ok(out) => {
                 self.ask_addresses().await;
                 // This pass covers earlier requests. An INBOX change between its folders
@@ -1834,7 +1854,9 @@ impl Ops {
             pass.done,
             pass.total,
         );
-        let Some(result) = self.folder_attempt(Op::PassFolder(&folder), &folder, reads).await else {
+        let user_waits = !pass.waiting.is_empty();
+        let op = Op::PassFolder(&folder);
+        let Some(result) = self.folder_attempt(op, &folder, reads, user_waits).await else {
             return;
         };
         let refusal = match result {
@@ -4143,6 +4165,31 @@ mod tests {
             "the work goes to the quiet line"
         );
         assert!(urgent_rx.try_recv().is_err(), "no urgent work is queued");
+    }
+
+    // The rest is one for the app, so it is one test: another would lift what this one checks.
+    #[test]
+    fn only_a_login_a_person_waits_for_lifts_the_rest_of_the_keyring_and_once() {
+        use crate::secrets::{fail, resting};
+        let no_secret = || resting().map(|e| Error::Keyring(e.message));
+        fail();
+        assert!(matches!(
+            keyring_for_login(no_secret(), &mut false),
+            Err(Error::Keyring(_))
+        ));
+        assert!(resting().is_some(), "background work waits");
+        // An access token in hand needs no secret: the other mailboxes keep their rest.
+        let mut may_lift = true;
+        assert!(keyring_for_login(None, &mut may_lift).is_ok());
+        assert!(may_lift && resting().is_some());
+        assert!(keyring_for_login(no_secret(), &mut may_lift).is_ok());
+        assert!(resting().is_none(), "the login asks the system");
+        fail();
+        assert!(
+            keyring_for_login(no_secret(), &mut may_lift).is_err(),
+            "the second login of the same work"
+        );
+        assert!(resting().is_some());
     }
 
     #[test]

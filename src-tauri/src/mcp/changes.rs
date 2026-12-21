@@ -18,7 +18,7 @@ use super::rules::Rule;
 use super::signatures::SignatureList;
 use super::{McpEntry, McpOutcome, PAUSED};
 use crate::actions::{self, Moved};
-use crate::error::CmdError;
+use crate::error::{CmdError, CmdResult};
 use crate::plugins;
 use crate::state::{AppState, lock};
 use crate::tr;
@@ -155,7 +155,7 @@ fn ended(undos: &mut Undos, journal: &mut VecDeque<McpEntry>, undo: Undo, outcom
             mark_undone(journal, undo.id);
             return;
         }
-        (Err(NotUndone::Unsaved(_)), _) | (Err(NotUndone::Paused), Undoable::Moved(_)) => true,
+        (Err(NotUndone::Unsaved(_)), _) => true,
         // `NotFound`: nothing is left where the move put it.
         (Err(NotUndone::Failed(e)), Undoable::Moved(_)) => e.kind != ErrorKind::NotFound,
         (Err(_), _) => false,
@@ -211,9 +211,13 @@ pub(super) fn still_member(state: &AppState, client: &Grant) -> bool {
     lock(&state.config).mcp.clients.iter().any(|c| c.id == client.client_id)
 }
 
-/// The mailbox works and is not waiting for the user to fix it.
-pub(super) fn running(state: &AppState, account: &str) -> bool {
-    state.worker(account).is_ok_and(|w| !w.is_paused())
+/// Whether an agent's work may start in the mailbox; the refusal is worded for the agent.
+pub(super) fn may_start(state: &AppState, account: &str) -> Result<(), String> {
+    state.may_start_unasked(account).map_err(|e| reason(&e))
+}
+
+pub(super) fn may_start_all(state: &AppState, rows: &[MessageRow]) -> Result<(), String> {
+    rows.iter().try_for_each(|r| may_start(state, &r.account_id))
 }
 
 pub(super) fn app_state(app: &AppHandle) -> Result<Arc<AppState>, String> {
@@ -261,9 +265,7 @@ pub(super) async fn run(
     toast: Toast,
 ) -> Result<(Changed, Vec<Moved>), String> {
     let state = app_state(app)?;
-    if !rows.iter().all(|r| running(&state, &r.account_id)) {
-        return Err(PAUSED.to_owned());
-    }
+    may_start_all(&state, &rows)?;
     if matches!(change, Change::Snooze { .. }) && !plugins::enabled(&lock(&state.config).settings, "snooze") {
         return Err(SNOOZING_OFF.to_owned());
     }
@@ -281,9 +283,8 @@ pub(super) async fn run(
         // Looked at anew for each group: the one before may have taken its time at the server.
         let done = if !still_member(&state, client) {
             Err(REVOKED.to_owned())
-        } else if !running(&state, &key.0) {
-            // `worker.run` takes a mailbox off its pause, so a paused one is checked here.
-            Err(PAUSED.to_owned())
+        } else if let Err(why) = may_start(&state, &key.0) {
+            Err(why)
         } else if still_there(&state, &group) {
             do_group(&state, &change, &key, &group).await
         } else {
@@ -519,7 +520,6 @@ fn role_folder(state: &AppState, account: &str, role: FolderRole, name: &str) ->
 /// Why an action was not taken back.
 pub(super) enum NotUndone {
     Nothing,
-    Paused,
     Interrupted,
     Failed(CmdError),
     /// Nothing the agent set is still as the agent set it.
@@ -535,7 +535,6 @@ impl NotUndone {
     fn for_agent(&self) -> String {
         match self {
             Self::Nothing => NOTHING_TO_TAKE_BACK.to_owned(),
-            Self::Paused => PAUSED.to_owned(),
             Self::Interrupted => INTERRUPTED.to_owned(),
             Self::Failed(e) if e.kind == ErrorKind::NotFound => MOVED_AGAIN.to_owned(),
             Self::Failed(e) => reason(e),
@@ -558,7 +557,6 @@ impl NotUndone {
                 ErrorKind::NotFound,
                 tr!("this can no longer be undone", "отменить уже нельзя"),
             ),
-            Self::Paused => CmdError::new(ErrorKind::Paused, tr!("the mailbox is paused", "ящик на паузе")),
             Self::Interrupted => CmdError::new(ErrorKind::Other, tr!("the undo was interrupted", "отмена оборвалась")),
             Self::Failed(e) => e,
             Self::Changed => CmdError::new(
@@ -595,10 +593,9 @@ async fn undo_now(app: &AppHandle, id: u64, client: Option<&str>) -> Result<(), 
     let state = state.inner().clone();
     let undo = lock(&state.mcp.undos).take(id, client).ok_or(NotUndone::Nothing)?;
     let outcome = match &undo.what {
-        Undoable::Moved(moved) if client.is_some() && !moved.iter().all(|m| running(&state, &m.account_id)) => {
-            Err(NotUndone::Paused)
-        }
-        Undoable::Moved(moved) => actions::undo(&state, moved.clone()).await.map_err(NotUndone::Failed),
+        Undoable::Moved(moved) => move_back(&state, moved, client.is_some())
+            .await
+            .map_err(NotUndone::Failed),
         Undoable::Settings { settings, plugins } => {
             super::settings::restore(state.clone(), settings.clone(), plugins.clone()).await
         }
@@ -635,6 +632,13 @@ async fn undo_now(app: &AppHandle, id: u64, client: Option<&str>) -> Result<(), 
     );
     state.emit_main("mcp-changed", json!({}));
     outcome
+}
+
+async fn move_back(state: &AppState, moved: &[Moved], for_agent: bool) -> CmdResult<()> {
+    if for_agent {
+        moved.iter().try_for_each(|m| state.may_start_unasked(&m.account_id))?;
+    }
+    actions::undo(state, moved.to_vec()).await
 }
 
 // The config and the database are written off the async threads, as `settings::restore` does.
@@ -798,8 +802,9 @@ mod tests {
         );
         assert_eq!(end(settings(), Err(NotUndone::Interrupted)), gone);
         assert_eq!(end(moved("m"), Ok(())), undone);
-        assert_eq!(end(moved("m"), Err(NotUndone::Paused)), kept);
-        assert_eq!(end(moved("m"), Err(NotUndone::Failed(error(ErrorKind::Network)))), kept);
+        for kind in [ErrorKind::Paused, ErrorKind::Keyring, ErrorKind::Network] {
+            assert_eq!(end(moved("m"), Err(NotUndone::Failed(error(kind)))), kept);
+        }
         assert_eq!(
             end(moved("m"), Err(NotUndone::Failed(error(ErrorKind::NotFound)))),
             gone
@@ -843,6 +848,10 @@ mod tests {
         }
         assert_eq!(phrase(ErrorKind::Paused), PAUSED);
         assert_eq!(phrase(ErrorKind::Auth), PAUSED);
+        assert_eq!(
+            phrase(ErrorKind::Keyring),
+            "Depesha cannot read the system keyring now."
+        );
         assert_eq!(phrase(ErrorKind::Other), "The mail server refused.");
     }
 
@@ -850,7 +859,7 @@ mod tests {
     fn a_refusal_is_told_to_the_agent_in_a_phrase_and_to_the_user_by_kind() {
         let failed = |kind| NotUndone::Failed(CmdError::new(kind, "text"));
         assert_eq!(NotUndone::Nothing.for_agent(), NOTHING_TO_TAKE_BACK);
-        assert_eq!(NotUndone::Paused.for_agent(), PAUSED);
+        assert_eq!(failed(ErrorKind::Paused).for_agent(), PAUSED);
         assert_eq!(NotUndone::Interrupted.for_agent(), INTERRUPTED);
         assert_eq!(
             NotUndone::Changed.for_agent(),
@@ -862,7 +871,6 @@ mod tests {
             "The server does not allow this in that folder."
         );
         assert_eq!(NotUndone::Nothing.for_user().kind, ErrorKind::NotFound);
-        assert_eq!(NotUndone::Paused.for_user().kind, ErrorKind::Paused);
         assert_eq!(NotUndone::Interrupted.for_user().kind, ErrorKind::Other);
         assert_eq!(NotUndone::Changed.for_user().kind, ErrorKind::NotFound);
         crate::lang::pin(crate::lang::Lang::En);

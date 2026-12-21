@@ -14,8 +14,7 @@ use serde_json::{Value, json};
 use tauri::AppHandle;
 use tokio::sync::oneshot;
 
-use super::PAUSED;
-use super::changes::{CHANGED_MEANWHILE, INTERRUPTED, app_state, running};
+use super::changes::{CHANGED_MEANWHILE, INTERRUPTED, app_state, may_start};
 use super::drafts::{self, DraftCopy, Refusals, Written};
 use super::questions::{self, Fresh, Question};
 use crate::state::{AppState, lock};
@@ -85,9 +84,7 @@ async fn send_now(
     cancelled: &CancellationToken,
 ) -> Result<Sent, NotDone> {
     let state = app_state(app)?;
-    if !running(&state, &row.account_id) {
-        return Err(refused(PAUSED));
-    }
+    may_start(&state, &row.account_id)?;
     let what = sendable(&lock(&state.mcp.written), &state.clearing.open_ids(), client, &row).map_err(refused)?;
     if let Some(mid) = row.message_id.as_deref()
         && being_sent(&lock(&state.mcp.sends), &row.account_id, mid, Instant::now())

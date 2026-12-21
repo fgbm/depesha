@@ -365,7 +365,7 @@ impl Host for AppHost {
             match worker.run_background(work).await {
                 Ok(Output::Body(raw)) => Ok(raw),
                 Ok(_) => Err(FAILED.to_owned()),
-                Err(Error::Paused) => Err(PAUSED.to_owned()),
+                Err(e @ (Error::Paused | Error::Keyring(_))) => Err(changes::reason(&e.into())),
                 Err(Error::NotFound) => Err(GONE.to_owned()),
                 Err(e) => {
                     tracing::debug!(error = %e, "mcp: the letter was not loaded");

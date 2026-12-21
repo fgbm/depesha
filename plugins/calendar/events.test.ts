@@ -11,6 +11,8 @@ describe("the meetings of a span of time", () => {
     await expect(eventsBetween(ctx, 1_796_590_800, 1_797_195_600)).resolves.toBe(span);
     expect(backend).toHaveBeenCalledTimes(1);
     expect(backend).toHaveBeenCalledWith("calendar_events", { from: 1_796_590_800, to: 1_797_195_600 });
+    await eventsBetween(ctx, 1_796_590_800, 1_797_195_600, true, true);
+    expect(backend).toHaveBeenLastCalledWith("calendar_events", { from: 1_796_590_800, to: 1_797_195_600, keep: true, retry: true });
   });
 });
 

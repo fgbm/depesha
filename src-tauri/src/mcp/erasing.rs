@@ -8,12 +8,10 @@ use depesha_mcp::{CancellationToken, Grant, NotDone, Right};
 use serde::Serialize;
 use tauri::AppHandle;
 
-use super::PAUSED;
-use super::changes::{INTERRUPTED, app_state, reason, running};
+use super::changes::{INTERRUPTED, app_state, may_start_all, reason};
 use super::questions::{self, Fresh, Question};
 use crate::actions;
 use crate::error::CmdError;
-use crate::state::AppState;
 
 const NO_RIGHT: &str = "Deleting letters for good needs its own right. Nothing was deleted.";
 const NOT_ONE_FOLDER: &str = "Letters of one folder of one mailbox at a time. Nothing was deleted.";
@@ -43,10 +41,10 @@ async fn erase_now(
     let state = app_state(app)?;
     // The server checks both too; an erasing that cannot be undone does not rely on it.
     erasable(client, &rows).map_err(|why| NotDone::Refused(why.to_owned()))?;
-    running_all(&state, &rows)?;
+    may_start_all(&state, &rows)?;
     let what = Question::delete_forever(&rows);
     let checked = questions::allowed(&state, client, what, &rows, cancelled, None).await?;
-    running_all(&state, &rows)?;
+    may_start_all(&state, &rows)?;
     // Only the rows just checked: a sync may have given a number of theirs to another letter since.
     let erased = erase_groups(by_folder(checked), |key, rows| {
         let state = state.clone();
@@ -87,14 +85,6 @@ fn erasable(client: &Grant, rows: &[MessageRow]) -> Result<(), &'static str> {
         return Err(NOT_ONE_FOLDER);
     }
     Ok(())
-}
-
-fn running_all(state: &AppState, rows: &[MessageRow]) -> Result<(), String> {
-    if rows.iter().all(|r| running(state, &r.account_id)) {
-        Ok(())
-    } else {
-        Err(PAUSED.to_owned())
-    }
 }
 
 fn by_folder(checked: Vec<Fresh>) -> Vec<(Key, Vec<MessageRow>)> {

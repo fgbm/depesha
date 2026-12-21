@@ -538,6 +538,7 @@ fn on_menu(app: &AppHandle, e: MenuEvent) {
         "unread" => errand("unread", None),
         "compose" => errand("compose", None),
         "check" => {
+            crate::secrets::lift_rest();
             for account in state.accounts() {
                 if let Ok(w) = state.worker(&account.id) {
                     w.kick(Work::SyncAll);

@@ -234,8 +234,9 @@ export const api = {
   /** `by` names the agent that queues the letter; the user's own letters leave it null. */
   send: (accountId: string, draft: ComposeDraft, discardDraft: number | null, discardMessageId: string | null, at: number | null, followupSecs: number | null, followup: FollowupPlan | null = null, by: string | null = null) =>
     call<{ id: number; at: number }>("send", { accountId, draft: wireDraft(draft), discardDraft, discardMessageId, at, followupSecs, followup, by }),
-  draftSave: (accountId: string, draft: ComposeDraft, replace: number | null, replaceMessageId: string | null, localId: string | null = null) =>
-    call<{ id: number; message_id: string | null } | null>("draft_save", { accountId, draft: wireDraft(draft), replace, replaceMessageId, localId, generation: draftGeneration }),
+  // `byHand`: the user asked for the save; the autosave and a plugin's draft leave it false.
+  draftSave: (accountId: string, draft: ComposeDraft, replace: number | null, replaceMessageId: string | null, localId: string | null = null, byHand = false) =>
+    call<{ id: number; message_id: string | null } | null>("draft_save", { accountId, draft: wireDraft(draft), replace, replaceMessageId, localId, generation: draftGeneration, byHand }),
   draftDiscard: (accountId: string, id: number, messageId: string | null) => call<void>("draft_discard", { accountId, id, messageId }),
   /** The local copy of a draft, kept on every typing pause as a fallback for a crash (#71). */
   draftCachePut: (key: string, accountId: string, draft: ComposeDraft, draftId: number | null = null, draftMessageId: string | null = null) =>

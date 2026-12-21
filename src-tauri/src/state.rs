@@ -340,24 +340,42 @@ impl AppState {
         Ok(Credentials::new(account.username.clone(), password))
     }
 
+    // While it has two minutes left.
+    fn cached_token(&self, account_id: &str) -> Option<String> {
+        let now = chrono::Utc::now().timestamp();
+        lock(&self.tokens)
+            .get(account_id)
+            .filter(|(_, exp)| *exp - 120 > now)
+            .map(|(t, _)| t.clone())
+    }
+
+    // Why a login of the mailbox would fail now without a word to its server; none when it may
+    // go on, as with an access token in hand.
+    pub fn no_secret_now(&self, account_id: &str) -> Option<depesha_core::Error> {
+        if self.cached_token(account_id).is_some() {
+            return None;
+        }
+        secrets::resting().map(|e| depesha_core::Error::Keyring(e.message))
+    }
+
+    // Whether work no person asked for just now may start in the mailbox: an agent's, or the autosave of a draft.
+    // `Worker::run` ends the pause of the mailbox, and a wrong password tried again and again locks an AD account.
+    pub fn may_start_unasked(&self, account_id: &str) -> CmdResult<()> {
+        let works = self.worker(account_id).is_ok_and(|w| !w.is_paused());
+        may_start(works, self.no_secret_now(account_id))
+    }
+
     /// A valid access token: the cached one, or a fresh one from the refresh token.
     async fn oauth_credentials(
         &self,
         account: &Account,
         provider: depesha_core::account::OAuthProvider,
     ) -> Result<Credentials, depesha_core::Error> {
-        let now = chrono::Utc::now().timestamp();
-        let cached = |s: &Self| {
-            lock(&s.tokens)
-                .get(&account.id)
-                .filter(|(_, exp)| *exp - 120 > now)
-                .map(|(t, _)| t.clone())
-        };
-        if let Some(token) = cached(self) {
+        if let Some(token) = self.cached_token(&account.id) {
             return Ok(Credentials::oauth(account.username.clone(), token));
         }
         let _guard = self.refreshing.lock().await;
-        if let Some(token) = cached(self) {
+        if let Some(token) = self.cached_token(&account.id) {
             return Ok(Credentials::oauth(account.username.clone(), token));
         }
         let refresh_token = saved_secret(secrets::get(&account.id).await, || {
@@ -489,6 +507,13 @@ impl AppState {
     }
 }
 
+fn may_start(works: bool, no_secret: Option<depesha_core::Error>) -> CmdResult<()> {
+    if !works {
+        return Err(depesha_core::Error::Paused.into());
+    }
+    no_secret.map_or(Ok(()), |e| Err(e.into()))
+}
+
 /// Only a secret that is not there asks for a login: a failing keyring may answer on the next try.
 fn saved_secret(
     found: CmdResult<Option<String>>,
@@ -516,6 +541,18 @@ mod tests {
         let e = saved_secret(Ok(None), || "no password".into()).unwrap_err();
         assert_eq!((e.kind(), e.is_transient()), (ErrorKind::Auth, false));
         assert_eq!(saved_secret(Ok(Some("secret".into())), String::new).unwrap(), "secret");
+    }
+
+    // The autosave of a draft and the work of an agent.
+    #[test]
+    fn unasked_work_waits_for_a_paused_mailbox_and_a_resting_keyring() {
+        use depesha_core::ErrorKind;
+        let resting = || Some(depesha_core::Error::Keyring("locked".into()));
+        let kind = |works, no_secret| may_start(works, no_secret).map_err(|e| e.kind);
+        assert_eq!(kind(true, None), Ok(()));
+        assert_eq!(kind(false, None), Err(ErrorKind::Paused));
+        assert_eq!(kind(true, resting()), Err(ErrorKind::Keyring));
+        assert_eq!(kind(false, resting()), Err(ErrorKind::Paused));
     }
 
     #[test]

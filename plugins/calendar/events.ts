@@ -39,9 +39,10 @@ export function same(t: { event: Event; start: number; end: number }, at: { meet
 /**
  * The meetings between `from` and `to`, unix seconds, of every mailbox whose calendar is connected.
  * With `keep` the backend saves the answer and gives a mailbox that failed its saved meetings: the grid's ask only.
+ * `retry` says the user pressed «Повторить»: only then the backend asks a keyring that has just failed.
  */
-export function eventsBetween(ctx: PluginContext, from: number, to: number, keep = false): Promise<Span> {
-  return ctx.backend<Span>("calendar_events", keep ? { from, to, keep } : { from, to });
+export function eventsBetween(ctx: PluginContext, from: number, to: number, keep = false, retry = false): Promise<Span> {
+  return ctx.backend<Span>("calendar_events", { from, to, ...(keep && { keep }), ...(retry && { retry }) });
 }
 
 /** The meetings between `from` and `to` saved on disk from an earlier answer, at once; null when none are saved. */

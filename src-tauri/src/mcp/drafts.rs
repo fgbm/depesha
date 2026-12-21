@@ -12,8 +12,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::oneshot;
 
-use super::PAUSED;
-use super::changes::{self, CHANGED_MEANWHILE, INTERRUPTED, Toast, app_state, running, still_there};
+use super::changes::{self, CHANGED_MEANWHILE, INTERRUPTED, Toast, app_state, may_start, still_there};
 use super::questions::{self, Question, checked_again};
 use crate::state::{AppState, lock};
 
@@ -180,9 +179,7 @@ fn claim(
 
 async fn run(app: &tauri::AppHandle, client: &Grant, letter: NewLetter) -> Result<Drafted, String> {
     let state = app_state(app)?;
-    if !running(&state, &letter.account_id) {
-        return Err(PAUSED.to_owned());
-    }
+    may_start(&state, &letter.account_id)?;
     for row in [&letter.reply_to, &letter.forward].into_iter().flatten() {
         if !still_there(&state, std::slice::from_ref(row)) {
             return Err(CHANGED_MEANWHILE.to_owned());

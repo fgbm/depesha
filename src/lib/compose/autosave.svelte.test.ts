@@ -13,14 +13,31 @@ import { api } from "../testing";
 import { ComposeAutosave, type ComposeAutosaveHost } from "./autosave.svelte";
 
 
-function setup() {
+function setup(setError: (message: string) => void = () => {}) {
   const draft = { ...emptyDraft({ name: "Me", email: "me@example.com" }), subject: "Привет" };
   const win = { id: 1, mode: "open", savedAt: null, local_id: "k", account_id: "a", draft, draft_id: null, unsaved: true } as unknown as ComposeWindow;
-  const host: ComposeAutosaveHost = { win, setError: () => {}, clearError: () => {} };
+  const host: ComposeAutosaveHost = { win, setError, clearError: () => {} };
   // Vitest runs Svelte as on the server: the constructor's $effect is a no-op there.
   const autosave = new ComposeAutosave(host);
   return autosave;
 }
+
+describe("a save the backend refuses", () => {
+  it.each(["keyring", "network"])("keeps the local copy and says so in the window without a toast (%s)", async (kind) => {
+    vi.clearAllMocks();
+    api.draftCachePut.mockResolvedValue(undefined);
+    api.draftSave.mockRejectedValue({ kind, message: "not now" });
+    const setError = vi.fn();
+    const autosave = setup(setError);
+    expect(await autosave.save(false)).toBe(false);
+    expect(await autosave.save(false)).toBe(false);
+    expect(api.draftCachePut).toHaveBeenCalledTimes(2);
+    expect(api.draftCacheDrop).not.toHaveBeenCalled();
+    expect(setError).toHaveBeenCalledWith(expect.stringContaining("not now"));
+    expect(fail).not.toHaveBeenCalled();
+    expect(autosave.changed()).toBe(true);
+  });
+});
 
 describe("the draft saves one at a time", () => {
   it("leaves no server copy and no file after a send that came during the local write", async () => {
@@ -46,7 +63,15 @@ describe("the draft saves one at a time", () => {
     api.draftCachePut.mockResolvedValue(undefined);
     api.draftSave.mockResolvedValue({ id: 7, message_id: "m7@depesha.local" });
     await setup().save(true);
-    expect(api.draftSave).toHaveBeenCalledWith("a", expect.anything(), null, null, "k");
+    expect(api.draftSave).toHaveBeenCalledWith("a", expect.anything(), null, null, "k", true);
+  });
+
+  it("tells the backend a save by itself from one the user asked for", async () => {
+    vi.clearAllMocks();
+    api.draftCachePut.mockResolvedValue(undefined);
+    api.draftSave.mockResolvedValue({ id: 7, message_id: "m7@depesha.local" });
+    await setup().save(false);
+    expect(api.draftSave.mock.lastCall?.[5]).toBe(false);
   });
 
   it("never runs two server saves at once", async () => {

@@ -783,7 +783,7 @@ describe("the button of the failures", () => {
   });
 
   it("lists the mailboxes and calendars that did not answer with the server's words; «Повторить» asks again with the focus on the title", async () => {
-    const { backend } = await open({ events: WEEK, failed: [down("a", "нет связи", "Семья"), down("a", "сервер календаря отказал (HTTP 403)", "Праздники"), down("b", "нет связи.")] });
+    const { backend, tell } = await open({ events: WEEK, failed: [down("a", "нет связи", "Семья"), down("a", "сервер календаря отказал (HTTP 403)", "Праздники"), down("b", "нет связи.")] });
     failuresButton()!.click();
     await settle();
     expect(failuresButton()?.getAttribute("aria-expanded")).toBe("true");
@@ -799,6 +799,11 @@ describe("the button of the failures", () => {
     await settle();
     expect([failuresList(), asked(backend)]).toEqual([null, 2]);
     expect(focusedTitle()).toBe("Созвон");
+    const said = () => backend.mock.calls.filter(([c]) => c === "calendar_events").map(([, a]) => (a as { retry?: boolean }).retry);
+    expect(said()).toEqual([undefined, true]);
+    tell("calendar-removed");
+    await settle();
+    expect(said()).toEqual([undefined, true, undefined]);
   });
 
   it("opens from the keys with the focus on «Повторить»; Esc closes it and gives the focus back to the button", async () => {

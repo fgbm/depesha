@@ -119,6 +119,7 @@ pub async fn account_check(
     if let Some(ms) = crate::state::e2e_env("DEPESHA_E2E_CHECK_DELAY_MS") {
         tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
     }
+    secrets::lift_rest();
     let creds = match (&account.auth, grant) {
         (AuthMethod::OAuth { .. }, Some(grant)) => {
             let token = lock(&state.grants)
@@ -300,6 +301,8 @@ pub async fn account_save(
     password: Option<String>,
     grant: Option<String>,
 ) -> CmdResult<Account> {
+    // The mailbox's new worker reads the secret in the background.
+    secrets::lift_rest();
     save_login(state.inner(), account, password, grant).await
 }
 
@@ -1580,6 +1583,7 @@ pub async fn label_strip(state: St<'_>, account_id: String, name: String) -> Cmd
     };
     state.store.set_label_stripping(&account_id, &name, true)?;
     state.emit("labels-changed", serde_json::json!({ "account_id": account_id }));
+    secrets::lift_rest();
     crate::label_strip::start(state.inner(), &account_id, &name, &keyword);
     Ok(())
 }
@@ -1639,6 +1643,7 @@ pub async fn label_rename(
         // The server rewrite runs in the background; if it fails the local name goes back
         // and the failure shows in the tasks window, so a failed rename does not stick.
         let state = state.inner().clone();
+        secrets::lift_rest();
         tauri::async_runtime::spawn(async move {
             if let Err(e) = worker
                 .run_background(Work::RenameCategory {
@@ -1799,6 +1804,7 @@ pub fn followup_cancel(state: St<'_>, id: i64) -> CmdResult<Option<i64>> {
         chrono::Utc::now().timestamp(),
     )?;
     // Letters waiting in the folder go back, after the undo toast.
+    secrets::lift_rest();
     state.scheduler_notify.notify_one();
     state.emit("counters-changed", serde_json::json!({}));
     Ok(stopped)
@@ -1827,6 +1833,7 @@ pub fn followup_unpark(state: St<'_>, account_id: String, message_id: String) ->
     state
         .store
         .followup_unpark(&account_id, &message_id, chrono::Utc::now().timestamp())?;
+    secrets::lift_rest();
     state.scheduler_notify.notify_one();
     state.emit("counters-changed", serde_json::json!({}));
     Ok(())
@@ -1842,6 +1849,7 @@ pub fn followup_return(state: St<'_>, id: i64) -> CmdResult<()> {
             .store
             .followup_stop(&r.account_id, mid, chrono::Utc::now().timestamp(), None)?;
     }
+    secrets::lift_rest();
     state.scheduler_notify.notify_one();
     state.emit("counters-changed", serde_json::json!({}));
     Ok(())
@@ -1980,6 +1988,7 @@ pub async fn unsubscribe(state: St<'_>, id: i64, way: String) -> CmdResult<Unsub
             state
                 .store
                 .outbox_add(&account.id, &draft, now, now, 0, &FollowupPlan::default(), None)?;
+            secrets::lift_rest();
             state.outbox_notify.notify_one();
             state.emit("outbox-changed", serde_json::json!({}));
             Ok(Unsubscribed::MailSent { to })
@@ -2092,14 +2101,19 @@ pub fn mcp_answer(state: St<'_>, id: u64, allow: bool) -> bool {
 }
 
 /// `from` and `to` are unix seconds. `keep` is for the grid's asks: the cards that ask about a
-/// moment neither show saved meetings nor push the grid's periods out of the cache.
+/// moment neither show saved meetings nor push the grid's periods out of the cache. `retry`: the
+/// user asked for the same period again after a failure.
 #[tauri::command]
 pub async fn calendar_events(
     state: St<'_>,
     from: i64,
     to: i64,
     keep: Option<bool>,
+    retry: Option<bool>,
 ) -> CmdResult<crate::calendar::Span> {
+    if retry == Some(true) {
+        secrets::lift_rest();
+    }
     crate::calendar::events(state.inner(), from, to, keep == Some(true)).await
 }
 
@@ -2126,6 +2140,7 @@ pub async fn calendar_connect(
 
 #[tauri::command]
 pub async fn calendar_list(state: St<'_>, account_id: String) -> CmdResult<Vec<crate::calendar::CalendarOf>> {
+    secrets::lift_rest();
     crate::calendar::list(state.inner(), &account_id).await
 }
 
@@ -2138,6 +2153,7 @@ pub async fn calendar_remove(
     id: String,
     change_key: Option<String>,
 ) -> CmdResult<()> {
+    secrets::lift_rest();
     crate::calendar::remove(state.inner(), &account_id, &id, change_key.as_deref()).await
 }
 
@@ -2307,6 +2323,7 @@ pub async fn sent_copy_retry(state: St<'_>, id: i64) -> CmdResult<bool> {
     if !state.copy_claim(id) {
         return Ok(false);
     }
+    secrets::lift_rest();
     let done = crate::outbox::deliver_copy(&state, &copy).await;
     state.copy_release(id);
     done?;
@@ -2375,6 +2392,7 @@ pub fn offline_pause(state: St<'_>, account_id: String, paused: bool) -> CmdResu
     if paused {
         state.task_done(&format!("prefetch:{account_id}"));
     } else {
+        secrets::lift_rest();
         state.worker(&account_id)?.kick(Work::Prefetch);
     }
     Ok(())
@@ -2459,6 +2477,7 @@ pub fn server_info(state: St<'_>, account_id: String) -> CmdResult<crate::server
 #[tauri::command]
 pub async fn server_check(state: St<'_>, account_id: String) -> CmdResult<crate::server::ServerView> {
     let account = state.account(&account_id)?;
+    secrets::lift_rest();
     crate::server::check(&state, &account).await?;
     crate::server::view(&state, &account_id)
 }
@@ -2480,6 +2499,7 @@ pub fn quotas(state: St<'_>) -> CmdResult<Vec<crate::server::QuotaView>> {
 #[tauri::command]
 pub async fn folder_sizes_count(state: St<'_>, account_id: String) -> CmdResult<()> {
     let account = state.account(&account_id)?;
+    secrets::lift_rest();
     crate::server::count_sizes(state.inner().clone(), account)
 }
 
@@ -3373,6 +3393,9 @@ pub async fn send(
     let id = state
         .store
         .outbox_add(&account.id, &draft, now, at, followup_secs, &followup, by)?;
+    if by.is_none() {
+        secrets::lift_rest();
+    }
     state.outbox_notify.notify_one();
     state.emit("outbox-changed", serde_json::json!({}));
     if let Some(d) = discard_draft {
@@ -3633,7 +3656,8 @@ pub struct SavedDraft {
 }
 
 /// Saves the draft into the server's Drafts folder, replacing the previous version.
-/// Returns the saved copy, for the next save to replace it.
+/// Returns the saved copy, for the next save to replace it. `by_hand`: the user saved or closed
+/// the letter; the autosave and a plugin's draft leave it out.
 #[tauri::command]
 #[allow(
     clippy::too_many_arguments,
@@ -3648,8 +3672,12 @@ pub async fn draft_save(
     replace: Option<i64>,
     replace_message_id: Option<String>,
     generation: Option<u64>,
+    by_hand: Option<bool>,
 ) -> CmdResult<Option<SavedDraft>> {
     let account = state.account(&account_id)?;
+    if by_hand != Some(true) {
+        state.may_start_unasked(&account.id)?;
+    }
     // A mailbox without Drafts gets one, as it gets an Archive for "Done".
     let folder = role_folder(&state, &account.id, FolderRole::Drafts, pick("Drafts", "Черновики")).await?;
     let send_at = draft.send_at;
@@ -3751,6 +3779,7 @@ pub fn outbox_retry(state: St<'_>, id: i64) -> CmdResult<()> {
             state.store.outbox_requeue(id, chrono::Utc::now().timestamp())
         })?;
     }
+    secrets::lift_rest();
     state.outbox_notify.notify_one();
     state.emit("outbox-changed", serde_json::json!({}));
     Ok(())
