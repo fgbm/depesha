@@ -327,9 +327,6 @@ async fn send_account(state: &Arc<AppState>, items: Vec<OutboxItem>) -> Result<(
                     reason = "`attempt` delivers only with a mailbox: without one it answers `Held(NoAccount)`"
                 )]
                 let account = account.expect("a delivered letter had its mailbox");
-                if !sent.letter_cached {
-                    state.emit("app-error", json!({ "message": tr!("sent, but the Sent folder is unknown: the copy was not saved", "письмо отправлено, но папка «Отправленные» неизвестна: копия не сохранена") }));
-                }
                 // A letter going to wait says so once it has moved ("parked"), in one toast. One
                 // going to the archive is "sent" at once; its move, queued behind the mailbox's
                 // loads, says "archived-after-send" in a toast of its own (#106).
@@ -341,7 +338,7 @@ async fn send_account(state: &Arc<AppState>, items: Vec<OutboxItem>) -> Result<(
                 if sent.defer_wait {
                     state.outbox_notify.notify_one();
                 } else {
-                    finish_sent(state, &account, &item, sent.message_id, sent.letter_cached).await?;
+                    finish_sent(state, &account, &item, sent.message_id, true).await?;
                 }
                 // The server keeps the copy itself (Exchange, Gmail): Sent is synced now, so the
                 // answer joins its conversation at once, and again a moment later for servers

@@ -6411,7 +6411,7 @@ mod tests {
                     sent,
                     &NewSentCopy {
                         account_id: account,
-                        folder: "Sent",
+                        folder: Some("Sent"),
                         raw: b"raw",
                         flags: "(\\Seen)",
                         message_id: None,

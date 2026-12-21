@@ -173,9 +173,6 @@ pub struct Delivered {
     pub client_copy: bool,
     /// A wait for a reply needs its letter in the cache: it starts when the copy has landed.
     pub defer_wait: bool,
-    /// The letter is in the cache, which a wait for a reply needs. Not when the copy is the
-    /// client's to file and cannot be made: there is no Sent folder yet. The user is told.
-    pub letter_cached: bool,
 }
 
 #[derive(Debug)]
@@ -265,35 +262,27 @@ fn delivered(store: &Store, item: &OutboxItem, account: &Account, raw: &[u8]) ->
     let message_id = message::parse_summary(raw).message_id;
     let sent_folder = store.folder_by_role(&account.id, FolderRole::Sent)?;
     let client_copy = account.save_sent_copy && !account.is_ews();
-    let mut out = Delivered {
+    let out = Delivered {
         message_id: message_id.clone(),
         sent_folder: sent_folder.clone(),
         client_copy,
-        defer_wait: false,
-        letter_cached: true,
+        defer_wait: client_copy && item.followup_secs > 0,
     };
-    match sent_folder.as_deref() {
-        Some(folder) if client_copy => {
-            out.defer_wait = item.followup_secs > 0;
-            store.outbox_sent_with_copy(
-                item.id,
-                &NewSentCopy {
-                    account_id: &account.id,
-                    folder,
-                    raw,
-                    flags: "(\\Seen)",
-                    message_id: message_id.as_deref(),
-                    subject: &item.draft.subject,
-                    pending: out.defer_wait.then_some(item),
-                },
-            )?;
-        }
-        _ => {
-            store.outbox_remove(item.id)?;
-            // No Sent folder yet: the copy cannot be made, so a wait could neither be shown nor
-            // cancelled. Say so and leave it out.
-            out.letter_cached = !client_copy;
-        }
+    if client_copy {
+        store.outbox_sent_with_copy(
+            item.id,
+            &NewSentCopy {
+                account_id: &account.id,
+                folder: sent_folder.as_deref(),
+                raw,
+                flags: "(\\Seen)",
+                message_id: message_id.as_deref(),
+                subject: &item.draft.subject,
+                pending: out.defer_wait.then_some(item),
+            },
+        )?;
+    } else {
+        store.outbox_remove(item.id)?;
     }
     Ok(out)
 }
@@ -424,11 +413,7 @@ where
         Ok(())
     } else {
         match queue {
-            Some(queue) => {
-                queue
-                    .copy_to_sent(&copy.folder, &copy.raw, &copy.flags, copy.message_id.as_deref())
-                    .await
-            }
+            Some(queue) => upload(queue, copy).await,
             None => Err(crate::Error::Said(crate::Say::AccountNotRunning)),
         }
     };
@@ -455,6 +440,17 @@ where
         settled,
         finish_failed: None,
     })
+}
+
+/// The folder found here is not kept: the next try asks again.
+async fn upload<Q: MailQueue>(queue: &mut Q, copy: &SentCopy) -> Result<()> {
+    let folder = match &copy.folder {
+        Some(folder) => folder.clone(),
+        None => queue.ensure_sent_folder().await?,
+    };
+    queue
+        .copy_to_sent(&folder, &copy.raw, &copy.flags, copy.message_id.as_deref())
+        .await
 }
 
 /// «Don't keep the copy»: starts the wait held for the copy with `finish`, without the copy, so
@@ -588,7 +584,7 @@ mod tests {
                 id,
                 &NewSentCopy {
                     account_id: "a",
-                    folder: "Sent",
+                    folder: Some("Sent"),
                     raw: b"raw",
                     flags: "(\\Seen)",
                     message_id: Some("m@x"),
@@ -610,7 +606,7 @@ mod tests {
                 id,
                 &NewSentCopy {
                     account_id: "a",
-                    folder: "Sent",
+                    folder: Some("Sent"),
                     raw: b"raw",
                     flags: "(\\Seen)",
                     message_id: Some("m@x"),
@@ -644,13 +640,13 @@ mod tests {
         let Attempt::Delivered(d) = got else {
             panic!("{got:?}");
         };
-        assert!(d.client_copy && d.letter_cached && !d.defer_wait);
+        assert!(d.client_copy && !d.defer_wait);
         assert_eq!(d.sent_folder.as_deref(), Some("Sent"));
         assert!(d.message_id.as_deref().is_some_and(|m| m.contains("sent@x")));
         // The row is gone in the very step that kept the bytes of the copy.
         assert!(store.outbox().unwrap().is_empty());
         let copy = store.sent_copies().unwrap().remove(0);
-        assert_eq!((copy.folder.as_str(), copy.raw.as_slice()), ("Sent", RAW));
+        assert_eq!((copy.folder.as_deref(), copy.raw.as_slice()), (Some("Sent"), RAW));
         assert_eq!(copy.flags, "(\\Seen)");
         assert!(copy.pending.is_none());
     }
@@ -698,7 +694,7 @@ mod tests {
         let Attempt::Delivered(d) = got else {
             panic!("{got:?}");
         };
-        assert!(d.defer_wait && d.letter_cached);
+        assert!(d.defer_wait);
         assert_eq!(
             store.sent_copies().unwrap()[0].pending.as_ref().map(|i| i.id),
             Some(item.id)
@@ -715,7 +711,7 @@ mod tests {
         let Attempt::Delivered(d) = got else {
             panic!("{got:?}");
         };
-        assert!(!d.client_copy && !d.defer_wait && d.letter_cached);
+        assert!(!d.client_copy && !d.defer_wait);
         assert!(store.outbox().unwrap().is_empty() && store.sent_copies().unwrap().is_empty());
         // Exchange files the copy itself.
         let item = queued(&store, 5, 0);
@@ -726,7 +722,10 @@ mod tests {
         };
         assert!(!d.client_copy && d.sent_folder.as_deref() == Some("Sent"));
         assert!(store.sent_copies().unwrap().is_empty());
-        // A mailbox with no Sent folder yet cannot file a copy: the user is told, no wait starts.
+    }
+
+    #[tokio::test]
+    async fn a_mailbox_with_no_sent_folder_yet_keeps_the_copy_and_the_wait() {
         let bare = Store::open_in_memory().unwrap();
         let item = queued(&bare, 5, 86_400);
         let acct = account(true, false);
@@ -734,8 +733,11 @@ mod tests {
         let Attempt::Delivered(d) = got else {
             panic!("{got:?}");
         };
-        assert!(!d.letter_cached && d.sent_folder.is_none());
-        assert!(bare.outbox().unwrap().is_empty() && bare.sent_copies().unwrap().is_empty());
+        assert!(d.defer_wait && d.sent_folder.is_none());
+        assert!(bare.outbox().unwrap().is_empty());
+        let kept = bare.sent_copies().unwrap().remove(0);
+        assert_eq!((kept.folder, kept.raw.as_slice()), (None, RAW));
+        assert!(kept.pending.is_some());
     }
 
     #[tokio::test]
@@ -1263,6 +1265,46 @@ mod tests {
             "the wait starts with the copy cached"
         );
         assert!(store.sent_copies().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_copy_with_no_folder_yet_has_it_made_and_is_filed_there() {
+        let store = Store::open_in_memory().unwrap();
+        let copy = SentCopy {
+            folder: None,
+            ..sent(&store)
+        };
+        let mut queue = Queue {
+            sent_folders: [Ok("Отправленные".to_owned())].into(),
+            ..Default::default()
+        };
+        let finishes = std::sync::Mutex::new(Vec::new());
+        let got = deliver(&store, Some(&mut queue), &copy, &finishes, false).await;
+        assert_eq!(got.settled, Settled::Filed);
+        assert_eq!(*queue.log.lock().unwrap(), ["ensure sent", "copy Отправленные"]);
+        assert!(store.sent_copies().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_folder_that_cannot_be_made_keeps_the_copy_for_a_retry() {
+        let store = Store::open_in_memory().unwrap();
+        let copy = SentCopy {
+            folder: None,
+            ..sent(&store)
+        };
+        let mut queue = Queue {
+            sent_folders: [Err(Error::Closed), Err(refused("no rights"))].into(),
+            ..Default::default()
+        };
+        let finishes = std::sync::Mutex::new(Vec::new());
+        let got = deliver(&store, Some(&mut queue), &copy, &finishes, false).await;
+        assert_eq!(got.settled, Settled::Waiting);
+        let kept = store.sent_copies().unwrap().remove(0);
+        assert_eq!((kept.attempts, kept.refusals), (1, 0));
+        let got = deliver(&store, Some(&mut queue), &copy, &finishes, false).await;
+        assert_eq!(got.settled, Settled::Waiting);
+        assert_eq!(store.sent_copies().unwrap()[0].refusals, 1);
+        assert!(queue.copies.is_empty(), "nothing is uploaded without a folder");
     }
 
     #[tokio::test]

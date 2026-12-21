@@ -370,7 +370,7 @@ mod tests {
                 out,
                 &crate::store::NewSentCopy {
                     account_id: "a",
-                    folder: "Sent",
+                    folder: Some("Sent"),
                     raw: b"raw",
                     flags: "",
                     message_id: None,

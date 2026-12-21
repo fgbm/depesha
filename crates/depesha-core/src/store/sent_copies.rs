@@ -60,7 +60,8 @@ pub(super) fn v22_copy_filed(conn: &Connection) -> Result<()> {
 pub struct SentCopy {
     pub id: i64,
     pub account_id: String,
-    pub folder: String,
+    /// None: the mailbox had no Sent folder when the letter left.
+    pub folder: Option<String>,
     pub raw: Vec<u8>,
     pub flags: String,
     pub message_id: Option<String>,
@@ -85,7 +86,7 @@ pub struct SentCopy {
 /// What the send leaves behind for the copy.
 pub struct NewSentCopy<'a> {
     pub account_id: &'a str,
-    pub folder: &'a str,
+    pub folder: Option<&'a str>,
     pub raw: &'a [u8],
     pub flags: &'a str,
     pub message_id: Option<&'a str>,
@@ -122,7 +123,8 @@ impl Store {
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7) RETURNING id",
             params![
                 copy.account_id,
-                copy.folder,
+                // The column is NOT NULL: an empty name stands for an unknown folder.
+                copy.folder.unwrap_or_default(),
                 copy.raw,
                 copy.flags,
                 copy.message_id,
@@ -157,7 +159,7 @@ impl Store {
             Ok(SentCopy {
                 id,
                 account_id: r.get(1)?,
-                folder: r.get(2)?,
+                folder: Some(r.get::<_, String>(2)?).filter(|f| !f.is_empty()),
                 raw: r.get(3)?,
                 flags: r.get(4)?,
                 message_id: r.get(5)?,
@@ -261,7 +263,7 @@ mod tests {
     fn copy(raw: &[u8]) -> NewSentCopy<'_> {
         NewSentCopy {
             account_id: "a",
-            folder: "Sent",
+            folder: Some("Sent"),
             raw,
             flags: "(\\Seen)",
             message_id: Some("m@x"),

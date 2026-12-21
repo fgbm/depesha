@@ -86,6 +86,10 @@ pub trait MailQueue: Send {
     /// Makes a folder.
     fn create_folder(&mut self, name: &str) -> impl Future<Output = Result<()>> + Send;
 
+    /// The Sent folder as the cache names it, made on the server when the mailbox has none.
+    /// A server that will not make it answers `Error::CopyRefused`.
+    fn ensure_sent_folder(&mut self) -> impl Future<Output = Result<String>> + Send;
+
     /// Files the bytes of a sent letter in `folder` unless one with the same Message-ID is
     /// there already.
     fn copy_to_sent(
@@ -127,6 +131,8 @@ pub(crate) mod fake {
         /// The answers of `create_folder`; `Ok` once they run out.
         pub created: VecDeque<Result<()>>,
         pub flags: Vec<(String, String, crate::domain::FlagChange)>,
+        /// The answers of `ensure_sent_folder`; `Ok("Sent")` once they run out.
+        pub sent_folders: VecDeque<Result<String>>,
         /// The answers of `copy_to_sent`; `Ok` once they run out.
         pub copied: VecDeque<Result<()>>,
         pub copies: Vec<(String, Vec<u8>)>,
@@ -144,6 +150,11 @@ pub(crate) mod fake {
                 .push(format!("move {}", moves.message_ids.join(",")));
             self.moves.push(moves);
             self.moved.pop_front().unwrap_or(Ok(1))
+        }
+
+        async fn ensure_sent_folder(&mut self) -> Result<String> {
+            self.log.lock().unwrap().push("ensure sent".into());
+            self.sent_folders.pop_front().unwrap_or_else(|| Ok("Sent".into()))
         }
 
         async fn copy_to_sent(

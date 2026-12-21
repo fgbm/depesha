@@ -636,6 +636,19 @@ impl depesha_core::port::MailQueue for Queue {
         }
     }
 
+    async fn ensure_sent_folder(&mut self) -> Result<String> {
+        let sent = |store: &depesha_core::store::Store, id: &str| store.folder_by_role(id, FolderRole::Sent);
+        if let Some(folder) = sent(&self.store, &self.account_id)? {
+            return Ok(folder);
+        }
+        // Not `commands::role_folder`: it asks as the user does, past the pause of the mailbox.
+        match self.create_folder(crate::lang::pick("Sent", "Отправленные")).await {
+            Ok(()) => sent(&self.store, &self.account_id)?.ok_or(Error::NotFound),
+            Err(e) if e.append_refused() => Err(Error::CopyRefused(crate::localize::error_now(&e))),
+            Err(e) => Err(e),
+        }
+    }
+
     async fn create_folder(&mut self, name: &str) -> Result<()> {
         self.run(Work::CreateFolder {
             parent: None,
