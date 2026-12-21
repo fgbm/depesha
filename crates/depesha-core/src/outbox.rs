@@ -413,7 +413,7 @@ where
         Ok(())
     } else {
         match queue {
-            Some(queue) => upload(queue, copy).await,
+            Some(queue) => upload(store, queue, copy).await,
             None => Err(crate::Error::Said(crate::Say::AccountNotRunning)),
         }
     };
@@ -443,9 +443,13 @@ where
 }
 
 /// The folder found here is not kept: the next try asks again.
-async fn upload<Q: MailQueue>(queue: &mut Q, copy: &SentCopy) -> Result<()> {
+async fn upload<Q: MailQueue>(store: &Store, queue: &mut Q, copy: &SentCopy) -> Result<()> {
     let folder = match &copy.folder {
         Some(folder) => folder.clone(),
+        // With no folder list read yet, a new folder could sit beside the server's own Sent.
+        None if store.cached_folder_names(&copy.account_id)?.is_empty() => {
+            return Err(crate::Error::Said(crate::Say::AccountNotRunning));
+        }
         None => queue.ensure_sent_folder().await?,
     };
     queue
@@ -536,6 +540,21 @@ mod tests {
             hidden: false,
         };
         store.replace_folders("a", &[sent]).unwrap();
+        store
+    }
+
+    /// A mailbox whose folder list was read and has no Sent in it.
+    fn store_without_sent() -> Store {
+        let store = Store::open_in_memory().unwrap();
+        let inbox = Folder {
+            name: "INBOX".into(),
+            display_name: "INBOX".into(),
+            delimiter: Some("/".into()),
+            role: Some(FolderRole::Inbox),
+            selectable: true,
+            hidden: false,
+        };
+        store.replace_folders("a", &[inbox]).unwrap();
         store
     }
 
@@ -1269,7 +1288,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_copy_with_no_folder_yet_has_it_made_and_is_filed_there() {
-        let store = Store::open_in_memory().unwrap();
+        let store = store_without_sent();
         let copy = SentCopy {
             folder: None,
             ..sent(&store)
@@ -1286,8 +1305,27 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_folder_that_cannot_be_made_keeps_the_copy_for_a_retry() {
+    async fn no_folder_is_made_before_the_folder_list_was_read() {
         let store = Store::open_in_memory().unwrap();
+        let copy = SentCopy {
+            folder: None,
+            ..sent(&store)
+        };
+        let mut queue = Queue::default();
+        let finishes = std::sync::Mutex::new(Vec::new());
+        let got = deliver(&store, Some(&mut queue), &copy, &finishes, false).await;
+        assert_eq!(got.settled, Settled::Waiting);
+        assert!(
+            queue.log.lock().unwrap().is_empty(),
+            "the server's own Sent may be there"
+        );
+        let kept = store.sent_copies().unwrap().remove(0);
+        assert_eq!((kept.attempts, kept.refusals), (1, 0));
+    }
+
+    #[tokio::test]
+    async fn a_folder_that_cannot_be_made_keeps_the_copy_for_a_retry() {
+        let store = store_without_sent();
         let copy = SentCopy {
             folder: None,
             ..sent(&store)
