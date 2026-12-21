@@ -23,7 +23,7 @@ use tauri::AppHandle;
 
 use super::changes::{INTERRUPTED, REVOKED, Told, app_state};
 use super::mailboxes::NO_MAILBOX;
-use super::questions::{self, Answer, ChangeShown, Question};
+use super::questions::{self, Answer, ChangeShown, Question, QuestionKind, SignInPart};
 use super::settings::event;
 use crate::config::Config;
 use crate::error::{CmdError, CmdResult};
@@ -187,7 +187,7 @@ impl Desk for Live {
     }
 
     fn unmade(&self, client: &Grant, email: &str) {
-        let word = questions::unmade_mailbox(client, "change_sign_in", email);
+        let word = questions::unmade_mailbox(client, QuestionKind::ChangeSignIn, email);
         self.0.emit_main("mcp-unmade", word);
     }
 
@@ -657,19 +657,23 @@ fn changes(was: &Account, next: &Account, password: bool) -> Vec<ChangeShown> {
     let mut changes = Vec::new();
     let mut put = |what, before, after| changes.push(ChangeShown { what, before, after });
     if !same_server(&was.imap, &next.imap) {
-        put("imap", server_line(&was.imap), server_line(&next.imap));
+        put(SignInPart::Imap, server_line(&was.imap), server_line(&next.imap));
     }
     if !same_server(&was.smtp, &next.smtp) {
-        put("smtp", server_line(&was.smtp), server_line(&next.smtp));
+        put(SignInPart::Smtp, server_line(&was.smtp), server_line(&next.smtp));
     }
     if url(was) != url(next) {
-        put("exchange", url(was), url(next));
+        put(SignInPart::Exchange, url(was), url(next));
     }
     if was.username != next.username {
-        put("username", visible::line(&was.username), visible::line(&next.username));
+        put(
+            SignInPart::Username,
+            visible::line(&was.username),
+            visible::line(&next.username),
+        );
     }
     if password {
-        put("password", String::new(), String::new());
+        put(SignInPart::Password, String::new(), String::new());
     }
     changes
 }
@@ -1257,7 +1261,7 @@ mod tests {
         sign_in(fake, tries, &agent(), change, at, &CancellationToken::new()).await
     }
 
-    fn shown(what: &'static str, before: &str, after: &str) -> ChangeShown {
+    fn shown(what: SignInPart, before: &str, after: &str) -> ChangeShown {
         ChangeShown {
             what,
             before: before.into(),
@@ -1841,8 +1845,8 @@ mod tests {
                 account_id: "a".into(),
                 email: "a@x.test".into(),
                 changes: vec![
-                    shown("exchange", "https://mail.x.test/EWS/Exchange.asmx", url),
-                    shown("password", "", ""),
+                    shown(SignInPart::Exchange, "https://mail.x.test/EWS/Exchange.asmx", url),
+                    shown(SignInPart::Password, "", ""),
                 ],
             }]
         );
@@ -1870,9 +1874,9 @@ mod tests {
                     account_id: "a".into(),
                     email: "a@x.test".into(),
                     changes: vec![
-                        shown("imap", "imap.x.test:993 tls", "imap.y.test:993 tls"),
-                        shown("username", "a@x.test", "ivan"),
-                        shown("password", "", ""),
+                        shown(SignInPart::Imap, "imap.x.test:993 tls", "imap.y.test:993 tls"),
+                        shown(SignInPart::Username, "a@x.test", "ivan"),
+                        shown(SignInPart::Password, "", ""),
                     ],
                 }]
             );

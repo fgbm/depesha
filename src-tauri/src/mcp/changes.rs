@@ -9,6 +9,7 @@ use depesha_core::domain::{FlagChange, FolderRole};
 use depesha_core::snooze;
 use depesha_core::store::MessageRow;
 use depesha_mcp::{Change, Changed, Grant, Target};
+use serde::Serialize;
 use serde_json::{Value, json};
 use tauri::{AppHandle, Manager};
 
@@ -334,19 +335,79 @@ fn tell(
     action: Option<u64>,
     drafts: bool,
 ) {
+    if let Some(word) = moved_word(client, change, account, letters, action, drafts) {
+        state.emit_main("mcp-moved", word);
+    }
+}
+
+#[derive(Serialize, Clone, Copy)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum MovedTo {
+    Archive,
+    Inbox,
+    Trash,
+    Spam,
+    Snoozed,
+    Folder,
+}
+
+#[derive(Serialize, Clone)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct MovedFolder {
+    account_id: Option<String>,
+    /// As the server knows it.
+    name: String,
+}
+
+/// What `mcp-moved` carries.
+#[derive(Serialize, Clone)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct McpMoved {
+    action: Option<u64>,
+    client: String,
+    letters: usize,
+    to: MovedTo,
+    folder: Option<MovedFolder>,
+    /// Unix seconds.
+    until: Option<i64>,
+    /// Drafts deleted, not letters moved; `to` is then `trash`.
+    drafts: bool,
+}
+
+// `None` for marks: they move nothing.
+fn moved_word(
+    client: &Grant,
+    change: &Change,
+    account: Option<String>,
+    letters: usize,
+    action: Option<u64>,
+    drafts: bool,
+) -> Option<McpMoved> {
     let (to, folder, until) = match change {
-        Change::Mark { .. } => return,
-        Change::Move(Target::Archive) => ("archive", None, None),
-        Change::Move(Target::Inbox) => ("inbox", None, None),
-        Change::Move(Target::Trash) => ("trash", None, None),
-        Change::Move(Target::Spam) => ("spam", None, None),
-        Change::Move(Target::Folder(name)) => ("folder", Some(json!({ "account_id": account, "name": name })), None),
-        Change::Snooze { until } => ("snoozed", None, Some(*until)),
+        Change::Mark { .. } => return None,
+        Change::Move(Target::Archive) => (MovedTo::Archive, None, None),
+        Change::Move(Target::Inbox) => (MovedTo::Inbox, None, None),
+        Change::Move(Target::Trash) => (MovedTo::Trash, None, None),
+        Change::Move(Target::Spam) => (MovedTo::Spam, None, None),
+        Change::Move(Target::Folder(name)) => {
+            let folder = MovedFolder {
+                account_id: account,
+                name: name.clone(),
+            };
+            (MovedTo::Folder, Some(folder), None)
+        }
+        Change::Snooze { until } => (MovedTo::Snoozed, None, Some(*until)),
     };
-    state.emit_main(
-        "mcp-moved",
-        json!({ "action": action, "client": client.client_name, "letters": letters, "drafts": drafts, "to": to, "folder": folder, "until": until }),
-    );
+    Some(McpMoved {
+        action,
+        client: client.client_name.clone(),
+        letters,
+        to,
+        folder,
+        until,
+        drafts,
+    })
 }
 
 async fn do_group(
@@ -610,6 +671,43 @@ mod tests {
             }))
             .unwrap(),
         ])
+    }
+
+    #[test]
+    fn the_window_is_told_of_a_move_in_its_shape() {
+        let client = Grant {
+            client_id: "c1".into(),
+            client_name: "Agent".into(),
+            rights: Vec::new(),
+            accounts: Vec::new(),
+        };
+        let told = |change: &Change| {
+            moved_word(&client, change, Some("a".into()), 2, Some(7), false)
+                .map(|word| serde_json::to_value(word).unwrap())
+        };
+        let folder = Change::Move(Target::Folder("Work".into()));
+        assert_eq!(
+            told(&folder),
+            Some(json!({
+                "action": 7, "client": "Agent", "letters": 2, "to": "folder",
+                "folder": { "account_id": "a", "name": "Work" }, "until": null, "drafts": false
+            }))
+        );
+        for (change, to, until) in [
+            (Change::Move(Target::Archive), "archive", None),
+            (Change::Move(Target::Inbox), "inbox", None),
+            (Change::Move(Target::Trash), "trash", None),
+            (Change::Move(Target::Spam), "spam", None),
+            (Change::Snooze { until: 100 }, "snoozed", Some(100)),
+        ] {
+            assert_eq!(
+                told(&change),
+                Some(json!({
+                    "action": 7, "client": "Agent", "letters": 2, "to": to,
+                    "folder": null, "until": until, "drafts": false
+                }))
+            );
+        }
     }
 
     #[test]

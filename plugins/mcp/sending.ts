@@ -1,22 +1,9 @@
 import type { PluginContext } from "@depesha/plugin-api";
+import type { McpSend as SendAsk, McpUnmade as Unmade } from "./generated";
 import { sendDelay } from "./state.svelte";
 import { S } from "./strings";
 
-// What `mcp-send` carries: the user allowed question `ask`.
-export interface SendAsk {
-  ask: number;
-  client: string;
-  account_id: string;
-  copy: { id: number; message_id: string };
-}
-
-// What `mcp-unmade` carries: the user allowed it, but the letters or the mailbox changed meanwhile and nothing was
-// done. `email` comes with the two kinds about a mailbox.
-export interface Unmade {
-  client: string;
-  kind: "send_draft" | "delete_drafts" | "delete_forever" | "remove_mailbox" | "change_sign_in";
-  email?: string;
-}
+export type { McpSend as SendAsk, McpUnmade as Unmade } from "./generated";
 
 function unmadeText(ctx: PluginContext, u: Unmade): string {
   if (u.kind === "send_draft") return ctx.t(S.unmadeSend, { client: u.client });

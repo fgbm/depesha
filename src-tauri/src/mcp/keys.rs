@@ -10,8 +10,8 @@ use std::time::Duration;
 
 use depesha_core::ErrorKind;
 use depesha_mcp::{Grant, KeyInfo, KeyProblem, KeysChange, KeysDone, KeysNotDone, Right, SetNote};
-use serde::Deserialize;
 use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tauri::{AppHandle, Manager};
 use tokio::sync::oneshot;
@@ -40,9 +40,21 @@ type Custom = BTreeMap<String, Vec<String>>;
 // The calls waiting for the window, by the number of their question; a late answer finds no one.
 pub type Asks = Mutex<BTreeMap<u64, oneshot::Sender<Value>>>;
 
-enum Op<'a> {
+#[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(tag = "op", rename_all = "snake_case")]
+pub(super) enum Op<'a> {
     List,
     Check { command: &'a str, keys: &'a [String] },
+}
+
+/// What `mcp-keys` carries. Only the main window knows the commands, so the backend asks it and waits for `mcp_keys`.
+#[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct McpKeys<'a> {
+    ask: u64,
+    #[serde(flatten)]
+    op: &'a Op<'a>,
 }
 
 // What the window answers to `check`: `KeyCheck` of src/plugin-api/index.ts.
@@ -79,10 +91,7 @@ struct Fit {
 }
 
 fn window_ask(ask: u64, op: &Op<'_>) -> Value {
-    match op {
-        Op::List => json!({ "ask": ask, "op": "list" }),
-        Op::Check { command, keys } => json!({ "ask": ask, "op": "check", "command": command, "keys": keys }),
-    }
+    json!(McpKeys { ask, op })
 }
 
 // Hands the window's answer to the call that waits for it; an unknown number is ignored.

@@ -32,6 +32,11 @@ const FILES: &[File] = &[
         imports: &["Answer", "Party", "Wall"],
         types: calendar,
     },
+    File {
+        path: "plugins/mcp/generated.ts",
+        imports: &["Addr"],
+        types: mcp,
+    },
 ];
 
 fn decl<T: TS + 'static + ?Sized>(cfg: &Config, out: &mut Decls) {
@@ -186,6 +191,38 @@ fn calendar(cfg: &Config) -> Decls {
     decl::<depesha_core::ErrorKind>(cfg, &mut out);
     decl::<depesha_core::tls::CertProblem>(cfg, &mut out);
     decl::<depesha_core::tls::CertWhy>(cfg, &mut out);
+    out
+}
+
+/// What the plugin of agents gets from its backend.
+fn mcp(cfg: &Config) -> Decls {
+    let mut out = Decls::default();
+    decl::<crate::mcp::McpState>(cfg, &mut out);
+    decl::<crate::mcp::McpStatus>(cfg, &mut out);
+    decl::<crate::mcp::McpClient>(cfg, &mut out);
+    decl::<crate::mcp::McpEntry>(cfg, &mut out);
+    decl::<crate::mcp::McpOutcome>(cfg, &mut out);
+    decl::<crate::mcp::DraftCopy>(cfg, &mut out);
+    decl::<crate::mcp::McpQuestion>(cfg, &mut out);
+    decl::<crate::mcp::Question>(cfg, &mut out);
+    decl::<crate::mcp::QuestionKind>(cfg, &mut out);
+    decl::<crate::mcp::ChangeShown>(cfg, &mut out);
+    decl::<crate::mcp::SignInPart>(cfg, &mut out);
+    decl::<crate::mcp::Shown>(cfg, &mut out);
+    decl::<crate::mcp::McpMoved>(cfg, &mut out);
+    decl::<crate::mcp::MovedTo>(cfg, &mut out);
+    decl::<crate::mcp::MovedFolder>(cfg, &mut out);
+    decl::<crate::mcp::McpErased>(cfg, &mut out);
+    decl::<crate::mcp::McpSet>(cfg, &mut out);
+    decl::<crate::mcp::McpDraft>(cfg, &mut out);
+    decl::<crate::mcp::McpSend>(cfg, &mut out);
+    decl::<crate::mcp::McpUnmade>(cfg, &mut out);
+    decl::<crate::mcp::McpKeys<'static>>(cfg, &mut out);
+    decl::<depesha_mcp::Right>(cfg, &mut out);
+    decl::<depesha_mcp::SetNote>(cfg, &mut out);
+    decl::<depesha_mcp::SignatureChange>(cfg, &mut out);
+    decl::<depesha_mcp::PluginSwitch>(cfg, &mut out);
+    decl::<depesha_mcp::SentTo>(cfg, &mut out);
     out
 }
 

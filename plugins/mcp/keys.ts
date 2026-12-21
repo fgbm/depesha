@@ -1,7 +1,7 @@
 import type { PluginContext } from "@depesha/plugin-api";
+import type { McpKeys as KeysAsk } from "./generated";
 
-// What `mcp-keys` carries. Only the main window knows the commands, so the backend asks it and waits for `mcp_keys`.
-export type KeysAsk = { ask: number; op: "list" } | { ask: number; op: "check"; command: string; keys: string[] };
+export type { McpKeys as KeysAsk } from "./generated";
 
 async function answer(ctx: PluginContext, a: KeysAsk): Promise<void> {
   const answer = a.op === "list" ? ctx.keys.list() : ctx.keys.check(a.command, a.keys);

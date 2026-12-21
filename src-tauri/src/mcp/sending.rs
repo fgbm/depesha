@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 
 use depesha_core::store::MessageRow;
 use depesha_mcp::{CancellationToken, Grant, NotDone, Right, Sent};
+use serde::Serialize;
 use serde_json::{Value, json};
 use tauri::AppHandle;
 use tokio::sync::oneshot;
@@ -166,12 +167,22 @@ fn keep(sends: &Sends, ask: u64, pending: Pending) -> bool {
     true
 }
 
+/// What `mcp-send` carries: the user allowed question `ask`.
+#[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct McpSend {
+    ask: u64,
+    client: String,
+    account_id: String,
+    copy: DraftCopy,
+}
+
 fn window_ask(ask: u64, client: &Grant, account_id: &str, copy: &DraftCopy) -> Value {
-    json!({
-        "ask": ask,
-        "client": client.client_name,
-        "account_id": account_id,
-        "copy": copy,
+    json!(McpSend {
+        ask,
+        client: client.client_name.clone(),
+        account_id: account_id.to_owned(),
+        copy: copy.clone(),
     })
 }
 

@@ -23,10 +23,12 @@ const WAITING: &str = "A question to the user is already waiting. Wait for its a
 
 /// What an agent asks to do; each kind carries what the window shows of it.
 #[derive(Serialize, Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Question {
     DeleteDrafts {
         count: u32,
+        /// Of the first five drafts; "" for no subject.
         subjects: Vec<String>,
     },
     DeleteForever {
@@ -34,17 +36,15 @@ pub enum Question {
         account_id: String,
         /// As the cache stores it.
         folder: String,
+        /// Capped at three, whatever `count` says.
         letters: Vec<Shown>,
     },
     /// The window loads the draft and shows the whole letter.
-    SendDraft {
-        account_id: String,
-        copy: DraftCopy,
-    },
+    SendDraft { account_id: String, copy: DraftCopy },
     RemoveMailbox {
         account_id: String,
         email: String,
-        // The letters of the mailbox waiting in the Outbox: they go with it.
+        /// The letters of the mailbox waiting in the Outbox: they go with it.
         outbox: u32,
     },
     /// Asked only when a server changes: a password or a login the server let in needs no yes.
@@ -55,11 +55,46 @@ pub enum Question {
     },
 }
 
+#[derive(Serialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum SignInPart {
+    Imap,
+    Smtp,
+    Exchange,
+    Username,
+    Password,
+}
+
+#[derive(Serialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum QuestionKind {
+    DeleteDrafts,
+    DeleteForever,
+    SendDraft,
+    RemoveMailbox,
+    ChangeSignIn,
+}
+
+/// What `mcp-unmade` carries: the user allowed the action, but the letters or the mailbox changed meanwhile and
+/// nothing was done.
+#[derive(Serialize, Clone, Debug)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct McpUnmade {
+    client: String,
+    kind: QuestionKind,
+    /// Only with the two kinds about a mailbox.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    email: Option<String>,
+}
+
 /// A part of a sign-in as the question names it; a password has no value on either side.
 #[derive(Serialize, Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct ChangeShown {
-    /// `imap`, `smtp`, `exchange`, `username` or `password`.
-    pub what: &'static str,
+    pub what: SignInPart,
     /// A server as `host:port tls`, or the URL of Exchange.
     pub before: String,
     pub after: String,
@@ -67,6 +102,7 @@ pub struct ChangeShown {
 
 /// A letter as the question names it.
 #[derive(Serialize, Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct Shown {
     pub subject: String,
     /// The sender's name, or the address when there is none.
@@ -123,13 +159,13 @@ impl Question {
     }
 
     /// As the window reads it in `kind`.
-    fn kind(&self) -> &'static str {
+    fn kind(&self) -> QuestionKind {
         match self {
-            Self::DeleteDrafts { .. } => "delete_drafts",
-            Self::DeleteForever { .. } => "delete_forever",
-            Self::SendDraft { .. } => "send_draft",
-            Self::RemoveMailbox { .. } => "remove_mailbox",
-            Self::ChangeSignIn { .. } => "change_sign_in",
+            Self::DeleteDrafts { .. } => QuestionKind::DeleteDrafts,
+            Self::DeleteForever { .. } => QuestionKind::DeleteForever,
+            Self::SendDraft { .. } => QuestionKind::SendDraft,
+            Self::RemoveMailbox { .. } => QuestionKind::RemoveMailbox,
+            Self::ChangeSignIn { .. } => QuestionKind::ChangeSignIn,
         }
     }
 }
@@ -143,6 +179,7 @@ pub enum Answer {
 
 /// A question as the window sees it.
 #[derive(Serialize, Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct McpQuestion {
     pub id: u64,
     pub client: String,
@@ -277,15 +314,21 @@ fn after_answer(answer: Answer, checked: impl FnOnce() -> Result<Vec<Fresh>, Str
 }
 
 /// The word to the window of a yes that came to nothing.
-fn unmade(client: &Grant, kind: &str) -> Value {
-    json!({ "client": client.client_name, "kind": kind })
+fn unmade(client: &Grant, kind: QuestionKind) -> Value {
+    json!(McpUnmade {
+        client: client.client_name.clone(),
+        kind,
+        email: None,
+    })
 }
 
 // The mailbox changed or went while the user decided. `kind` as `Question::kind` gives it.
-pub(super) fn unmade_mailbox(client: &Grant, kind: &str, email: &str) -> Value {
-    let mut word = unmade(client, kind);
-    word["email"] = Value::from(email);
-    word
+pub(super) fn unmade_mailbox(client: &Grant, kind: QuestionKind, email: &str) -> Value {
+    json!(McpUnmade {
+        client: client.client_name.clone(),
+        kind,
+        email: Some(email.to_owned()),
+    })
 }
 
 /// The client and the letters are as they were when the user was asked or the agent called:
@@ -671,14 +714,14 @@ mod tests {
             removing,
             signing,
         ] {
-            assert_eq!(serde_json::to_value(&what).unwrap()["kind"], what.kind());
+            assert_eq!(serde_json::to_value(&what).unwrap()["kind"], json!(what.kind()));
         }
         assert_eq!(
-            unmade(&agent("c1", "Codex"), "send_draft"),
+            unmade(&agent("c1", "Codex"), QuestionKind::SendDraft),
             json!({ "client": "Codex", "kind": "send_draft" })
         );
         assert_eq!(
-            unmade_mailbox(&agent("c1", "Codex"), "remove_mailbox", "a@x.test"),
+            unmade_mailbox(&agent("c1", "Codex"), QuestionKind::RemoveMailbox, "a@x.test"),
             json!({ "client": "Codex", "kind": "remove_mailbox", "email": "a@x.test" })
         );
     }
@@ -749,8 +792,8 @@ mod tests {
             account_id: "a".into(),
             email: "a@x.test".into(),
             changes: vec![
-                shown("smtp", "smtp.x.test:465 tls", "smtp.y.test:587 starttls"),
-                shown("password", "", ""),
+                shown(SignInPart::Smtp, "smtp.x.test:465 tls", "smtp.y.test:587 starttls"),
+                shown(SignInPart::Password, "", ""),
             ],
         };
         posed.add(&agent("c1", "Codex"), what, 10, 310);

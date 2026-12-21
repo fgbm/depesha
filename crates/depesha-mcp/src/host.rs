@@ -372,6 +372,7 @@ pub struct SignatureWrite {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub enum SignatureChange {
     Added,
     Changed,
@@ -524,6 +525,7 @@ pub struct SettingsDone {
 /// What a call set apart from the mail, as the journal and the window tell it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(tag = "what", rename_all = "snake_case")]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub enum SetNote {
     Settings {
         settings: Vec<String>,
@@ -541,7 +543,7 @@ pub enum SetNote {
     Keys {
         command: String,
         title: String,
-        /// The keys in force after the call.
+        /// The keys in force after the call, as saved (`Mod+k`).
         keys: Vec<String>,
     },
     Mailbox {
@@ -567,6 +569,7 @@ pub enum SetNote {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct PluginSwitch {
     pub id: String,
     pub on: bool,
@@ -708,6 +711,7 @@ pub struct Call {
 
 /// The recipients of a sent letter as the journal keeps them: the first address and how many others.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct SentTo {
     pub first: String,
     pub more: u32,

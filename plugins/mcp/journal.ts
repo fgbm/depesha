@@ -1,33 +1,8 @@
 import { keyText, type PluginContext, type Text } from "@depesha/plugin-api";
+import type { McpEntry as Entry, SetNote } from "./generated";
 import { S } from "./strings";
 
-// What a call changed apart from the mail; `mailbox` is an address and `keys` are saved names (`Mod+k`). `fields` of a
-// sign-in names a password and never holds one.
-export type SetNote =
-  | { what: "settings"; settings: string[]; plugins: { id: string; on: boolean }[] }
-  | { what: "signature"; mailbox: string; name: string; change: "added" | "changed" | "deleted" }
-  | { what: "rule"; email: string }
-  | { what: "keys"; command: string; title: string; keys: string[] }
-  | { what: "mailbox"; mailbox: string; fields: string[] }
-  | { what: "mailbox_added"; mailbox: string }
-  | { what: "mailbox_sign_in"; mailbox: string; fields: string[] }
-  | { what: "mailbox_removed"; mailbox: string };
-
-export interface Entry {
-  id: number;
-  at: number;
-  client: string;
-  tool: string;
-  mailbox: string | null;
-  letters: number;
-  // `allowed`: the user said yes to its question and it did its work; `no_right`: the client lacks the tool's right.
-  outcome: "done" | "refused" | "failed" | "undone" | "declined" | "unanswered" | "allowed" | "no_right";
-  undo: number | null;
-  // A sent letter's first recipient and how many others; null for anything else.
-  to: { first: string; more: number } | null;
-  // Null for a refused call, a call that changed nothing, or a read.
-  set: SetNote | null;
-}
+export type { McpEntry as Entry, SetNote } from "./generated";
 
 type Say = Pick<PluginContext, "t" | "plural" | "lang" | "settingName" | "pluginName" | "mailboxFieldName">;
 

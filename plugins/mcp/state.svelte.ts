@@ -1,8 +1,8 @@
 import type { PluginContext, Text } from "@depesha/plugin-api";
-import type { Entry } from "./journal";
+import type { McpState as McpView, Right } from "./generated";
 import { S } from "./strings";
 
-export type Right = "read" | "order" | "drafts" | "others_drafts" | "send" | "delete_forever" | "settings" | "mailboxes";
+export type { ChangeShown as SignInChange, McpClient as Client, McpQuestion as Question, McpState as McpView, Right } from "./generated";
 
 // The order of the form; the backend lists a client's rights in the same order.
 // A `danger` group stands after the «Опасное» line; a group is on only with the one it `needs`.
@@ -27,42 +27,6 @@ export function rightNames(ctx: PluginContext, rights: readonly Right[]): { id: 
   });
 }
 
-export interface Client {
-  id: string;
-  name: string;
-  rights: Right[];
-  accounts: string[];
-  created_at: number;
-  seen_at: number | null;
-}
-
-interface Asked {
-  id: number;
-  client: string;
-  // Unix seconds; the backend drops the question at `until`.
-  at: number;
-  until: number;
-}
-
-// A part of a sign-in: a server as `host:port tls` or the URL of Exchange; a password has "" on both sides.
-export interface SignInChange {
-  what: "imap" | "smtp" | "exchange" | "username" | "password";
-  before: string;
-  after: string;
-}
-
-// An action the agent asks the user about first. `subjects` holds the first five drafts and `letters`
-// the first three letters, "" for no subject; `folder` is the name as the server knows it; `outbox`
-// counts the letters of the mailbox to remove that wait in the Outbox and go with it.
-export type Question = Asked &
-  (
-    | { kind: "delete_drafts"; count: number; subjects: string[] }
-    | { kind: "delete_forever"; count: number; account_id: string; folder: string; letters: { subject: string; from: string }[] }
-    | { kind: "send_draft"; account_id: string; copy: { id: number; message_id: string } }
-    | { kind: "remove_mailbox"; account_id: string; email: string; outbox: number }
-    | { kind: "change_sign_in"; account_id: string; email: string; changes: SignInChange[] }
-  );
-
 // Seconds. An allowed letter waits at least a minute in the Outbox, where the user can still cancel it, and at most a day.
 export const LEAST_DELAY = 60;
 export const MOST_DELAY = 86400;
@@ -72,17 +36,6 @@ export function delayWithin(secs: unknown): number {
 }
 
 export const sendDelay = (ctx: Pick<PluginContext, "settings">): number => delayWithin(ctx.settings.get<unknown>("sendDelay", LEAST_DELAY));
-
-export interface McpView {
-  status: "off" | "running" | "busy" | "failed";
-  error: string | null;
-  port: number;
-  url: string;
-  clients: Client[];
-  journal: Entry[];
-  // Oldest first.
-  questions: Question[];
-}
 
 /** The server as the backend last reported it; null until the first answer. */
 export const mcp = $state<{ view: McpView | null }>({ view: null });

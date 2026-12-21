@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, VecDeque};
 use std::sync::Mutex;
 use std::time::Duration;
 
+use depesha_core::domain::Addr;
 use depesha_core::store::MessageRow;
 use depesha_mcp::{CancellationToken, Change, Changed, Drafted, Grant, NewLetter, NotDone, OldDraft, Right, Target};
 use serde::{Deserialize, Serialize};
@@ -29,6 +30,7 @@ const NOT_SAVED: &str = "The draft could not be saved.";
 
 /// A draft in the user's Drafts, as the window names it.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct DraftCopy {
     pub id: i64,
     pub message_id: String,
@@ -351,6 +353,26 @@ async fn ask_window(
     Err(SILENT.to_owned())
 }
 
+/// What `mcp-draft` carries.
+#[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct McpDraft {
+    ask: u64,
+    client: String,
+    account_id: String,
+    reply_to: Option<i64>,
+    reply_all: bool,
+    forward: Option<i64>,
+    to: Vec<Addr>,
+    cc: Vec<Addr>,
+    subject: String,
+    text: String,
+    replace: Option<DraftCopy>,
+    /// An agent revised a draft it did not write: `replace` is null, and the backend moves the old copy to Trash
+    /// after the save.
+    old_to_trash: bool,
+}
+
 /// The payload of `mcp-draft`. The window deletes a draft named in `replace` for good, so only
 /// the client's own is named there; another's goes to the Trash here, as `old_to_trash` tells.
 fn window_ask(ask: u64, client: &Grant, letter: &NewLetter, replacing: Replacing) -> Value {
@@ -358,20 +380,20 @@ fn window_ask(ask: u64, client: &Grant, letter: &NewLetter, replacing: Replacing
         .replaces
         .as_ref()
         .filter(|_| replacing == Replacing::Own)
-        .map(|r| json!({ "id": r.id, "message_id": r.message_id }));
-    json!({
-        "ask": ask,
-        "client": client.client_name,
-        "account_id": letter.account_id,
-        "reply_to": letter.reply_to.as_ref().map(|r| r.id),
-        "reply_all": letter.reply_all,
-        "forward": letter.forward.as_ref().map(|r| r.id),
-        "to": letter.to,
-        "cc": letter.cc,
-        "subject": letter.subject,
-        "text": letter.text,
-        "replace": replace,
-        "old_to_trash": replacing == Replacing::Others,
+        .and_then(DraftCopy::of);
+    json!(McpDraft {
+        ask,
+        client: client.client_name.clone(),
+        account_id: letter.account_id.clone(),
+        reply_to: letter.reply_to.as_ref().map(|r| r.id),
+        reply_all: letter.reply_all,
+        forward: letter.forward.as_ref().map(|r| r.id),
+        to: letter.to.clone(),
+        cc: letter.cc.clone(),
+        subject: letter.subject.clone(),
+        text: letter.text.clone(),
+        replace,
+        old_to_trash: replacing == Replacing::Others,
     })
 }
 
@@ -609,6 +631,25 @@ mod tests {
             text: "Hello".into(),
             replaces,
         }
+    }
+
+    #[test]
+    fn the_window_is_asked_for_a_draft_in_its_shape() {
+        let mut answer = letter(None);
+        answer.reply_to = Some(draft(3, "asked"));
+        answer.reply_all = true;
+        answer.to = vec![Addr {
+            name: None,
+            email: "b@x.test".into(),
+        }];
+        assert_eq!(
+            window_ask(8, &grant(&[Right::Drafts]), &answer, Replacing::Nothing),
+            json!({
+                "ask": 8, "client": "Agent", "account_id": "a", "reply_to": 3, "reply_all": true, "forward": null,
+                "to": [{ "name": null, "email": "b@x.test" }], "cc": [], "subject": "Hi", "text": "Hello",
+                "replace": null, "old_to_trash": false
+            })
+        );
     }
 
     #[test]

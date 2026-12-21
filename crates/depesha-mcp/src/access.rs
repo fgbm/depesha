@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 /// A group of tools an agent may use; an agent holds a set of them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub enum Right {
     Read,
     Order,

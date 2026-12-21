@@ -9,6 +9,7 @@ use depesha_mcp::{
     BuiltinPlugin, Grant, PLUGIN, PluginSwitch, Right, SetNote, SettingsChange, SettingsDone, SettingsView,
     builtin_plugins, is_open,
 };
+use serde::Serialize;
 use serde_json::{Map, Value, json};
 use tauri::AppHandle;
 
@@ -180,14 +181,23 @@ fn settle(undos: &mut Undos, client: &Grant, diff: Diff) -> Option<(SettingsDone
     Some((done, event))
 }
 
-/// The note flattened, with the action and the agent's name beside it.
+/// What `mcp-set` carries: the note flattened, with the action and the agent's name beside it. Sent only when
+/// something changed.
+#[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct McpSet {
+    #[serde(flatten)]
+    note: SetNote,
+    action: Option<u64>,
+    client: String,
+}
+
 pub(super) fn event(note: &SetNote, client: &str, action: Option<u64>) -> Value {
-    let mut payload = serde_json::to_value(note).unwrap_or_else(|_| json!({}));
-    if let Value::Object(fields) = &mut payload {
-        fields.insert("action".into(), json!(action));
-        fields.insert("client".into(), json!(client));
-    }
-    payload
+    json!(McpSet {
+        note: note.clone(),
+        action,
+        client: client.to_owned(),
+    })
 }
 
 /// Puts back each key and plugin that is still as the agent set it; `NotUndone::Changed` when none is.

@@ -11,6 +11,7 @@ use tauri::AppHandle;
 
 use super::changes::{INTERRUPTED, REVOKED, Told, app_state};
 use super::mailboxes::NO_MAILBOX;
+use super::questions::QuestionKind;
 use super::questions::{self, Answer, Question};
 use super::settings::event;
 use crate::error::CmdResult;
@@ -97,7 +98,7 @@ impl Desk for Live {
     }
 
     fn unmade(&self, client: &Grant, email: &str) {
-        let word = questions::unmade_mailbox(client, "remove_mailbox", email);
+        let word = questions::unmade_mailbox(client, QuestionKind::RemoveMailbox, email);
         self.0.emit_main("mcp-unmade", word);
     }
 

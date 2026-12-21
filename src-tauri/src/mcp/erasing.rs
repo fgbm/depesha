@@ -5,7 +5,7 @@ use std::future::Future;
 
 use depesha_core::store::MessageRow;
 use depesha_mcp::{CancellationToken, Grant, NotDone, Right};
-use serde_json::json;
+use serde::Serialize;
 use tauri::AppHandle;
 
 use super::PAUSED;
@@ -53,8 +53,23 @@ async fn erase_now(
         async move { actions::erase_group(&state, &key, &rows).await }
     })
     .await?;
-    state.emit_main("mcp-erased", json!({ "client": client.client_name, "letters": erased }));
+    state.emit_main("mcp-erased", told(client, erased));
     Ok(erased)
+}
+
+/// What `mcp-erased` carries.
+#[derive(Serialize, Clone)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct McpErased {
+    client: String,
+    letters: usize,
+}
+
+fn told(client: &Grant, letters: usize) -> McpErased {
+    McpErased {
+        client: client.client_name.clone(),
+        letters,
+    }
 }
 
 /// The client may erase, and the letters are of one folder of one mailbox.
@@ -129,6 +144,15 @@ mod tests {
             rights: rights.to_vec(),
             accounts: vec!["a".into(), "b".into()],
         }
+    }
+
+    #[test]
+    fn the_window_is_told_of_an_erasing_in_its_shape() {
+        let client = grant(&[Right::DeleteForever]);
+        assert_eq!(
+            serde_json::to_value(told(&client, 3)).unwrap(),
+            serde_json::json!({ "client": client.client_name, "letters": 3 })
+        );
     }
 
     #[test]

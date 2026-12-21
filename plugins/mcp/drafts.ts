@@ -1,24 +1,10 @@
-import type { Addr, NewDraft, PluginContext } from "@depesha/plugin-api";
+import type { NewDraft, PluginContext } from "@depesha/plugin-api";
+import type { McpDraft as DraftAsk } from "./generated";
 import { S } from "./strings";
 
 const SUBJECT_SHOWN = 60;
 
-// What `mcp-draft` carries.
-export interface DraftAsk {
-  ask: number;
-  client: string;
-  account_id: string;
-  reply_to: number | null;
-  reply_all: boolean;
-  forward: number | null;
-  to: Addr[];
-  cc: Addr[];
-  subject: string;
-  text: string;
-  replace: { id: number; message_id: string } | null;
-  // An agent revised a draft it did not write: `replace` is null, and the backend moves the old copy to Trash after the save.
-  old_to_trash: boolean;
-}
+export type { McpDraft as DraftAsk } from "./generated";
 
 const cut = (subject: string) => (subject.length > SUBJECT_SHOWN ? `${subject.slice(0, SUBJECT_SHOWN)}…` : subject);
 

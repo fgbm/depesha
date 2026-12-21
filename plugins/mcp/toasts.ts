@@ -1,29 +1,10 @@
 import { roleLabel, type PluginContext } from "@depesha/plugin-api";
-import { setText, type SetNote, type SetWords } from "./journal";
+import type { McpErased as Erased, McpMoved as Moved, McpSet as Changed } from "./generated";
+import { setText, type SetWords } from "./journal";
 import { refresh } from "./state.svelte";
 import { S } from "./strings";
 
-// What `mcp-moved` carries.
-export interface Moved {
-  action: number | null;
-  client: string;
-  letters: number;
-  to: "archive" | "inbox" | "trash" | "spam" | "snoozed" | "folder";
-  folder: { account_id: string; name: string } | null;
-  /** Unix seconds. */
-  until: number | null;
-  // Drafts deleted, not letters moved; `to` is then "trash".
-  drafts: boolean;
-}
-
-// What `mcp-erased` carries.
-export interface Erased {
-  client: string;
-  letters: number;
-}
-
-// What `mcp-set` carries; sent only when something changed.
-export type Changed = SetNote & { action: number | null; client: string };
+export type { McpErased as Erased, McpMoved as Moved, McpSet as Changed } from "./generated";
 
 const TOLD: SetWords = {
   one: S.setOne,
@@ -53,7 +34,7 @@ export function folderName(ctx: PluginContext, account_id: string, name: string)
 }
 
 function destination(ctx: PluginContext, m: Moved): string {
-  if (m.to === "folder") return m.folder ? folderName(ctx, m.folder.account_id, m.folder.name) : "";
+  if (m.to === "folder") return m.folder ? folderName(ctx, m.folder.account_id ?? "", m.folder.name) : "";
   return m.to === "snoozed" ? "" : ctx.t(WHERE[m.to]);
 }
 

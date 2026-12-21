@@ -39,6 +39,16 @@ mod sign_in;
 mod signatures;
 
 pub use drafts::DraftCopy;
+#[cfg(test)]
+pub use {
+    changes::{McpMoved, MovedFolder, MovedTo},
+    drafts::McpDraft,
+    erasing::McpErased,
+    keys::McpKeys,
+    questions::{ChangeShown, McpQuestion, McpUnmade, Question, QuestionKind, Shown, SignInPart},
+    sending::McpSend,
+    settings::McpSet,
+};
 
 const JOURNAL_MAX: usize = 200;
 const CLIENTS_MAX: usize = 20;
@@ -77,6 +87,7 @@ enum Status {
 
 #[derive(Serialize, Clone, Copy)]
 #[serde(rename_all = "snake_case")]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub enum McpStatus {
     Off,
     Running,
@@ -85,6 +96,7 @@ pub enum McpStatus {
 }
 
 #[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct McpState {
     pub status: McpStatus,
     pub error: Option<String>,
@@ -98,6 +110,7 @@ pub struct McpState {
 
 /// A connection as the interface sees it: without the token's hash.
 #[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct McpClient {
     pub id: String,
     pub name: String,
@@ -109,6 +122,7 @@ pub struct McpClient {
 
 #[derive(Serialize, Clone, Copy, PartialEq, Eq, Debug)]
 #[serde(rename_all = "snake_case")]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub enum McpOutcome {
     Done,
     Refused,
@@ -135,6 +149,7 @@ impl From<Outcome> for McpOutcome {
 }
 
 #[derive(Serialize, Clone)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct McpEntry {
     pub id: u64,
     pub at: i64,
@@ -142,12 +157,15 @@ pub struct McpEntry {
     pub tool: String,
     pub mailbox: Option<String>,
     pub letters: u32,
+    /// `allowed`: the user said yes to the call's question and it did its work; `no_right`: the client lacks the
+    /// tool's right.
     pub outcome: McpOutcome,
     /// The number `undo` takes this call back by, while that is still possible.
     pub undo: Option<u64>,
     /// Whom the letter of a done `send_draft` went to.
     pub to: Option<SentTo>,
     /// What a done call changed apart from the mail: settings and plugins, a signature, a contact's rule or a mailbox.
+    /// Null for a refused call, a call that changed nothing, or a read.
     pub set: Option<SetNote>,
 }
 
