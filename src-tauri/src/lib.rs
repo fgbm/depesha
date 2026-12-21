@@ -127,19 +127,31 @@ fn refuse_to_start(app: &tauri::App, message: String) {
         .show(move |_| handle.exit(1));
 }
 
-/// The settings file did not parse and was set aside: without a word the mailboxes would
-/// seem to be gone.
-fn tell_config_set_aside(app: &tauri::App, kept: &std::path::Path) {
+// The settings file did not parse and was set aside: without a word the mailboxes would
+// seem to be gone.
+fn tell_config_set_aside(app: &tauri::App, aside: &config::SetAside) {
     use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
-    let kept = kept.display();
     app.dialog()
-        .message(crate::tr!(
-            "The settings file is damaged, and Depesha started with a clean slate. The previous file is kept: {kept}. To get your mailboxes back, close Depesha and rename it to accounts.json. If you went back to an older version, update Depesha first.",
-            "Файл настроек повреждён, и Депеша начала с чистого листа. Прежний файл сохранён: {kept}. Чтобы вернуть ящики, закройте Депешу и переименуйте его в accounts.json. Если вы вернулись на старую версию, сначала обновите Депешу."
-        ))
+        .message(set_aside_text(aside))
         .title(crate::lang::pick("Depesha", "Депеша"))
         .kind(MessageDialogKind::Warning)
         .show(|_| {});
+}
+
+fn set_aside_text(aside: &config::SetAside) -> String {
+    let kept = aside.path.display();
+    let quit = tray::quit_label();
+    match aside.why {
+        config::Unread::Damaged => crate::tr!(
+            "The settings file is damaged and cannot be read, so Depesha started with a clean slate. The mail on the server is safe: add your mailboxes again. The previous file is kept: {kept}.",
+            "Файл настроек повреждён и не читается, поэтому Депеша начала с чистого листа. Письма на сервере целы: добавьте ящики заново. Прежний файл сохранён: {kept}."
+        ),
+        // Quit first: Depesha in the background would write its empty list over the file put back.
+        config::Unread::OtherVersion => crate::tr!(
+            "The settings file was written by another version of Depesha, and this one does not understand it, so it started with a clean slate. The previous file is kept: {kept}. To get your mailboxes back, update Depesha, quit it (“{quit}” in the icon's menu) and copy this file in the same folder under the name accounts.json: it replaces the mailboxes added since this start. If there is no newer version, the file is damaged: add your mailboxes again.",
+            "Файл настроек записан другой версией Депеши, и эта его не понимает, поэтому она начала с чистого листа. Прежний файл сохранён: {kept}. Чтобы вернуть ящики, обновите Депешу, выйдите из неё («{quit}» в меню значка) и скопируйте этот файл в той же папке под именем accounts.json: он заменит ящики, добавленные после этого запуска. Если новее версии нет, файл повреждён: добавьте ящики заново."
+        ),
+    }
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -234,7 +246,7 @@ pub fn run() {
                     // This run saves nothing: the file goes back, so that a start which works
                     // still tells of it instead of finding no file.
                     if let Some(kept) = &set_aside {
-                        best_effort("put accounts.json back", std::fs::rename(kept, &config_path));
+                        best_effort("put accounts.json back", std::fs::rename(&kept.path, &config_path));
                     }
                     refuse_to_start(app, crate::localize::error_now(&e));
                     return Ok(());
@@ -649,6 +661,41 @@ mod tests {
             .filter_map(|p| p.as_str()?.strip_prefix("allow-"))
             .map(|c| c.replace('-', "_"))
             .collect()
+    }
+
+    #[test]
+    fn a_settings_file_set_aside_is_told_with_the_advice_that_fits_it() {
+        use crate::config::{SetAside, Unread};
+        use crate::lang::{Lang, pin};
+        let text = |why| {
+            let path = "/home/u/accounts.broken-1.json".into();
+            super::set_aside_text(&SetAside { path, why })
+        };
+        pin(Lang::Ru);
+        assert_eq!(
+            text(Unread::Damaged),
+            "Файл настроек повреждён и не читается, поэтому Депеша начала с чистого листа. Письма на сервере целы: добавьте ящики заново. Прежний файл сохранён: /home/u/accounts.broken-1.json."
+        );
+        assert_eq!(
+            text(Unread::OtherVersion),
+            "Файл настроек записан другой версией Депеши, и эта его не понимает, поэтому она начала с чистого листа. Прежний файл сохранён: /home/u/accounts.broken-1.json. Чтобы вернуть ящики, обновите Депешу, выйдите из неё («Выйти» в меню значка) и скопируйте этот файл в той же папке под именем accounts.json: он заменит ящики, добавленные после этого запуска. Если новее версии нет, файл повреждён: добавьте ящики заново."
+        );
+        pin(Lang::En);
+        let damaged = text(Unread::Damaged);
+        assert!(
+            damaged.contains("damaged") && !damaged.contains("accounts.json"),
+            "{damaged}"
+        );
+        let other = text(Unread::OtherVersion);
+        for part in [
+            "update Depesha",
+            "“Quit”",
+            "in the same folder",
+            "replaces the mailboxes",
+            "no newer version",
+        ] {
+            assert!(other.contains(part), "{part}: {other}");
+        }
     }
 
     /// The .deb and the .rpm register `depesha://` only through the `MimeType` line of this

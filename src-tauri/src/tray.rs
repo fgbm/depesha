@@ -234,8 +234,12 @@ pub fn menu(s: &MenuState) -> Vec<Entry> {
         }),
     }
     out.push(Entry::Separator);
-    out.push(item("quit", pick("Quit", "Выйти").to_owned()));
+    out.push(item("quit", quit_label().to_owned()));
     out
+}
+
+pub fn quit_label() -> &'static str {
+    pick("Quit", "Выйти")
 }
 
 /// Mailboxes in trouble named one by one; the rest are counted.

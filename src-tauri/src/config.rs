@@ -323,12 +323,25 @@ pub struct Template {
 
 pub struct Loaded {
     pub config: Config,
-    /// Where a file that did not parse now is.
-    pub set_aside: Option<PathBuf>,
+    pub set_aside: Option<SetAside>,
 }
 
-/// No file is a first start. An error means the mailboxes may be there and could not be read
-/// or kept, so the caller must not go on with an empty config.
+// A file that did not parse.
+pub struct SetAside {
+    // Where it is now.
+    pub path: PathBuf,
+    pub why: Unread,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Unread {
+    Damaged,
+    // It holds something this version does not know.
+    OtherVersion,
+}
+
+// No file is a first start. An error means the mailboxes may be there and could not be read
+// or kept, so the caller must not go on with an empty config.
 pub fn load(path: &Path) -> io::Result<Loaded> {
     let (mut config, set_aside) = match std::fs::read(path) {
         Ok(bytes) => match serde_json::from_slice(&bytes) {
@@ -341,7 +354,12 @@ pub fn load(path: &Path) -> io::Result<Loaded> {
                     category = ?err.classify(),
                     "accounts.json does not parse, setting it aside"
                 );
-                (Config::default(), Some(move_aside(path)?))
+                let why = match err.classify() {
+                    serde_json::error::Category::Data => Unread::OtherVersion,
+                    _ => Unread::Damaged,
+                };
+                let path = move_aside(path)?;
+                (Config::default(), Some(SetAside { path, why }))
             }
         },
         Err(e) if e.kind() == io::ErrorKind::NotFound => (Config::default(), None),
@@ -644,19 +662,21 @@ mod tests {
     fn a_file_that_does_not_parse_is_set_aside_as_it_was() {
         let unknown_enum = r#"{"accounts":[{"id":"a","display_name":"A","email":"a@example.org","username":"a",
             "imap":{"host":"i","port":993,"security":"quantum"},"smtp":{"host":"s","port":465,"security":"tls"}}]}"#;
-        let cases: [(&str, &[u8]); 4] = [
-            ("broken", b"{\"accounts\":["),
-            ("enum", unknown_enum.as_bytes()),
-            ("empty", b""),
-            ("binary", b"\xff\xfe\x00"),
+        let cases: [(&str, &[u8], Unread); 4] = [
+            ("cut", &unknown_enum.as_bytes()[..40], Unread::Damaged),
+            ("enum", unknown_enum.as_bytes(), Unread::OtherVersion),
+            ("empty", b"", Unread::Damaged),
+            ("binary", b"\xff\xfe\x00", Unread::Damaged),
         ];
-        for (name, bytes) in cases {
+        for (name, bytes, why) in cases {
             let dir = scratch(name);
             let path = dir.join("accounts.json");
             std::fs::write(&path, bytes).unwrap();
             let loaded = load(&path).unwrap();
             assert!(loaded.config.accounts.is_empty(), "{name}");
-            let kept = loaded.set_aside.unwrap();
+            let aside = loaded.set_aside.unwrap();
+            assert_eq!(aside.why, why, "{name}");
+            let kept = aside.path;
             assert_eq!(kept.parent(), Some(dir.as_path()), "{name}");
             let file = kept.file_name().unwrap().to_str().unwrap();
             assert!(
@@ -674,9 +694,9 @@ mod tests {
         let dir = scratch("twice");
         let path = dir.join("accounts.json");
         std::fs::write(&path, "first").unwrap();
-        let first = load(&path).unwrap().set_aside.unwrap();
+        let first = load(&path).unwrap().set_aside.unwrap().path;
         std::fs::write(&path, "second").unwrap();
-        let second = load(&path).unwrap().set_aside.unwrap();
+        let second = load(&path).unwrap().set_aside.unwrap().path;
         assert_ne!(first, second);
         assert_eq!(std::fs::read_to_string(&first).unwrap(), "first");
         assert_eq!(std::fs::read_to_string(&second).unwrap(), "second");
