@@ -200,7 +200,11 @@ fields: Array<string>, } | { "what": "mailbox_removed",
  */
 mailbox: string, };
 
-export type Shown = { subject: string, 
+export type Shown = { 
+/**
+ * Empty when the letter has none.
+ */
+subject: string, 
 /**
  * The sender's name, or the address when there is none.
  */

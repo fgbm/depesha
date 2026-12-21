@@ -1447,8 +1447,8 @@ impl Store {
         }
     }
 
-    /// Asked before an `UPDATE` that usually changes nothing, so that it does not wait for the
-    /// writer. The guard is gone on return: in memory it is the writer's own lock.
+    // Asked before an `UPDATE` that usually changes nothing, so that it does not wait for the
+    // writer. The guard is gone on return: in memory it is the writer's own lock.
     fn any_row(&self, sql: &str, params: impl rusqlite::Params) -> Result<bool> {
         Ok(self.read().query_row(sql, params, |_| Ok(())).optional()?.is_some())
     }

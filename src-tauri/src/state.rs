@@ -514,7 +514,7 @@ fn may_start(works: bool, no_secret: Option<depesha_core::Error>) -> CmdResult<(
     no_secret.map_or(Ok(()), |e| Err(e.into()))
 }
 
-/// Only a secret that is not there asks for a login: a failing keyring may answer on the next try.
+// Only a secret that is not there asks for a login: a failing keyring may answer on the next try.
 fn saved_secret(
     found: CmdResult<Option<String>>,
     missing: impl FnOnce() -> String,

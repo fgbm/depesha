@@ -442,7 +442,7 @@ where
     })
 }
 
-/// The folder found here is not kept: the next try asks again.
+// The folder found here is not kept: the next try asks again.
 async fn upload<Q: MailQueue>(store: &Store, queue: &mut Q, copy: &SentCopy) -> Result<()> {
     let folder = match &copy.folder {
         Some(folder) => folder.clone(),

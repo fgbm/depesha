@@ -184,8 +184,8 @@ const R = {
     id: "brand_logos",
     kind: "toggle",
     key: "brand_logos",
-    label: () => t("settings.senderLogos"),
-    hint: () => t("settings.senderLogosNote"),
+    label: () => t("settings.brandLogos"),
+    hint: () => t("settings.brandLogosNote"),
     also: () => [t("settings.listAvatars")],
   },
   letter_view: {

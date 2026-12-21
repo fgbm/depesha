@@ -793,7 +793,7 @@ impl Conn {
         }
     }
 
-    /// The limit is on a stall, not on the whole upload: each chunk and the flush get their own.
+    // The limit is on a stall, not on the whole upload: each chunk and the flush get their own.
     async fn write(&mut self, bytes: &[u8]) -> Result<()> {
         let stalled = |_| Error::Timeout("SMTP upload");
         for chunk in bytes.chunks(WRITE_CHUNK) {

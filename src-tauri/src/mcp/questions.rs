@@ -104,6 +104,7 @@ pub struct ChangeShown {
 #[derive(Serialize, Clone, Debug, PartialEq, Eq)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub struct Shown {
+    /// Empty when the letter has none.
     pub subject: String,
     /// The sender's name, or the address when there is none.
     pub from: String,

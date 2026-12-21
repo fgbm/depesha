@@ -4909,7 +4909,6 @@ mod tests {
         );
     }
 
-    /// The command is the config's alone: it neither restarts the mailbox's connection nor saves the whole mailbox.
     #[test]
     fn the_quarantine_value_carries_the_flags_the_time_in_hex_and_the_app() {
         assert_eq!(quarantine_value(0x6947_ab01), "0081;6947ab01;Depesha;");
@@ -4928,6 +4927,7 @@ mod tests {
         assert!(value.starts_with("0081;") && value.ends_with(";Depesha;"), "{value}");
     }
 
+    /// The command is the config's alone: it neither restarts the mailbox's connection nor saves the whole mailbox.
     #[test]
     fn an_own_patch_keeps_the_mailboxs_connection_alone() {
         let src = include_str!("commands.rs");
