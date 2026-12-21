@@ -73,6 +73,7 @@ jobs:
           cache: npm
       - run: npm ci
       - run: cargo test -p depesha-core --lib
+      - run: cargo test -p depesha --lib a_written_attachment_is_quarantined
       # The code behind `cfg(target_os = "macos")` is compiled by no job of ci.yml.
       - run: cargo clippy -p depesha --lib -- -D warnings
       # Packages only; update artifacts need the signing key, which only releases get.

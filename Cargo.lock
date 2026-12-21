@@ -1080,6 +1080,7 @@ dependencies = [
  "webkit2gtk",
  "webview2-com",
  "windows",
+ "xattr",
 ]
 
 [[package]]

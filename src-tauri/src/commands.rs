@@ -3517,9 +3517,19 @@ const DANGEROUS: &[&str] = &[
     "scpt",
 ];
 
-/// Windows: a file from mail carries the "came from the internet" mark (Mark of the
-/// Web), so Office opens it in Protected View and SmartScreen checks programs.
-#[cfg_attr(not(windows), allow(unused_variables, reason = "only Windows marks files"))]
+// Flags of a downloaded file, when it was written (Unix seconds in hex), and the app that did.
+#[cfg(any(target_os = "macos", test))]
+fn quarantine_value(unix_secs: i64) -> String {
+    format!("0081;{unix_secs:08x};Depesha;")
+}
+
+// Marks a file written from mail as from outside. Windows: Mark of the Web, so Office opens it in
+// Protected View and SmartScreen checks programs. macOS: quarantine, so Gatekeeper checks
+// programs, also those inside an archive.
+#[cfg_attr(
+    not(any(windows, target_os = "macos")),
+    allow(unused_variables, reason = "only Windows and macOS mark files")
+)]
 async fn mark_from_internet(path: &std::path::Path) {
     #[cfg(windows)]
     {
@@ -3527,6 +3537,14 @@ async fn mark_from_internet(path: &std::path::Path) {
         best_effort(
             "mark the file as from the internet",
             tokio::fs::write(stream, b"[ZoneTransfer]\r\nZoneId=3\r\n").await,
+        );
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let value = quarantine_value(chrono::Utc::now().timestamp());
+        best_effort(
+            "mark the file as from the internet",
+            xattr::set(path, "com.apple.quarantine", value.as_bytes()),
         );
     }
 }
@@ -5443,6 +5461,24 @@ mod tests {
     }
 
     /// The command is the config's alone: it neither restarts the mailbox's connection nor saves the whole mailbox.
+    #[test]
+    fn the_quarantine_value_carries_the_flags_the_time_in_hex_and_the_app() {
+        assert_eq!(quarantine_value(0x6947_ab01), "0081;6947ab01;Depesha;");
+        assert_eq!(quarantine_value(1), "0081;00000001;Depesha;");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn a_written_attachment_is_quarantined() {
+        let path = std::env::temp_dir().join(format!("depesha-quarantine-{}", std::process::id()));
+        std::fs::write(&path, b"#!/bin/sh\n").unwrap();
+        mark_from_internet(&path).await;
+        let value = xattr::get(&path, "com.apple.quarantine").unwrap();
+        removed("remove the test file", std::fs::remove_file(&path));
+        let value = String::from_utf8(value.expect("the attribute")).unwrap();
+        assert!(value.starts_with("0081;") && value.ends_with(";Depesha;"), "{value}");
+    }
+
     #[test]
     fn an_own_patch_keeps_the_mailboxs_connection_alone() {
         let src = include_str!("commands.rs");
