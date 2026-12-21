@@ -76,8 +76,6 @@ export class AppStore {
     await listenMain(this);
     await this.settingsCtl.loadLanguage();
     const settings = this.settingsCtl.loadFirst();
-    // Not awaited: the first list does not wait for the address book. It tells its own failure.
-    void peopleBook.load();
     // Each request that fails is told and does not hold up the others.
     const [accounts] = await Promise.all([
       this.mailboxes.loadAccounts(settings).then(() => true, (e) => (this.ui.fail(e), false)),
@@ -94,6 +92,8 @@ export class AppStore {
     labels.start(this);
     void Promise.all(this.mailboxes.accounts.map((a) => labels.load(a.id)));
     await this.selection.reload();
+    // After the list: both are read on one connection, and the whole book would hold the list up. It tells its own failure.
+    void peopleBook.load();
     void tellMissed(this);
     void meetingAnswers.tellUnsent();
     // Drafts kept locally when the app last stopped: offered for restore (#71).

@@ -709,6 +709,8 @@ impl Store {
             let mut stmt = conn.prepare(&format!("SELECT {PERSON_COLUMNS} FROM persons"))?;
             stmt.query_map([], person_from)?.collect::<rusqlite::Result<_>>()?
         };
+        // The folders and the list are read on this connection too: they do not wait for the sorting.
+        drop(conn);
         for p in &mut people {
             p.emails = addresses_with_mail(by_person.remove(&p.id).unwrap_or_default(), &mail);
             finish(p);

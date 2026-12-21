@@ -56,16 +56,6 @@ describe("the main window starting", () => {
     expect(api.messages).toHaveBeenCalled();
   });
 
-  it("reads the list while the address book has not answered yet", async () => {
-    const load = vi.spyOn(peopleBook, "load").mockReturnValueOnce(new Promise(() => {}));
-    const s = new AppStore();
-    void s.init();
-    await flush();
-    expect(load).toHaveBeenCalled();
-    expect(api.messages).toHaveBeenCalled();
-    load.mockRestore();
-  });
-
   it("tells about every request that failed, not only the first", async () => {
     api.folders.mockRejectedValue({ kind: "other", message: "no folders" });
     api.tasks.mockRejectedValue({ kind: "other", message: "no tasks" });
@@ -80,6 +70,33 @@ describe("the main window starting", () => {
     const s = new AppStore();
     await s.init();
     expect(s.ui.wizard).toEqual({ account: null });
+  });
+});
+
+describe("the address book when the main window starts", () => {
+  it("reads the list while the address book has not answered yet", async () => {
+    const load = vi.spyOn(peopleBook, "load").mockReturnValueOnce(new Promise(() => {}));
+    const s = new AppStore();
+    void s.init();
+    await flush();
+    expect(load).toHaveBeenCalled();
+    expect(api.messages).toHaveBeenCalled();
+    load.mockRestore();
+  });
+
+  it("asks for the address book only after the first list has been read", async () => {
+    const load = vi.spyOn(peopleBook, "load").mockResolvedValue();
+    let listed = () => {};
+    api.messages.mockReturnValueOnce(new Promise((done) => (listed = () => done([]))));
+    const s = new AppStore();
+    const started = s.init();
+    await flush();
+    expect(api.messages).toHaveBeenCalled();
+    expect(load).not.toHaveBeenCalled();
+    listed();
+    await started;
+    expect(load).toHaveBeenCalled();
+    load.mockRestore();
   });
 });
 
