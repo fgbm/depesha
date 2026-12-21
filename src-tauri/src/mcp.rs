@@ -20,6 +20,7 @@ use tauri::{AppHandle, Manager};
 
 use crate::config::{self, Config};
 use crate::error::{CmdError, CmdResult};
+use crate::plugins;
 use crate::state::{AppState, lock};
 use crate::tr;
 use crate::worker::{Output, Work};
@@ -218,12 +219,7 @@ async fn apply(app: &AppHandle) {
     // Read inside the lock: two quick switches must not end up apart.
     let wanted = {
         let config = lock(&state.config);
-        config
-            .settings
-            .enabled_plugins
-            .iter()
-            .any(|p| p == PLUGIN)
-            .then_some(config.mcp.port)
+        plugins::enabled(&config.settings, PLUGIN).then_some(config.mcp.port)
     };
     let current = running.as_ref().map(|r| r.port);
     if wanted == current && (wanted.is_some() || *lock(&service.status) == Status::Off) {

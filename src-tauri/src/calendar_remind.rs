@@ -13,6 +13,7 @@ use crate::calendar::{self, Span, instant};
 use crate::config::Settings;
 use crate::desktop_notify::{ru_form, web_link};
 use crate::lang::pick;
+use crate::plugins;
 use crate::state::AppState;
 use crate::tr;
 
@@ -136,8 +137,7 @@ fn tell(state: &AppState, m: &Meeting, now: i64) {
 
 // The lead in seconds, while the plugin and its reminders are on.
 fn lead(settings: &Settings) -> Option<i64> {
-    // On by default, the calendar is named only in `disabled_plugins`, and only while off.
-    if settings.disabled_plugins.iter().any(|p| p == PLUGIN) {
+    if !plugins::enabled(settings, PLUGIN) {
         return None;
     }
     let own = |key: &str| settings.plugin_settings.get(PLUGIN).and_then(|o| o.get(key));

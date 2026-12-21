@@ -18,6 +18,7 @@ use super::signatures::SignatureList;
 use super::{McpEntry, McpOutcome, PAUSED};
 use crate::actions::{self, Moved};
 use crate::error::CmdError;
+use crate::plugins;
 use crate::state::{AppState, lock};
 use crate::tr;
 
@@ -262,13 +263,7 @@ pub(super) async fn run(
     if !rows.iter().all(|r| running(&state, &r.account_id)) {
         return Err(PAUSED.to_owned());
     }
-    if matches!(change, Change::Snooze { .. })
-        && lock(&state.config)
-            .settings
-            .disabled_plugins
-            .iter()
-            .any(|p| p == "snooze")
-    {
+    if matches!(change, Change::Snooze { .. }) && !plugins::enabled(&lock(&state.config).settings, "snooze") {
         return Err(SNOOZING_OFF.to_owned());
     }
     // A folder is named only for the letters of one mailbox.

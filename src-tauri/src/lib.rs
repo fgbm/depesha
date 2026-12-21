@@ -24,6 +24,7 @@ mod meeting_answers;
 mod outbox;
 mod paths;
 mod place;
+mod plugins;
 #[cfg(target_os = "macos")]
 pub mod print_mac;
 mod print_sheet;

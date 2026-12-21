@@ -17,6 +17,7 @@ use super::{rules, signatures};
 use crate::commands::{apply_side_effects, merged_settings};
 use crate::config::Settings;
 use crate::error::{CmdError, CmdResult};
+use crate::plugins::{enabled, switch};
 use crate::state::{AppState, lock};
 
 pub(super) const NO_RIGHT: &str = "The settings need their own right. Nothing was changed.";
@@ -41,28 +42,6 @@ impl Diff {
     }
 }
 
-/// On or off by the rule the window's plugin host follows (src/plugin-host/host.svelte.ts).
-fn enabled(settings: &Settings, plugin: &BuiltinPlugin) -> bool {
-    if plugin.default_off {
-        settings.enabled_plugins.contains(&plugin.id)
-    } else {
-        !settings.disabled_plugins.contains(&plugin.id)
-    }
-}
-
-/// Changes the one list that decides the plugin, as `setEnabled` in src/plugin-host/host.svelte.ts does.
-fn switch(settings: &mut Settings, plugin: &BuiltinPlugin, on: bool) {
-    let list = if plugin.default_off {
-        &mut settings.enabled_plugins
-    } else {
-        &mut settings.disabled_plugins
-    };
-    list.retain(|id| id != &plugin.id);
-    if on == plugin.default_off {
-        list.push(plugin.id.clone());
-    }
-}
-
 fn plugin<'a>(known: &'a [BuiltinPlugin], id: &str) -> Option<&'a BuiltinPlugin> {
     known.iter().find(|p| p.id == id)
 }
@@ -81,7 +60,7 @@ fn view_of(settings: &Settings, known: &[BuiltinPlugin]) -> CmdResult<SettingsVi
         .into_iter()
         .filter(|(key, _)| is_open(key))
         .collect();
-    let plugins = known.iter().map(|p| (p.id.clone(), enabled(settings, p))).collect();
+    let plugins = known.iter().map(|p| (p.id.clone(), enabled(settings, &p.id))).collect();
     Ok(SettingsView {
         values,
         plugins,
@@ -133,10 +112,10 @@ fn differences(settings: &Settings, change: &SettingsChange, known: &[BuiltinPlu
         }
     }
     for (id, on) in &change.plugins {
-        let Some(found) = plugin(known, id) else {
+        if plugin(known, id).is_none() {
             continue;
-        };
-        let was = enabled(settings, found);
+        }
+        let was = enabled(settings, id);
         if was != *on {
             diff.plugins.push((id.clone(), was));
         }
@@ -145,7 +124,7 @@ fn differences(settings: &Settings, change: &SettingsChange, known: &[BuiltinPlu
 }
 
 /// Sets every key of `diff` to its value after and switches every plugin of it over.
-fn apply(settings: &mut Settings, diff: &Diff, known: &[BuiltinPlugin]) -> CmdResult<()> {
+fn apply(settings: &mut Settings, diff: &Diff) -> CmdResult<()> {
     let patch: Map<String, Value> = diff
         .settings
         .iter()
@@ -153,9 +132,7 @@ fn apply(settings: &mut Settings, diff: &Diff, known: &[BuiltinPlugin]) -> CmdRe
         .collect();
     let mut merged = merged_settings(settings, Value::Object(patch))?;
     for (id, was) in &diff.plugins {
-        if let Some(found) = plugin(known, id) {
-            switch(&mut merged, found, !was);
-        }
+        switch(&mut merged, id, !was);
     }
     *settings = merged;
     Ok(())
@@ -165,7 +142,7 @@ fn apply(settings: &mut Settings, diff: &Diff, known: &[BuiltinPlugin]) -> CmdRe
 fn changed(settings: &mut Settings, change: &SettingsChange, known: &[BuiltinPlugin], now: i64) -> CmdResult<Diff> {
     let diff = differences(settings, change, known, now)?;
     if !diff.is_empty() {
-        apply(settings, &diff, known)?;
+        apply(settings, &diff)?;
     }
     Ok(diff)
 }
@@ -229,14 +206,14 @@ fn put_back(
             .collect(),
         plugins: switched
             .iter()
-            .filter(|(id, was)| plugin(known, id).is_some_and(|p| enabled(settings, p) != *was))
+            .filter(|(id, was)| plugin(known, id).is_some() && enabled(settings, id) != *was)
             .map(|(id, was)| (id.clone(), !was))
             .collect(),
     };
     if back.is_empty() {
         return Err(NotUndone::Changed);
     }
-    apply(settings, &back, known).map_err(NotUndone::Unfit)
+    apply(settings, &back).map_err(NotUndone::Unfit)
 }
 
 /// With the signatures of the client's mailboxes and the rules of contacts, which are read from the mail cache.
@@ -407,15 +384,15 @@ mod tests {
         let typography = found("typography");
         assert!(typography.default_off);
         let mut settings = Settings::default();
-        assert!(!enabled(&settings, typography));
-        switch(&mut settings, typography, true);
-        assert!(enabled(&settings, typography));
+        assert!(!enabled(&settings, &typography.id));
+        switch(&mut settings, &typography.id, true);
+        assert!(enabled(&settings, &typography.id));
         assert_eq!(settings.enabled_plugins, ["typography"]);
         assert!(settings.disabled_plugins.is_empty());
-        switch(&mut settings, typography, true);
+        switch(&mut settings, &typography.id, true);
         assert_eq!(settings.enabled_plugins, ["typography"]);
-        switch(&mut settings, typography, false);
-        assert!(!enabled(&settings, typography));
+        switch(&mut settings, &typography.id, false);
+        assert!(!enabled(&settings, &typography.id));
         assert!(settings.enabled_plugins.is_empty() && settings.disabled_plugins.is_empty());
     }
 
@@ -424,13 +401,13 @@ mod tests {
         let snooze = found("snooze");
         assert!(!snooze.default_off);
         let mut settings = Settings::default();
-        assert!(enabled(&settings, snooze));
-        switch(&mut settings, snooze, false);
-        assert!(!enabled(&settings, snooze));
+        assert!(enabled(&settings, &snooze.id));
+        switch(&mut settings, &snooze.id, false);
+        assert!(!enabled(&settings, &snooze.id));
         assert_eq!(settings.disabled_plugins, ["snooze"]);
         assert!(settings.enabled_plugins.is_empty());
-        switch(&mut settings, snooze, true);
-        assert!(enabled(&settings, snooze));
+        switch(&mut settings, &snooze.id, true);
+        assert!(enabled(&settings, &snooze.id));
         assert!(settings.enabled_plugins.is_empty() && settings.disabled_plugins.is_empty());
     }
 
@@ -564,13 +541,13 @@ mod tests {
         );
         let diff = changed(&mut settings, &wanted, known(), NOW).unwrap();
         settings.theme = "light".into();
-        switch(&mut settings, found("snooze"), true);
+        switch(&mut settings, "snooze", true);
         put_back(&mut settings, &diff.settings, &diff.plugins, known()).unwrap_or_else(|_| panic!("not put back"));
         assert_eq!(settings.notify, "people");
         assert_eq!(settings.dnd_until, 0);
         assert_eq!(settings.theme, "light");
-        assert!(!enabled(&settings, found("typography")));
-        assert!(enabled(&settings, found("snooze")));
+        assert!(!enabled(&settings, "typography"));
+        assert!(enabled(&settings, "snooze"));
         assert!(matches!(
             put_back(&mut settings, &diff.settings, &diff.plugins, known()),
             Err(NotUndone::Changed)
