@@ -178,6 +178,7 @@ function	plugins/calendar/Grid.test.ts::holdServers	10
 function	plugins/calendar/Grid.test.ts::workStyle	2
 function	plugins/calendar/Grid.test.ts::sized	10
 function	plugins/calendar/Grid.test.ts::ticked	1
+function	plugins/calendar/Grid.test.ts::said	1
 function	plugins/calendar/Grid.test.ts::INVITED	1
 function	plugins/calendar/Grid.test.ts::deferred	5
 function	plugins/calendar/Grid.test.ts::openMeeting	6
