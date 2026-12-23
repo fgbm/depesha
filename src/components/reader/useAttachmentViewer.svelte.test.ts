@@ -104,3 +104,62 @@ describe("saving every file of a letter (4.5, #111)", () => {
     expect(said).toEqual([[2, "/tmp/Мои вложения"]]);
   });
 });
+
+describe("a file of another letter of the conversation (0.9.7, 1Б)", () => {
+  const file = (index: number, name: string) => ({ index, name, size: 1, inline: false, content_id: null, mime: "text/plain" });
+  const withFiles = (id: number, ...names: string[]) =>
+    ({ row: { id, account_id: "a" }, view: { attachments: names.map((n, i) => file(i, n)) } }) as unknown as OpenedMessage;
+  const make = () => {
+    let state!: AttachmentViewerState;
+    stop = $effect.root(() => {
+      state = new AttachmentViewerState({} as AttachmentViewerHost);
+    });
+    return state;
+  };
+
+  it("shows that letter's files, and forgets it when another letter opens in the pane", () => {
+    app.reader.opened = withFiles(1, "open.txt");
+    const state = make();
+    const guest = withFiles(2, "a.txt", "b.txt");
+    state.viewAttachment(guest.view.attachments[1], guest);
+    expect(state.viewingId).toBe(2);
+    expect(state.at).toBe(1);
+    expect(state.letter).toBe(guest);
+    expect(state.files.map((f) => f.name)).toEqual(["a.txt", "b.txt"]);
+    app.reader.opened = withFiles(1, "open.txt");
+    flushSync();
+    expect(state.letter?.row.id).toBe(2);
+    app.reader.opened = withFiles(3, "c.txt");
+    flushSync();
+    expect(state.viewing).toBe(false);
+    expect(state.letter?.row.id).toBe(3);
+    expect(state.files.map((f) => f.name)).toEqual(["c.txt"]);
+  });
+
+  it("the shown file again closes; a file of another letter switches to it", () => {
+    app.reader.opened = withFiles(1, "open.txt");
+    const state = make();
+    const guest = withFiles(2, "a.txt");
+    state.viewAttachment(guest.view.attachments[0], guest);
+    state.viewAttachment(app.reader.opened.view.attachments[0]);
+    expect(state.viewingId).toBe(1);
+    expect(state.files.map((f) => f.name)).toEqual(["open.txt"]);
+    state.viewAttachment(guest.view.attachments[0], guest);
+    state.viewAttachment(guest.view.attachments[0], guest);
+    expect(state.viewing).toBe(false);
+    expect(state.letter?.row.id).toBe(1);
+  });
+
+  it("saves into the folder of that letter's mailbox, by its id", async () => {
+    app.settingsCtl.settings = { ...settings(), attachments_dir: "" };
+    app.mailboxes.accounts = [{ id: "b", email: "b@x.example", attachments_dir: "/tmp/b" }] as never;
+    app.reader.opened = withFiles(1, "open.txt");
+    const guest = withFiles(2, "a.txt");
+    (guest.row as { account_id: string }).account_id = "b";
+    api.attachmentSaveIn.mockResolvedValue("/tmp/b/a.txt");
+    const state = new AttachmentViewerState({ savedTo() {} } as unknown as AttachmentViewerHost);
+    await state.saveAttachment(guest.view.attachments[0], guest);
+    expect(api.attachmentSaveIn).toHaveBeenCalledWith(2, 0);
+    app.mailboxes.accounts = [];
+  });
+});

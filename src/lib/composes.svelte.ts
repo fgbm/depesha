@@ -231,11 +231,10 @@ export class ComposeManager {
   }
 
   /**
-   * A new letter with the opened letter's files and none of its text (#97), all of them or
-   * just `only`. A new letter, so it takes the mailbox's usual signature, not the reply one.
+   * A new letter with a letter's files and none of its text (#97), all of them or just
+   * `only`; the letter is the open one unless another of its conversation is given. A new letter, so it takes the mailbox's usual signature, not the reply one.
    */
-  forwardAttachmentsOpened(only: AttachmentInfo | null = null) {
-    const msg = this.host.reader.opened;
+  forwardAttachmentsOpened(only: AttachmentInfo | null = null, msg = this.host.reader.opened) {
     const acc = msg && this.host.mailboxes.account(msg.row.account_id);
     if (!msg || !acc) return;
     const draft = forwardAttachments(msg, { name: acc.display_name, email: acc.email }, this.format(acc), only);

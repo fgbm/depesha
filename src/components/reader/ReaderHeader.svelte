@@ -85,12 +85,14 @@
 
   // The key of the open letter (#104, 2.4 А) opens the same card; a request made before this
   // header was there is not its own.
+  // A letter kept out of sight while a file is shown opens no card: its popover would show.
+  let head = $state<HTMLElement | null>(null);
   $effect(() => bus.on("reader.sender-card", () => {
-    if (from?.email) card = true;
+    if (from?.email && !head?.closest(".away")) card = true;
   }));
 </script>
 
-<div class="head selectable">
+<div class="head selectable" bind:this={head}>
   <div class="from">
     <span class="avatar" class:pic={picture} style:background={picture ? null : avatarColor(from?.email ?? "")}>
       {#if picture}<img src={picture} alt="" />{:else}{initials(from)}{/if}
@@ -130,7 +132,7 @@
   </div>
 </div>
 
-<AttachmentStrip {files} {viewing} {viewingAt} {onViewAttachment} {onSaveAttachment} {onSaveAttachmentAs} {onForwardAttachment} {onSaveAll} {saveDir} />
+<AttachmentStrip letterId={msg.row.id} {files} {viewing} {viewingAt} {onViewAttachment} {onSaveAttachment} {onSaveAttachmentAs} {onForwardAttachment} {onSaveAll} {saveDir} />
 
 <style>
   .head {
@@ -138,7 +140,7 @@
   }
 
   /* Under the folded letters of the conversation it keeps a gap from their cards. */
-  :global(.thread) + .head {
+  :global(.thread:not(.away)) + .head {
     padding-top: 12px;
   }
 

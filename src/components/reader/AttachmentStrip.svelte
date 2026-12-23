@@ -13,6 +13,7 @@
   import AttachmentMenu, { type RowAction } from "../AttachmentMenu.svelte";
 
   let {
+    letterId,
     files,
     viewing,
     viewingAt,
@@ -23,6 +24,8 @@
     onSaveAll,
     saveDir,
   }: {
+    /** The letter's row id: the viewer finds its way back by it. */
+    letterId: number;
     /** The letter's files, minus the pictures drawn in its text. */
     files: AttachmentInfo[];
     /** An attachment is shown in place of the letter. */
@@ -90,7 +93,7 @@
 {/snippet}
 
 {#if files.length}
-  <div class="files" bind:clientWidth={avail}>
+  <div class="files" data-letter-files={letterId} bind:clientWidth={avail}>
     {#each files.slice(0, shown) as a (a.index)}{@render chip(a, false)}{/each}
     {#if hidden > 0}
       <span class="anchor">

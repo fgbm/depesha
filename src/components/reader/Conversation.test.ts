@@ -10,9 +10,13 @@ vi.mock("../../lib/theme", async (orig) => ({ ...(await orig<object>()), applyTh
 import { flushSync, mount, unmount } from "svelte";
 import Conversation from "./Conversation.svelte";
 import { app } from "../../lib/store.svelte";
+import { AttachmentViewerState, type AttachmentViewerHost } from "./useAttachmentViewer.svelte";
 import { i18n } from "../../lib/i18n.svelte";
 import { api, settings } from "../../lib/testing";
 import type { AttachmentInfo, MessageRow, Notice, OpenedMessage } from "../../lib/types";
+
+// jsdom has no layout: the attachment strip listens for its own width through a ResizeObserver.
+vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
 
 const row = (id: number): MessageRow =>
   ({ id, account_id: "a", folder: "INBOX", marks: [], date: 1000, size: 10, flags: { seen: true }, from: { name: "Банк", email: "security@bank.ru" } }) as unknown as MessageRow;
@@ -72,7 +76,7 @@ function draw(messages: MessageRow[], focusId: number) {
   app.settingsCtl.settings = settings();
   const target = document.createElement("div");
   document.body.append(target);
-  view = mount(Conversation, { target, props: { messages, focusId, onReply() {}, onForward() {} } });
+  view = mount(Conversation, { target, props: { messages, focusId, viewer: new AttachmentViewerState({} as AttachmentViewerHost), onReply() {}, onForward() {} } });
   flushSync();
   return target;
 }

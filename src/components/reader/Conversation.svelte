@@ -7,6 +7,7 @@
   import { untrack } from "svelte";
   import ChevronDown from "@lucide/svelte/icons/chevron-down";
   import ThreadLetter from "./ThreadLetter.svelte";
+  import type { AttachmentViewerState } from "./useAttachmentViewer.svelte";
   import { api } from "../../lib/api";
   import { app } from "../../lib/store.svelte";
   import { senderChecked } from "../../lib/reader.svelte";
@@ -19,6 +20,7 @@
     foldAt = "top",
     onShowAll,
     focusId,
+    viewer,
     onReply,
     onForward,
   }: {
@@ -33,6 +35,8 @@
     onShowAll?: () => void;
     /** The letter the pane has open: the one that is unfolded by default (4.1 Б). */
     focusId: number;
+    /** The pane's attachment viewer, for the files of the letters unfolded here. */
+    viewer: AttachmentViewerState;
     /** Answering a letter unfolded here: the pane replies for the letter it has open. */
     onReply: (all: boolean) => void;
     onForward: () => void;
@@ -104,7 +108,7 @@
 {/if}
 
 {#each shown as m (m.id)}
-  <ThreadLetter {m} open={unfolded.has(m.id)} body={bodies.get(m.id)} onToggle={() => toggle(m)} onReply={(all) => void reply(m, all)} onForward={() => void forward(m)} />
+  <ThreadLetter {m} open={unfolded.has(m.id)} body={bodies.get(m.id)} {viewer} onToggle={() => toggle(m)} onReply={(all) => void reply(m, all)} onForward={() => void forward(m)} />
 {/each}
 
 {#if folded && foldAt === "bottom"}

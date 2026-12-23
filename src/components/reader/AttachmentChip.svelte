@@ -1,8 +1,6 @@
 <script lang="ts">
-  // One attachment of a letter: the chip of the reading pane's strip (AttachmentStrip) and of a
-  // letter unfolded in the conversation (ThreadLetter, 4.8). Its name, its size and a button that
-  // saves it. Where the pane has a viewer the name is a button that shows the file; a letter of
-  // the conversation has no viewer, so its name is plain text.
+  // One attachment of a letter, a chip of its strip (AttachmentStrip): the name shows the file in
+  // the pane's viewer, then the size and the buttons that save it.
   import Paperclip from "@lucide/svelte/icons/paperclip";
   import Download from "@lucide/svelte/icons/download";
   import FolderOutput from "@lucide/svelte/icons/folder-output";
@@ -23,8 +21,8 @@
   }: {
     /** The file this chip is about. */
     a: AttachmentInfo;
-    /** Shows the file in place of the letter; absent where there is no viewer. */
-    onView?: (a: AttachmentInfo) => void;
+    /** Shows the file in place of the letter. */
+    onView: (a: AttachmentInfo) => void;
     onSave: (a: AttachmentInfo) => void;
     onSaveAs?: (a: AttachmentInfo) => void;
     /** Puts the file into a new letter; absent where there is no letter to write from. */
@@ -38,12 +36,8 @@
   } = $props();
 </script>
 
-<div class="file" class:current inert={measuring}>
-  {#if onView}
-    <button class="file-name" onclick={() => onView(a)} title={current ? t("viewer.close") : `${t("file.open")}: ${a.name}`} aria-pressed={current}><Paperclip size={13} /><span class="fname">{a.name}</span></button>
-  {:else}
-    <span class="file-name"><Paperclip size={13} /><span class="fname">{a.name}</span></span>
-  {/if}
+<div class="file" class:current inert={measuring} data-file={a.index}>
+  <button class="file-name" onclick={() => onView(a)} title={current ? t("viewer.close") : `${t("file.open")}: ${a.name}`} aria-pressed={current}><Paperclip size={13} /><span class="fname">{a.name}</span></button>
   <span class="fsize muted">{size(a.size)}</span>
   {#if onForward}
     <button class="btn ghost small-btn" onclick={() => onForward(a)} title={t("file.forward")} aria-label={`${t("file.forward")}: ${a.name}`}><Forward size={14} /></button>

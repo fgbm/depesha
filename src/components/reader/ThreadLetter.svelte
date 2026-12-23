@@ -4,9 +4,10 @@
   // buttons. The pane (Reader.svelte) keeps the letter that is open; Conversation.svelte holds the
   // group and which letters are unfolded — this draws one of them and its own actions.
   //
-  // Quick reply and the attachment viewer stay with the letter the pane has open (4.3 А), so an
-  // unfolded letter here carries its own buttons but no answer box of its own.
+  // Quick reply stays with the letter the pane has open (4.3 А), so an unfolded letter here
+  // carries its own buttons but no answer box of its own. Its files open in the pane's viewer.
   import ChevronDown from "@lucide/svelte/icons/chevron-down";
+  import Paperclip from "@lucide/svelte/icons/paperclip";
   import Trash from "@lucide/svelte/icons/trash-2";
   import Ellipsis from "@lucide/svelte/icons/ellipsis";
   import Flag from "@lucide/svelte/icons/flag";
@@ -19,21 +20,21 @@
   import Popover from "../Popover.svelte";
   import ReaderHeader from "./ReaderHeader.svelte";
   import ReaderBody from "./ReaderBody.svelte";
-  import AttachmentChip from "./AttachmentChip.svelte";
   import MeetingCard from "./MeetingCard.svelte";
-  import { addMeeting, meetingFile, saveMeeting } from "../../lib/meetingActions";
-  import { api } from "../../lib/api";
+  import { addMeeting, meetingFile } from "../../lib/meetingActions";
+  import type { AttachmentViewerState } from "./useAttachmentViewer.svelte";
   import { app } from "../../lib/store.svelte";
   import { addrName, avatarColor, initials, listDate } from "../../lib/format";
   import { t } from "../../lib/i18n.svelte";
   import { avatarOf } from "../../lib/avatars.svelte";
   import { printRow } from "../../lib/print";
-  import type { AttachmentInfo, MessageRow, OpenedMessage } from "../../lib/types";
+  import type { MessageRow, OpenedMessage } from "../../lib/types";
 
   let {
     m,
     open,
     body,
+    viewer,
     onToggle,
     onReply,
     onForward,
@@ -44,6 +45,8 @@
     open: boolean;
     /** The unfolded letter's body; undefined while the backend is still answering. */
     body: OpenedMessage | undefined;
+    /** The pane's attachment viewer: the letter's files are shown and saved through it. */
+    viewer: AttachmentViewerState;
     /** A click or a key folds the letter back or unfolds it. */
     onToggle: () => void;
     onReply: (all: boolean) => void;
@@ -82,25 +85,6 @@
   const ics = $derived(meetingFile(body?.view));
   /** The files left to the chips: a file that did not read stays among them and says why above. */
   const chips = $derived(ics && !notice?.problem ? attachments.filter((a) => a !== ics) : attachments);
-  /** The folder the files go to without asking; the pane's viewer reads the same. */
-  const saveDir = $derived(app.mailboxes.account(m.account_id)?.attachments_dir?.trim() || app.settingsCtl.settings.attachments_dir?.trim() || "");
-
-  /** Saving a file of a letter unfolded here: the pane's viewer saves for the open letter, this
-   *  saves for the letter's own id (4.8). No viewer: the name is not a button. */
-  function saveAttachment(a: AttachmentInfo) {
-    void saveMeeting(m.id, a, saveDir);
-  }
-
-  async function saveAttachmentAs(a: AttachmentInfo) {
-    try {
-      const path = await api.pickSaveFile(t("file.saveTitle"), a.name);
-      if (!path) return;
-      await app.ui.track(api.attachmentSave(m.id, a.index, path));
-      app.ui.toast(t("file.saved", { name: a.name }));
-    } catch (e) {
-      app.ui.fail(e);
-    }
-  }
 
   /** The keyboard does what a click does; the button's own activation is taken over, so the
    *  letter is not unfolded twice. */
@@ -125,6 +109,7 @@
       {#if roleOf(m) === "drafts"}<span class="draft-tag">{t("conv.draft")}</span>
       {:else if roleOf(m) === "sent" && !isMine(m)}<span class="muted">· {t("conv.youReplied")}</span>{/if}
       {#if m.snippet}<span class="peek muted">{m.snippet}</span>{/if}
+      {#if m.has_attachments}<span class="clip muted" title={t("list.hasFiles")}><Paperclip size={13} /></span>{/if}
       <span class="when muted">{listDate(m.date)}</span>
       {#if folderLabel(m)}<span class="folder muted">{folderLabel(m)}</span>{/if}
       <span class="chev"><ChevronDown size={14} /></span>
@@ -139,31 +124,31 @@
         msg={body}
         picture={pic}
         {account}
-        files={[]}
+        files={chips}
         viewing={false}
         viewingAt={0}
-        onViewAttachment={() => {}}
-        onSaveAttachment={() => {}}
-        onSaveAttachmentAs={() => {}}
-        onSaveAll={() => {}}
-        saveDir=""
+        onViewAttachment={(a) => viewer.viewAttachment(a, body)}
+        onSaveAttachment={(a) => viewer.saveAttachment(a, body)}
+        onSaveAttachmentAs={(a) => viewer.saveAttachmentAs(a, body)}
+        onForwardAttachment={(a) => app.compose.forwardAttachmentsOpened(a, body)}
+        onSaveAll={() => viewer.saveAll(body)}
+        saveDir={viewer.saveDirOf(body)}
       />
       {#if notice}
         <div class="letter-card">
-          <MeetingCard {notice} row={m} attachment={ics} onAdd={(a) => void addMeeting(m.id, a)} onSave={saveAttachment} />
+          <MeetingCard
+            {notice}
+            row={m}
+            attachment={ics}
+            onAdd={(a) => void addMeeting(m.id, a)}
+            onSave={(a) => viewer.saveAttachment(a, body)}
+            onOpenAsText={(a) => viewer.viewAttachment(a, body)}
+          />
         </div>
       {/if}
       <div class="letter-body"><ReaderBody msg={body} viewing={false} fit /></div>
     {:else}
       <p class="loading muted">{t("loading")}</p>
-    {/if}
-    <!-- The letter's files: name, size, a button that saves each (4.8). No viewer here. -->
-    {#if chips.length}
-      <div class="files">
-        {#each chips as a (a.index)}
-          <AttachmentChip {a} {saveDir} onSave={saveAttachment} onSaveAs={saveAttachmentAs} />
-        {/each}
-      </div>
     {/if}
     <div class="acts">
       <button class="btn ghost" onclick={() => onReply(false)}><Reply size={14} /> {t("act.reply")}</button>
@@ -277,6 +262,17 @@
     margin-left: 0;
   }
 
+  /* The paperclip takes over the date's place at the right end. */
+  .clip {
+    flex: none;
+    display: inline-flex;
+    margin-left: auto;
+  }
+
+  .clip + .when {
+    margin-left: 0;
+  }
+
   .chev {
     flex: none;
     display: inline-flex;
@@ -306,15 +302,6 @@
   /* The letter's own card is the pane's (ReaderBody): inside the row it keeps the row's margins. */
   .letter-body :global(.body) {
     margin: 0;
-  }
-
-  /* The letter's files, as the pane's strip shows them (4.8): the same chips, wrapped. */
-  .files {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 6px;
-    margin: 0 12px 10px;
-    align-items: center;
   }
 
   .loading {

@@ -109,9 +109,14 @@
   });
   const viewing = $derived(viewer.viewingId !== null);
   const files = $derived(viewer.files);
+  /** The letter the pane's header and file strip are about: the open one, or the letter of the
+   *  conversation whose file is shown. */
+  const shownLetter = $derived(viewer.letter);
+  const guest = $derived(shownLetter !== msg);
+  const guestPicture = $derived(guest && shownLetter ? avatarOf(shownLetter.row.account_id, shownLetter.view.summary.from?.email, null) : null);
   /** The meeting invitation of the letter (0.8.13): a card in place of the `.ics` chip, whose
    *  actions the card carries. A file that did not read keeps its chip and says why in the card. */
-  const meeting = $derived(msg?.view.calendar ?? null);
+  const meeting = $derived(shownLetter?.view.calendar ?? null);
   const meetingFile = $derived(
     meeting?.file !== null && meeting?.file !== undefined ? files.find((f) => f.index === meeting.file) : undefined,
   );
@@ -188,30 +193,36 @@
       <!-- The subject of the conversation stands once, above all its letters (4.5): a letter of
            the thread carries no heading of its own. -->
       <h1 class="subject selectable">{msg.view.summary.subject || t("noSubject")}</h1>
-      {#if before.length && !viewing}
-        <div class="thread" aria-label={t("conv.label")}>
-          <Conversation messages={before} folded={folded} onShowAll={() => (showAll = true)} focusId={msg.row.id} onReply={reply} onForward={onForward} />
+      <!-- The thread stays mounted while a file is shown: what is unfolded and the scroll come back with it. -->
+      {#if before.length}
+        <div class="thread" class:away={viewing} aria-label={t("conv.label")}>
+          <Conversation messages={before} folded={folded} onShowAll={() => (showAll = true)} focusId={msg.row.id} {viewer} onReply={reply} onForward={onForward} />
         </div>
       {/if}
 
-      <ReaderHeader
-        {msg}
-        {picture}
-        {account}
-        files={stripFiles}
-        {viewing}
-        viewingAt={viewer.at}
-        onViewAttachment={(a) => viewer.viewAttachment(a)}
-        onSaveAttachment={(a) => viewer.saveAttachment(a)}
-        onSaveAttachmentAs={(a) => viewer.saveAttachmentAs(a)}
-        onForwardAttachment={(a) => app.compose.forwardAttachmentsOpened(a)}
-        onSaveAll={() => viewer.saveAll()}
-        saveDir={viewer.saveDir}
-      >
-        {#snippet headerActions()}
-          {#each registry.lists.readerHeader as h (h)}<h.item.component {...h.item.props ?? {}} />{/each}
-        {/snippet}
-      </ReaderHeader>
+      {#if shownLetter}
+        <ReaderHeader
+          msg={shownLetter}
+          picture={guest ? guestPicture : picture}
+          account={viewer.account}
+          files={stripFiles}
+          {viewing}
+          viewingAt={stripFiles.indexOf(files[viewer.at])}
+          onViewAttachment={(a) => viewer.viewAttachment(a, shownLetter)}
+          onSaveAttachment={(a) => viewer.saveAttachment(a, shownLetter)}
+          onSaveAttachmentAs={(a) => viewer.saveAttachmentAs(a, shownLetter)}
+          onForwardAttachment={(a) => app.compose.forwardAttachmentsOpened(a, shownLetter)}
+          onSaveAll={() => viewer.saveAll(shownLetter)}
+          saveDir={viewer.saveDir}
+        >
+          {#snippet headerActions()}
+            <!-- A plugin's line speaks of the open letter. -->
+            {#if !guest}
+              {#each registry.lists.readerHeader as h (h)}<h.item.component {...h.item.props ?? {}} />{/each}
+            {/if}
+          {/snippet}
+        </ReaderHeader>
+      {/if}
 
       {#if meeting && !viewing}
         <MeetingCard
@@ -224,55 +235,58 @@
         />
       {/if}
 
-      <ReplyActions manyRecipients={quick.manyRecipients} reply={reply} forward={onForward} />
+      <!-- These belong to the open letter: another letter's file is shown without them. -->
+      {#if !guest}
+        <ReplyActions manyRecipients={quick.manyRecipients} reply={reply} forward={onForward} />
 
-      {#each banners as b (b.ext)}
-        <div class="banner ext-banner" class:info={b.tone === "info"} data-ext={b.ext}>
-          <Puzzle size={15} />
-          <span><b>{b.name}:</b> {b.text}</span>
-          {#each b.actions as a (a.id)}<button class="btn ghost" onclick={() => bannerAction(b.ext, a.id)}>{a.title}</button>{/each}
-        </div>
-      {/each}
-      {#each pluginBanners as b, i (i)}<PluginBannerView banner={b} />{/each}
-      <!-- The address alone was trusted: the pictures are shown, and the line says so. -->
-      {#if showByAddressLine}
-        <div class="remote">
-          <Info size={14} />
-          <span>{t("reader.addressNotChecked")}</span>
-        </div>
-      {/if}
-      <!-- A quiet line, not a warning: hidden images are the normal state. -->
-      {#if showRemoteBanner}
-        <div class="remote" title={t("reader.remoteWhy")}>
-          <ImageOff size={14} />
-          <span>{t("reader.remoteHidden")}</span>
-          <button class="link" onclick={() => app.reader.open(msg.row.id, true)}>{t("reader.show")}</button>
-          {#if msg.view.summary.from}
-            <span aria-hidden="true">·</span>
-            {#if msg.sender_unverified}
-              <!-- Anyone can write a trusted address into From: the trust waits for a confirmed sender. -->
-              <span
-                class="tip"
-                title={unverifiedTip(msg.why_unverified, msg.server_checks_sender)
-                  ? t(unverifiedTip(msg.why_unverified, msg.server_checks_sender)!)
-                  : undefined}
-              >{t(unverifiedKey(msg.why_unverified), { email: msg.view.summary.from.email, box: boxName })}</span>
-            {:else}
-              <button class="link" onclick={trustSender}>{t("reader.alwaysFor", { email: msg.view.summary.from.email })}</button>
+        {#each banners as b (b.ext)}
+          <div class="banner ext-banner" class:info={b.tone === "info"} data-ext={b.ext}>
+            <Puzzle size={15} />
+            <span><b>{b.name}:</b> {b.text}</span>
+            {#each b.actions as a (a.id)}<button class="btn ghost" onclick={() => bannerAction(b.ext, a.id)}>{a.title}</button>{/each}
+          </div>
+        {/each}
+        {#each pluginBanners as b, i (i)}<PluginBannerView banner={b} />{/each}
+        <!-- The address alone was trusted: the pictures are shown, and the line says so. -->
+        {#if showByAddressLine}
+          <div class="remote">
+            <Info size={14} />
+            <span>{t("reader.addressNotChecked")}</span>
+          </div>
+        {/if}
+        <!-- A quiet line, not a warning: hidden images are the normal state. -->
+        {#if showRemoteBanner}
+          <div class="remote" title={t("reader.remoteWhy")}>
+            <ImageOff size={14} />
+            <span>{t("reader.remoteHidden")}</span>
+            <button class="link" onclick={() => app.reader.open(msg.row.id, true)}>{t("reader.show")}</button>
+            {#if msg.view.summary.from}
+              <span aria-hidden="true">·</span>
+              {#if msg.sender_unverified}
+                <!-- Anyone can write a trusted address into From: the trust waits for a confirmed sender. -->
+                <span
+                  class="tip"
+                  title={unverifiedTip(msg.why_unverified, msg.server_checks_sender)
+                    ? t(unverifiedTip(msg.why_unverified, msg.server_checks_sender)!)
+                    : undefined}
+                >{t(unverifiedKey(msg.why_unverified), { email: msg.view.summary.from.email, box: boxName })}</span>
+              {:else}
+                <button class="link" onclick={trustSender}>{t("reader.alwaysFor", { email: msg.view.summary.from.email })}</button>
+              {/if}
             {/if}
-          {/if}
-        </div>
+          </div>
+        {/if}
       {/if}
 
       {#if viewing && files.length}
-        <Viewer id={msg.row.id} {files} bind:at={viewer.at} onClose={() => viewer.closeViewer()} onSave={(a) => viewer.saveAttachment(a)} onOpenApp={(a) => viewer.openAttachment(a)} />
+        <Viewer id={shownLetter!.row.id} {files} bind:at={viewer.at} onClose={() => viewer.closeViewer()} onSave={(a) => viewer.saveAttachment(a, shownLetter)} onOpenApp={(a) => viewer.openAttachment(a, shownLetter)} />
       {/if}
 
       <ReaderBody {msg} {viewing} />
 
-      {#if after.length && !viewing}
-        <div class="thread after" aria-label={t("conv.label")}>
-          <Conversation messages={after} folded={foldedAfter} foldAt="bottom" onShowAll={() => (showAllAfter = true)} focusId={msg.row.id} onReply={reply} onForward={onForward} />
+      {#if after.length}
+        <div class="thread after" class:away={viewing} aria-label={t("conv.label")}>
+          <Conversation messages={after} folded={foldedAfter} foldAt="bottom" onShowAll={() => (showAllAfter = true)} focusId={msg.row.id} {viewer} onReply={reply} onForward={onForward} />
         </div>
       {/if}
     </div>
@@ -324,6 +338,15 @@
 
   .thread.after {
     margin: 0 22px 12px;
+  }
+
+  /* Out of sight and out of the tab order, not display:none: the letters' frames keep reporting their height. */
+  .thread.away {
+    visibility: hidden;
+    height: 0;
+    margin: 0;
+    border: 0;
+    overflow: hidden;
   }
 
   /* The list's name, as much of it as fits: the button gives way before the actions wrap. */

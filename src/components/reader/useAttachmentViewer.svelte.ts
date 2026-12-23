@@ -5,7 +5,7 @@
 
 import { api, asError } from "../../lib/api";
 import { app } from "../../lib/store.svelte";
-import type { AttachmentInfo } from "../../lib/types";
+import type { AttachmentInfo, OpenedMessage } from "../../lib/types";
 
 /** What the viewer needs from the pane that shows it: the wording of its toasts. */
 export interface AttachmentViewerHost {
@@ -23,13 +23,11 @@ export interface AttachmentViewerHost {
   saveAllTitle(): string;
 }
 
+/** The letter's files, minus the pictures drawn in its text. */
+const filesOf = (msg: OpenedMessage) => msg.view.attachments.filter((a) => !(a.inline && a.content_id));
+
 export class AttachmentViewerState {
-  /** The letter open now: its files and the mailbox they belong to. */
   readonly msg = $derived(app.reader.opened);
-  readonly files = $derived(this.msg ? this.msg.view.attachments.filter((a) => !(a.inline && a.content_id)) : []);
-  readonly account = $derived(this.msg ? app.mailboxes.account(this.msg.row.account_id) : undefined);
-  /** The folder attachments go to without asking: the mailbox's own, else the settings'. */
-  readonly saveDir = $derived(this.account?.attachments_dir?.trim() || app.settingsCtl.settings.attachments_dir?.trim() || "");
   private readonly openId = $derived(this.msg?.row.id ?? null);
   /** The letter the viewer belongs to: null while the letter's text is shown. */
   viewingId = $derived.by<number | null>(() => {
@@ -38,6 +36,16 @@ export class AttachmentViewerState {
     void this.openId;
     return null;
   });
+  /** Another letter of the conversation, whose file is shown; forgotten like `viewingId`. */
+  private guest = $derived.by<OpenedMessage | null>(() => {
+    void this.openId;
+    return null;
+  });
+  /** The letter whose files the viewer shows: that guest, otherwise the open one. */
+  readonly letter = $derived(this.viewingId !== null && this.guest?.row.id === this.viewingId ? this.guest : this.msg);
+  readonly files = $derived(this.letter ? filesOf(this.letter) : []);
+  readonly account = $derived(this.letter ? app.mailboxes.account(this.letter.row.account_id) : undefined);
+  readonly saveDir = $derived(this.letter ? this.saveDirOf(this.letter) : "");
   /** The shown attachment's place among the files; the attachments row highlights it. */
   at = $state(0);
   /** The letter's place in the pane while an attachment is shown: it comes back as it was. */
@@ -52,68 +60,83 @@ export class AttachmentViewerState {
     this.host = host;
   }
 
-  /** The row works as a switch: the shown attachment again takes back to the letter. */
-  viewAttachment(a: AttachmentInfo) {
-    if (!this.msg) return;
-    const at = Math.max(0, this.files.indexOf(a));
-    if (this.viewingId !== null && this.at === at) return this.closeViewer();
+  /** The folder attachments go to without asking: the mailbox's own, else the settings'. */
+  saveDirOf(msg: OpenedMessage): string {
+    return app.mailboxes.account(msg.row.account_id)?.attachments_dir?.trim() || app.settingsCtl.settings.attachments_dir?.trim() || "";
+  }
+
+  /** The row works as a switch: the shown attachment again takes back to the letter.
+   *  `from` is a letter of the conversation; without it the open one. */
+  viewAttachment(a: AttachmentInfo, from = this.msg) {
+    if (!this.msg || !from) return;
+    const at = Math.max(0, filesOf(from).indexOf(a));
+    if (this.viewingId === from.row.id && this.at === at) return this.closeViewer();
     if (this.viewingId === null) this.scrollBefore = this.scrollBox?.scrollTop ?? 0;
-    this.viewingId = this.msg.row.id;
+    this.guest = from.row.id === this.msg.row.id ? null : from;
+    this.viewingId = from.row.id;
     this.at = at;
     if (this.scrollBox) this.scrollBox.scrollTop = 0;
   }
 
   closeViewer() {
-    const at = this.at;
+    const id = this.viewingId;
+    const index = this.files[this.at]?.index;
     this.viewingId = null;
+    this.guest = null;
     queueMicrotask(() => {
       if (this.scrollBox) this.scrollBox.scrollTop = this.scrollBefore;
-      // Focus goes back to the attachment the viewer ended on; a folded one, to «+N more».
-      const names = this.scrollBox?.querySelectorAll<HTMLElement>(".file-name");
-      (names?.[at] ?? this.scrollBox?.querySelector<HTMLElement>(".files .more"))?.focus({ preventScroll: true });
+      // Focus goes back to the attachment the viewer ended on, in its own letter's strip;
+      // a folded one, to «+N more»; a letter without a strip on screen, to the list of the thread's files.
+      const strip = this.scrollBox?.querySelector<HTMLElement>(`[data-letter-files="${id}"]`);
+      const target = strip
+        ? (strip.querySelector<HTMLElement>(`[data-file="${index}"] .file-name`) ?? strip.querySelector<HTMLElement>(".more"))
+        : this.scrollBox?.querySelector<HTMLElement>("[data-thread-files]");
+      target?.focus({ preventScroll: true });
     });
   }
 
-  async openAttachment(a: AttachmentInfo) {
-    if (!this.msg) return;
+  async openAttachment(a: AttachmentInfo, from = this.msg) {
+    if (!from) return;
     try {
-      await app.ui.track(api.attachmentOpen(this.msg.row.id, a.index));
+      await app.ui.track(api.attachmentOpen(from.row.id, a.index));
     } catch (e) {
       app.ui.fail(e);
     }
   }
 
-  async saveAttachment(a: AttachmentInfo) {
-    if (!this.msg) return;
-    if (!this.saveDir) return this.saveAttachmentAs(a);
+  async saveAttachment(a: AttachmentInfo, from = this.msg) {
+    if (!from) return;
+    const dir = this.saveDirOf(from);
+    if (!dir) return this.saveAttachmentAs(a, from);
     try {
-      const path = await app.ui.track(api.attachmentSaveIn(this.msg.row.id, a.index));
-      this.host.savedTo(path.split(/[\\/]/).pop() ?? a.name, this.saveDir);
+      const path = await app.ui.track(api.attachmentSaveIn(from.row.id, a.index));
+      this.host.savedTo(path.split(/[\\/]/).pop() ?? a.name, dir);
     } catch (e) {
       // The folder is gone or closed to writing: the error says so, the file goes elsewhere.
-      this.host.saveInFailed(asError(e).message, () => this.saveAttachmentAs(a));
+      this.host.saveInFailed(asError(e).message, () => this.saveAttachmentAs(a, from));
     }
   }
 
-  async saveAttachmentAs(a: AttachmentInfo) {
-    if (!this.msg) return;
+  async saveAttachmentAs(a: AttachmentInfo, from = this.msg) {
+    if (!from) return;
     try {
       const path = await api.pickSaveFile(this.host.saveTitle(), a.name);
       if (!path) return;
-      await app.ui.track(api.attachmentSave(this.msg.row.id, a.index, path));
+      await app.ui.track(api.attachmentSave(from.row.id, a.index, path));
       this.host.saved(a.name);
     } catch (e) {
       app.ui.fail(e);
     }
   }
 
-  async saveAll() {
-    if (!this.msg) return;
+  async saveAll(from = this.msg) {
+    if (!from) return;
+    const saveDir = this.saveDirOf(from);
     try {
       // The folder from the settings is the backend's to find; another one is picked now.
-      const dir = this.saveDir ? null : await api.pickFolder("save", this.host.saveAllTitle());
-      if (!this.saveDir && !dir) return;
-      const result = await app.ui.track(api.attachmentsSaveAll(this.msg.row.id, dir));
+      const dir = saveDir ? null : await api.pickFolder("save", this.host.saveAllTitle());
+      if (!saveDir && !dir) return;
+      const result = await app.ui.track(api.attachmentsSaveAll(from.row.id, dir));
       this.host.savedAll(result.saved, result.dir);
     } catch (e) {
       app.ui.fail(e);

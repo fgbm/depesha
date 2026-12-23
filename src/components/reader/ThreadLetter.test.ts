@@ -11,6 +11,7 @@ vi.mock("../../lib/api", async (orig) => ({ ...(await orig<object>()), api: (awa
 import { flushSync, mount, unmount } from "svelte";
 import ThreadLetter from "./ThreadLetter.svelte";
 import { app } from "../../lib/store.svelte";
+import { AttachmentViewerState, type AttachmentViewerHost } from "./useAttachmentViewer.svelte";
 import { i18n } from "../../lib/i18n.svelte";
 import { api, settings } from "../../lib/testing";
 import { peopleBook } from "../../lib/peopleBook.svelte";
@@ -48,7 +49,7 @@ const draw = () => {
   app.settingsCtl.settings = settings();
   target = document.createElement("div");
   document.body.append(target);
-  view = mount(ThreadLetter, { target, props: { m: row, open: true, body: opened, onToggle() {}, onReply() {}, onForward() {} } });
+  view = mount(ThreadLetter, { target, props: { m: row, open: true, body: opened, viewer: new AttachmentViewerState({} as AttachmentViewerHost), onToggle() {}, onReply() {}, onForward() {} } });
   flushSync();
   return target.querySelector("iframe") as HTMLIFrameElement;
 };

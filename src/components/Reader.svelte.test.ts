@@ -11,6 +11,8 @@ vi.mock("../lib/api", async (orig) => ({ ...(await orig<object>()), api: (await 
 
 // jsdom has no layout: the attachment strip listens for its own width through a ResizeObserver.
 vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
+/** resetFakes replaces `window` with a deaf one; the viewer's keys need the real one. */
+const realWindow = window;
 
 import { flushSync, mount, unmount } from "svelte";
 import Reader from "./Reader.svelte";
@@ -263,28 +265,118 @@ describe("the header of a letter unfolded in the conversation (4.6 revised 2026-
   });
 });
 
-describe("the files of a letter unfolded in the conversation (4.8)", () => {
-  it("shows the letter's files — name, size, a button that saves each — and no viewer", async () => {
-    app.settingsCtl.settings = { ...settings(), attachments_dir: "/tmp/att" };
-    api.attachmentSaveIn.mockResolvedValue("/tmp/att/отчёт.pdf");
-    const withFiles = (id: number) => {
-      const o = opened(id);
-      return { ...o, view: { ...o.view, attachments: [{ index: 0, name: "отчёт.pdf", size: 2048, inline: false, content_id: null }] } } as unknown as OpenedMessage;
-    };
-    api.open.mockImplementation(async (id: number) => withFiles(id));
-    heads()[0].click();
-    await flush();
+const file = (index: number, name: string) => ({ index, name, mime: "text/plain", size: 2048, inline: false, content_id: null });
+/** A letter of its own sender with two files. */
+const letterWithFiles = (id: number) => {
+  const o = opened(id);
+  return {
+    ...o,
+    view: {
+      ...o.view,
+      summary: { ...o.view.summary, from: { name: `Отправитель ${id}`, email: `s${id}@x.example` } },
+      attachments: [file(0, "заметки.txt"), file(1, "список.txt")],
+    },
+  } as unknown as OpenedMessage;
+};
+
+/** Unfolds the nearest letter above the open one (id 5) and returns its chips. */
+async function unfoldWithFiles() {
+  api.open.mockImplementation(async (id: number) => letterWithFiles(id));
+  heads()[0].click();
+  await flush();
+  flushSync();
+  return () => [...document.querySelectorAll<HTMLElement>(".thread .letter .files .file")];
+}
+const name = (chip: HTMLElement) => chip.querySelector<HTMLButtonElement>("button.file-name")!;
+async function show(chip: HTMLElement) {
+  name(chip).click();
+  await flush();
+  flushSync();
+}
+function key(k: string) {
+  window.dispatchEvent(new KeyboardEvent("keydown", { key: k, bubbles: true, cancelable: true }));
+  flushSync();
+}
+const viewerName = () => document.querySelector(".viewer .name")?.textContent;
+
+describe("a file of a letter unfolded in the conversation (0.9.7, 1Б)", () => {
+  beforeEach(async () => {
+    await unmount(view!);
+    document.body.innerHTML = "";
+    vi.stubGlobal("window", realWindow);
+    view = mount(Reader, { target: document.body, props: { onReply: reply, onForward: forward } });
     flushSync();
-    const files = [...document.querySelectorAll<HTMLElement>(".thread .letter .files .file")];
-    expect(files).toHaveLength(1);
-    expect(files[0].textContent).toContain("отчёт.pdf");
-    expect(files[0].textContent).toContain("2 КБ");
-    // No viewer here: the name is plain text, not a button that shows the file.
-    expect(files[0].querySelector("button.file-name")).toBeNull();
-    // The button saves the letter's own file, by the letter's id.
-    [...files[0].querySelectorAll<HTMLButtonElement>("button")][0].click();
+  });
+
+  it("opens in the pane's viewer under that letter's header, without the open letter's buttons", async () => {
+    const chips = await unfoldWithFiles();
+    expect(chips()).toHaveLength(2);
+    const replies = () => [...document.querySelectorAll(".reader > .scroll > *:not(.thread) button")].filter((b) => b.textContent?.includes(t("act.reply")));
+    expect(replies().length).toBeGreaterThan(0);
+    await show(chips()[0]);
+    expect(viewerName()).toBe("заметки.txt");
+    [...document.querySelectorAll<HTMLButtonElement>(".viewer header button")].find((b) => b.title === t("viewer.openApp"))!.click();
+    await flush();
+    expect(api.attachmentOpen).toHaveBeenCalledWith(5, 0);
+    const head = document.querySelector(".reader > .scroll > .head")!;
+    expect(head.textContent).toContain("s5@x.example");
+    expect(replies()).toHaveLength(0);
+    // The thread stays mounted, out of sight.
+    expect(document.querySelector(".thread")!.classList.contains("away")).toBe(true);
+  });
+
+  it("Esc brings the thread back with the letter unfolded and the focus on its chip", async () => {
+    const chips = await unfoldWithFiles();
+    await show(chips()[1]);
+    key("Escape");
+    await flush();
+    expect(document.querySelector(".viewer")).toBeNull();
+    expect(document.querySelector(".thread")!.classList.contains("away")).toBe(false);
+    expect(heads()[0].getAttribute("aria-expanded")).toBe("true");
+    expect(document.activeElement).toBe(name(chips()[1]));
+  });
+
+  it("←/→ stay within that letter's files", async () => {
+    const chips = await unfoldWithFiles();
+    await show(chips()[0]);
+    key("ArrowRight");
+    expect(viewerName()).toBe("список.txt");
+    key("ArrowRight");
+    expect(viewerName()).toBe("заметки.txt");
+    key("ArrowLeft");
+    expect(viewerName()).toBe("список.txt");
+  });
+});
+
+describe("saving and forwarding the files of an unfolded letter (0.9.7, 1Б)", () => {
+  it("save and «Save all» act on the letter's own id", async () => {
+    app.settingsCtl.settings = { ...settings(), attachments_dir: "/tmp/att" };
+    api.attachmentSaveIn.mockResolvedValue("/tmp/att/заметки.txt");
+    api.attachmentsSaveAll.mockResolvedValue({ dir: "/tmp/att", saved: 2 });
+    const chips = await unfoldWithFiles();
+    chips()[0].querySelector<HTMLButtonElement>(`button[aria-label="${t("file.save")}"]`)!.click();
     await flush();
     expect(api.attachmentSaveIn).toHaveBeenCalledWith(5, 0);
+    document.querySelector<HTMLButtonElement>(".thread .letter .files > button.small-btn")!.click();
+    await flush();
+    expect(api.attachmentsSaveAll).toHaveBeenCalledWith(5, null);
+  });
+
+  it("«Переслать это вложение» takes the letter of the chip", async () => {
+    const spy = vi.spyOn(app.compose, "forwardAttachmentsOpened").mockImplementation(() => {});
+    const chips = await unfoldWithFiles();
+    chips()[1].querySelector<HTMLButtonElement>(`button[aria-label="${t("file.forward")}: список.txt"]`)!.click();
+    expect(spy).toHaveBeenCalledWith(expect.objectContaining({ index: 1 }), expect.objectContaining({ row: expect.objectContaining({ id: 5 }) }));
+    spy.mockRestore();
+  });
+
+  it("a folded letter with files carries a paperclip before the date", () => {
+    expect(document.querySelector(".thread .letter .head .clip")).toBeNull();
+    app.reader.conversation = app.reader.conversation.map((m) => ({ ...m, has_attachments: true }));
+    flushSync();
+    const clip = heads()[0].querySelector(".clip")!;
+    expect(clip.getAttribute("title")).toBe(t("list.hasFiles"));
+    expect(clip.nextElementSibling!.classList.contains("when")).toBe(true);
   });
 });
 
