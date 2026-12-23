@@ -98,23 +98,29 @@ export function completions(text: string, ctx: SuggestContext): Completion[] {
       .filter((v) => v.toLowerCase().startsWith(value.toLowerCase()) && v !== value)
       .map((v) => ({ kind: "size", token: `${key}:${v}`, detail: size(Number.parseInt(v) * 1024 * 1024, 0), done: true }));
   }
-  if (ACCOUNT.has(k)) {
-    const v = value.toLowerCase();
-    return ctx.accounts
-      .filter((a) => a.email.toLowerCase().includes(v) && a.email !== value)
-      .slice(0, MAX)
-      .map((a) => ({ kind: "account", token: `${key}:${a.email}`, detail: a.label ?? "", done: true }));
-  }
+  if (ACCOUNT.has(k)) return accountCompletions(key, value, ctx, value);
   if (FOLDER.has(k)) return folderCompletions(key, value.replace(/\/\*$/, ""), ctx);
-  if (LABEL.has(k)) {
-    const v = value.toLowerCase();
-    return (ctx.labels ?? [])
-      .filter((name) => name.toLowerCase().includes(v) && name !== value)
-      .slice(0, MAX)
-      // A name with spaces goes in quotes: the operator's value is one token.
-      .map((name) => ({ kind: "label" as const, token: `${key}:${name.includes(" ") ? `"${name}"` : name}`, detail: "", done: true }));
-  }
+  if (LABEL.has(k)) return labelCompletions(key, value, ctx, value);
   return [];
+}
+
+/** The mailboxes whose address holds `value`, but for the one equal to `typed`. */
+export function accountCompletions(key: string, value: string, ctx: SuggestContext, typed?: string): Completion[] {
+  const v = value.toLowerCase();
+  return ctx.accounts
+    .filter((a) => a.email.toLowerCase().includes(v) && a.email !== typed)
+    .slice(0, MAX)
+    .map((a) => ({ kind: "account", token: `${key}:${a.email}`, detail: a.label ?? "", done: true }));
+}
+
+/** The labels whose name holds `value`, but for the one equal to `typed`. */
+export function labelCompletions(key: string, value: string, ctx: SuggestContext, typed?: string): Completion[] {
+  const v = value.toLowerCase();
+  return (ctx.labels ?? [])
+    .filter((name) => name.toLowerCase().includes(v) && name !== typed)
+    .slice(0, MAX)
+    // A name with spaces goes in quotes: the operator's value is one token.
+    .map((name) => ({ kind: "label" as const, token: `${key}:${name.includes(" ") ? `"${name}"` : name}`, detail: "", done: true }));
 }
 
 // A search for such a word would replace the list and close the letter for half a query.
@@ -128,7 +134,7 @@ export function awaitsValue(text: string, offered: Completion[]): boolean {
 }
 
 /** Each matching folder twice: alone, and with its subfolders when it has any. */
-function folderCompletions(key: string, value: string, ctx: SuggestContext): Completion[] {
+export function folderCompletions(key: string, value: string, ctx: SuggestContext): Completion[] {
   const v = value.toLowerCase();
   const names = new Map<string, SuggestContext["folders"][number]>();
   for (const f of ctx.folders) if (!names.has(f.name)) names.set(f.name, f);

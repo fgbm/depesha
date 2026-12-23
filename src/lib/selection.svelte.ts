@@ -15,9 +15,9 @@ import type { MessageRow, SortKey } from "./types";
 
 /** What the list view and the selection need from the app store. */
 export interface SelectionHost {
-  readonly mailboxes: Pick<MailboxController, "folder">;
+  readonly mailboxes: Pick<MailboxController, "folder" | "home">;
   readonly settingsCtl: Pick<SettingsController, "patchSettings" | "settings">;
-  readonly list: Pick<ListController, "collapse" | "inboxLike" | "listFilter" | "listKey" | "loadMore" | "mark" | "messages" | "ownSort" | "placed" | "reload" | "remove" | "reset" | "scheduleReload" | "searchServer" | "sort" | "threadRow" | "unpin">;
+  readonly list: Pick<ListController, "collapse" | "inboxLike" | "listFilter" | "listKey" | "loadMore" | "mark" | "messages" | "ownSort" | "placed" | "reload" | "remove" | "reset" | "scheduleReload" | "searchServer" | "sort" | "threadRow" | "unpin" | "view">;
   readonly reader: Pick<Reader, "close" | "conversation" | "flagEpoch" | "open" | "openError" | "opened" | "openingRow" | "showing">;
   readonly ui: Pick<UiController, "fail" | "track">;
   /** The letter of a separate message window; null in the main window. */
@@ -38,6 +38,8 @@ export class SelectionController {
   }, 120, 400);
   /** The folder to sync once the clicks stop: the last folder wins (#71). */
   private syncTimer: ReturnType<typeof setTimeout> | null = null;
+  /** Where the shown search was started from. */
+  private origin = $state.raw<{ view: View; letter: number | null } | null>(null);
 
   constructor(private host: SelectionHost) {}
 
@@ -112,6 +114,7 @@ export class SelectionController {
       await emitTo("main", "window-view", v);
       return;
     }
+    this.remember(v);
     this.host.list.reset(v);
     this.host.reader.close();
     this.host.reader.openError = null;
@@ -123,6 +126,29 @@ export class SelectionController {
     // The folder's rights and labels are read on its opening (#42): quietly from the cache,
     // and from the server when the folder was never checked. No "check all folders" button.
     if (v.kind === "folder") this.host.folderOpened?.(v.account_id, v.folder);
+  }
+
+  get searchedFrom(): View | null {
+    return this.origin?.view ?? null;
+  }
+
+  /** Called before the view changes: a search from a search keeps the first way back. */
+  private remember(next: View) {
+    if (next.kind !== "search") this.origin = null;
+    else if (this.host.list.view.kind !== "search") {
+      const letter = this.pendingOpen ?? this.host.reader.openingRow?.id ?? this.host.reader.opened?.row.id ?? null;
+      this.origin = { view: this.host.list.view, letter };
+    }
+  }
+
+  /** Closes the search: back to the view and the letter it was started from. */
+  async leaveSearch() {
+    if (this.host.list.view.kind !== "search") return;
+    const back = this.origin;
+    const view = back?.view ?? this.host.mailboxes.home();
+    await this.setView(view);
+    // The list is read meanwhile: the user may have gone on.
+    if (back?.letter != null && this.host.list.view === view) await this.select(back.letter);
   }
 
   /** Syncs a folder only once the user stopped on it: clicking through folders asks for one. */
@@ -185,7 +211,7 @@ export class SelectionController {
     if (rows.length === 0) return;
     // The selection follows the keys at once; `opened` is the previous letter until the
     // open returns, so it must not be what the next move counts from (#71).
-    const current = [...this.selected][0] ?? this.host.reader.openingRow?.id ?? this.host.reader.opened?.row.id;
+    const current = [...this.selected][0] ?? this.host.reader.openingRow?.id ?? this.host.reader.opened?.row.id ?? this.anchor;
     const i = rows.findIndex((m) => m.id === current);
     const next = rows[Math.min(rows.length - 1, Math.max(0, i < 0 ? 0 : i + step))];
     if (next) void this.select(next.id, "single", true);

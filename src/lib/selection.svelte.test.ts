@@ -199,3 +199,67 @@ describe("archiving through the list", () => {
     expect(marked).toEqual([21]);
   });
 });
+
+describe("leaving a search", () => {
+  const inbox = { kind: "folder", account_id: "a", folder: "INBOX" } as const;
+  const start = async () => {
+    api.messages.mockResolvedValue(rows(1, 5));
+    api.search.mockResolvedValue(rows(1, 5));
+    api.open.mockImplementation(async (id: number) => opened(row(id)));
+    const s = new AppStore();
+    await s.selection.setView(inbox);
+    return s;
+  };
+
+  it("brings back the folder and the letter it was started from", async () => {
+    const s = await start();
+    await s.selection.select(3);
+    await s.selection.setView({ kind: "search", text: "a" });
+    expect(s.selection.searchedFrom).toEqual(inbox);
+    // A search from a search keeps the way back.
+    await s.selection.setView({ kind: "search", text: "ab" });
+    expect(s.selection.searchedFrom).toEqual(inbox);
+    await s.selection.leaveSearch();
+    expect(s.list.view).toEqual(inbox);
+    expect(s.reader.opened?.row.id).toBe(3);
+    expect([...s.selection.selected]).toEqual([3]);
+    expect(s.selection.searchedFrom).toBeNull();
+  });
+
+  it("forgets the way back once the search is left otherwise", async () => {
+    const s = await start();
+    await s.selection.select(3);
+    await s.selection.setView({ kind: "search", text: "a" });
+    await s.selection.setView({ kind: "unified", role: "sent" });
+    expect(s.selection.searchedFrom).toBeNull();
+  });
+
+  it("goes home without anything remembered, and nowhere outside a search", async () => {
+    const s = await start();
+    await s.selection.setView({ kind: "unified", role: "sent" });
+    await s.selection.leaveSearch();
+    expect(s.list.view).toEqual({ kind: "unified", role: "sent" });
+    // Shown past setView, so nothing is remembered.
+    s.list.reset({ kind: "search", text: "a" });
+    await s.selection.leaveSearch();
+    expect(s.list.view).toEqual(s.mailboxes.home());
+    expect(s.reader.opened).toBeNull();
+  });
+
+  it("opens no letter when the user went elsewhere meanwhile", async () => {
+    const s = await start();
+    await s.selection.select(3);
+    await s.selection.setView({ kind: "search", text: "a" });
+    const back = s.selection.leaveSearch();
+    await s.selection.setView({ kind: "unified", role: "sent" });
+    await back;
+    expect(s.reader.opened).toBeNull();
+  });
+
+  it("moves from the anchor when nothing is selected or open", async () => {
+    const s = await start();
+    s.selection.anchor = 3;
+    s.selection.move(1);
+    expect([...s.selection.selected]).toEqual([4]);
+  });
+});
