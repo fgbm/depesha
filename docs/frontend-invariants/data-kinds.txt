@@ -3,6 +3,7 @@ data-act
 data-action
 data-address
 data-att
+data-chip
 data-command
 data-compose
 data-consent
@@ -12,6 +13,7 @@ data-drop-folder
 data-drop-zone
 data-ext
 data-feature
+data-file
 data-folder
 data-g
 data-group
@@ -21,6 +23,7 @@ data-item
 data-key
 data-kind
 data-label
+data-letter-files
 data-level
 data-meeting-answers
 data-menu-row
@@ -28,6 +31,7 @@ data-no
 data-own
 data-page
 data-palette
+data-place
 data-placeholder
 data-plugin
 data-problem
@@ -40,5 +44,6 @@ data-settings
 data-signature
 data-tauri-drag-region
 data-theme
+data-thread-files
 data-toc
 data-value

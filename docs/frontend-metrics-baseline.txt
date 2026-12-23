@@ -103,7 +103,11 @@ component	src/components/reader/ReaderHeader.svelte	248	87	45	116
 component	src/components/reader/ReaderStates.svelte	197	25	54	118
 component	src/components/reader/ReaderToolbar.svelte	77	33	10	34
 component	src/components/reader/ReplyActions.svelte	66	20	11	35
-component	src/components/reader/ThreadLetter.svelte	330	109	73	148
+component	src/components/reader/ThreadFiles.svelte	213	151	45	17
+component	src/components/reader/ThreadLetter.svelte	329	95	79	155
+component	src/components/search/ConditionPicker.svelte	176	64	53	59
+component	src/components/search/SearchChips.svelte	339	6	239	94
+component	src/components/search/SearchSuggestions.svelte	336	236	33	67
 component	src/components/sidebar/DndButton.svelte	46	29	17	0
 component	src/components/sidebar/FavouriteRow.svelte	72	40	24	8
 component	src/components/sidebar/Favourites.svelte	27	11	11	5
@@ -600,7 +604,8 @@ function	src/MessageWindow.close.test.ts::win	1
 function	src/MessageWindow.close.test.ts::removalHeldBack	10
 function	src/MessageWindow.svelte::onKey	32
 function	src/MessageWindow.test.ts::people	1
-function	src/MessageWindow.test.ts::press	1
+function	src/MessageWindow.test.ts::press#1	1
+function	src/MessageWindow.test.ts::press#2	1
 function	src/components/Accounts.svelte::arrange	14
 function	src/components/Accounts.svelte::onRowKey	7
 function	src/components/AddressInput.svelte::focus	3
@@ -711,6 +716,7 @@ function	src/components/MeetingMenu.test.ts::openAt	7
 function	src/components/MessageList.svelte::tagsOf	3
 function	src/components/MessageList.svelte::folderLabel	9
 function	src/components/MessageList.svelte::chipsOf	5
+function	src/components/MessageList.svelte::refine	4
 function	src/components/MessageList.svelte::onScroll	5
 function	src/components/MessageList.svelte::click	14
 function	src/components/MessageList.svelte::dragPress	3
@@ -803,7 +809,13 @@ function	src/components/Reader.svelte.test.ts::row	1
 function	src/components/Reader.svelte.test.ts::opened	5
 function	src/components/Reader.svelte.test.ts::menu	6
 function	src/components/Reader.svelte.test.ts::withRecipients	4
-function	src/components/Reader.svelte.test.ts::withFiles	4
+function	src/components/Reader.svelte.test.ts::file	1
+function	src/components/Reader.svelte.test.ts::letterWithFiles	11
+function	src/components/Reader.svelte.test.ts::unfoldWithFiles	7
+function	src/components/Reader.svelte.test.ts::name	6
+function	src/components/Reader.svelte.test.ts::key	4
+function	src/components/Reader.svelte.test.ts::remountWithKeys	7
+function	src/components/Reader.svelte.test.ts::answered	7
 function	src/components/Reader.svelte.test.ts::savedAllToast	22
 function	src/components/RecipientRule.svelte::take	4
 function	src/components/RecipientRule.svelte::back	6
@@ -848,15 +860,25 @@ function	src/components/RowMenu.test.ts::open	4
 function	src/components/RowMenu.test.ts::draw	9
 function	src/components/RowMenu.test.ts::item	3
 function	src/components/SearchBox.svelte::optionId	1
-function	src/components/SearchBox.svelte::onInput	9
+function	src/components/SearchBox.svelte::edit	12
+function	src/components/SearchBox.svelte::refine	12
+function	src/components/SearchBox.svelte::search	9
+function	src/components/SearchBox.svelte::focusFirst	7
 function	src/components/SearchBox.svelte::run	8
-function	src/components/SearchBox.svelte::complete	6
-function	src/components/SearchBox.svelte::pick	8
+function	src/components/SearchBox.svelte::letter	7
 function	src/components/SearchBox.svelte::clear	5
-function	src/components/SearchBox.svelte::onKey	21
-function	src/components/SearchBox.svelte::addOperator	6
-function	src/components/SearchBox.svelte.test.ts::type	5
-function	src/components/SearchBox.svelte.test.ts::typer	12
+function	src/components/SearchBox.svelte::walk	11
+function	src/components/SearchBox.svelte::enter	6
+function	src/components/SearchBox.svelte::arrow	11
+function	src/components/SearchBox.svelte::escape	12
+function	src/components/SearchBox.svelte::onInsideKey	7
+function	src/components/SearchBox.svelte::drop	3
+function	src/components/SearchBox.svelte::onKey	11
+function	src/components/SearchBox.svelte::onFocusOut	12
+function	src/components/SearchBox.svelte.test.ts::open	8
+function	src/components/SearchBox.svelte.test.ts::lit	4
+function	src/components/SearchBox.svelte.test.ts::menu	5
+function	src/components/SearchBox.svelte.test.ts::spy	2
 function	src/components/Select.svelte::pick	7
 function	src/components/Select.svelte::onKey	7
 function	src/components/SignaturePicker.svelte::pick	4
@@ -952,6 +974,7 @@ function	src/components/people/People.client.test.ts::press	6
 function	src/components/people/People.client.test.ts::show	7
 function	src/components/people/People.client.test.ts::type	5
 function	src/components/people/People.client.test.ts::manual	1
+function	src/components/people/People.client.test.ts::stubClipboard	20
 function	src/components/people/PeopleView.svelte::narrow	5
 function	src/components/people/PeopleView.svelte::select	3
 function	src/components/people/PeopleView.svelte::move	5
@@ -961,7 +984,8 @@ function	src/components/people/PeopleView.svelte::mergeMarked	5
 function	src/components/people/PeopleView.svelte::notSame	3
 function	src/components/people/PeopleView.svelte::intoCard	3
 function	src/components/people/PeopleView.svelte::listAction	13
-function	src/components/people/PeopleView.svelte::onListKey	8
+function	src/components/people/PeopleView.svelte::copyAction	5
+function	src/components/people/PeopleView.svelte::onListKey	7
 function	src/components/people/PeopleView.svelte::onSearchKey	12
 function	src/components/people/PeopleView.svelte::onPaneKey	6
 function	src/components/people/PeopleView.svelte::startAdd	7
@@ -1056,7 +1080,7 @@ function	src/components/reader/MeetingCard.svelte.test.ts::settle	7
 function	src/components/reader/PersonCard.svelte::setRule	8
 function	src/components/reader/PersonCard.svelte::cycle	4
 function	src/components/reader/PersonCard.svelte::write	4
-function	src/components/reader/PersonCard.svelte::copy	9
+function	src/components/reader/PersonCard.svelte::copy	4
 function	src/components/reader/PersonCard.svelte::begin	6
 function	src/components/reader/PersonCard.svelte::focusIn	4
 function	src/components/reader/PersonCard.svelte::leave	5
@@ -1086,16 +1110,33 @@ function	src/components/reader/ReaderHeader.svelte::fromSender	4
 function	src/components/reader/ReaderHeader.test.ts::opened	8
 function	src/components/reader/ReaderHeader.test.ts::draw	11
 function	src/components/reader/ReaderToolbar.test.ts::menu	11
+function	src/components/reader/ThreadFiles.svelte::load	11
+function	src/components/reader/ThreadFiles.svelte::work	14
+function	src/components/reader/ThreadFiles.svelte::show	4
+function	src/components/reader/ThreadFiles.svelte::takePlace	6
+function	src/components/reader/ThreadFiles.svelte::close	5
+function	src/components/reader/ThreadFiles.svelte::pick	12
+function	src/components/reader/ThreadFiles.svelte::hint	4
+function	src/components/reader/ThreadFiles.test.ts::row	2
+function	src/components/reader/ThreadFiles.test.ts::file	1
+function	src/components/reader/ThreadFiles.test.ts::opened	5
+function	src/components/reader/ThreadFiles.test.ts::press	5
+function	src/components/reader/ThreadFiles.test.ts::start	6
+function	src/components/reader/ThreadFiles.test.ts::pick	5
+function	src/components/reader/ThreadFiles.test.ts::pane	2
+function	src/components/reader/ThreadFiles.test.ts::openedByKeyFromBelow	10
+function	src/components/reader/ThreadFiles.test.ts::offered	6
 function	src/components/reader/ThreadLetter.svelte::isMine	4
 function	src/components/reader/ThreadLetter.svelte::roleOf	3
 function	src/components/reader/ThreadLetter.svelte::folderLabel	7
-function	src/components/reader/ThreadLetter.svelte::saveAttachment	3
-function	src/components/reader/ThreadLetter.svelte::saveAttachmentAs	10
 function	src/components/reader/ThreadLetter.svelte::headKey	5
 function	src/components/reader/ThreadLetter.test.ts::draw	8
 function	src/components/reader/ThreadLetter.test.ts::from	4
 function	src/components/reader/useAttachmentViewer.svelte.test.ts::letter	1
-function	src/components/reader/useAttachmentViewer.svelte.test.ts::withFiles	10
+function	src/components/reader/useAttachmentViewer.svelte.test.ts::withFiles#1	10
+function	src/components/reader/useAttachmentViewer.svelte.test.ts::file	1
+function	src/components/reader/useAttachmentViewer.svelte.test.ts::withFiles#2	2
+function	src/components/reader/useAttachmentViewer.svelte.test.ts::make	7
 function	src/components/reader/useAttachmentViewer.svelte.ts::useAttachmentViewer	3
 function	src/components/reader/useQuickReply.svelte.test.ts::field	5
 function	src/components/reader/useQuickReply.svelte.test.ts::type	6
@@ -1104,6 +1145,48 @@ function	src/components/reader/useQuickReply.svelte.test.ts::openLetter	4
 function	src/components/reader/useQuickReply.svelte.test.ts::copies	6
 function	src/components/reader/useQuickReply.svelte.ts::keeper	4
 function	src/components/reader/useQuickReply.svelte.ts::useQuickReply	3
+function	src/components/search/ConditionPicker.svelte::optionId	1
+function	src/components/search/ConditionPicker.svelte::move	5
+function	src/components/search/ConditionPicker.svelte::onKey	16
+function	src/components/search/ConditionPicker.test.ts::draw	4
+function	src/components/search/SearchChips.svelte::idle	5
+function	src/components/search/SearchChips.svelte::said	7
+function	src/components/search/SearchChips.svelte::unset	3
+function	src/components/search/SearchChips.svelte::inMenu	8
+function	src/components/search/SearchChips.svelte::inBar	8
+function	src/components/search/SearchChips.svelte::toggle	4
+function	src/components/search/SearchChips.svelte::close	3
+function	src/components/search/SearchChips.svelte::change	9
+function	src/components/search/SearchChips.svelte::replaced	4
+function	src/components/search/SearchChips.svelte::added	3
+function	src/components/search/SearchChips.svelte::activate	4
+function	src/components/search/SearchChips.svelte::offer	4
+function	src/components/search/SearchChips.svelte::press	4
+function	src/components/search/SearchChips.svelte::remove	5
+function	src/components/search/SearchChips.svelte::hold	3
+function	src/components/search/SearchChips.test.ts::draw	6
+function	src/components/search/SearchChips.test.ts::list	6
+function	src/components/search/SearchSuggestions.svelte::optionId	1
+function	src/components/search/SearchSuggestions.svelte::flagOptions	8
+function	src/components/search/SearchSuggestions.svelte::options	8
+function	src/components/search/SearchSuggestions.svelte::valueRows	20
+function	src/components/search/SearchSuggestions.svelte::format	11
+function	src/components/search/SearchSuggestions.svelte::findRows	21
+function	src/components/search/SearchSuggestions.svelte::contactRows	13
+function	src/components/search/SearchSuggestions.svelte::letterRows	10
+function	src/components/search/SearchSuggestions.svelte::operatorRows	10
+function	src/components/search/SearchSuggestions.svelte::count	3
+function	src/components/search/SearchSuggestions.svelte::lit	3
+function	src/components/search/SearchSuggestions.svelte::move	6
+function	src/components/search/SearchSuggestions.svelte::enter	4
+function	src/components/search/SearchSuggestions.svelte::tab	5
+function	src/components/search/context.ts::condContext	13
+function	src/components/search/context.ts::freshContacts	3
+function	src/components/search/testkit.ts::book	6
+function	src/components/search/testkit.ts::frame	4
+function	src/components/search/testkit.ts::key	4
+function	src/components/search/testkit.ts::type	5
+function	src/components/search/testkit.ts::click	4
 function	src/components/sidebar/DndButton.svelte::setDnd	4
 function	src/components/sidebar/DndButton.svelte::dndOptions	11
 function	src/components/sidebar/FavouriteRow.svelte::closing	4
@@ -1117,6 +1200,7 @@ function	src/components/sidebar/SidebarTree.test.ts::folder	2
 function	src/components/sidebar/SmartSections.test.ts::draw	7
 function	src/components/sidebar/sidebar.svelte.ts::readBooleans	8
 function	src/components/sidebar/sidebar.svelte.ts::roleIcon	3
+function	src/components/sidebar/sidebar.svelte.ts::labelOf	4
 function	src/components/sidebar/sidebarActive.test.ts::drawn	4
 function	src/components/viewer/DocView.svelte::pick	4
 function	src/components/viewer/ImageView.svelte::onWheel	6
@@ -1726,6 +1810,7 @@ function	src/lib/peopleMerge.ts::duplicateOf	3
 function	src/lib/peopleMerge.ts::planMerge	20
 function	src/lib/peopleMerge.ts::defaultChoice	9
 function	src/lib/peopleMerge.ts::mergeRequest	10
+function	src/lib/peopleOps.svelte.ts::copyAddress	8
 function	src/lib/pictureInput.ts::picturesHtml	26
 function	src/lib/pictureInput.ts::picturesFromFiles	14
 function	src/lib/pictureInput.ts::picturesFromBlobs	6
@@ -1777,6 +1862,7 @@ function	src/lib/reader.svelte.ts::senderChecked	10
 function	src/lib/reader.svelte.ts::boxName	5
 function	src/lib/reader.svelte.ts::unverifiedKey	14
 function	src/lib/reader.svelte.ts::unverifiedTip	22
+function	src/lib/reader.svelte.ts::hasThreadFiles	3
 function	src/lib/reader.svelte.ts::shownConversation	10
 function	src/lib/recipients.test.ts::people	2
 function	src/lib/recipients.ts::foldsRecipients	3
@@ -1817,14 +1903,45 @@ function	src/lib/sanitize.ts::instance	21
 function	src/lib/sanitize.ts::cleanEditorHtml	8
 function	src/lib/sanitize.ts::cleanPastedHtml	8
 function	src/lib/sanitize.ts::cleanRemoteHtml	11
+function	src/lib/searchQuery.test.ts::folder	1
+function	src/lib/searchQuery.test.ts::ctx	10
+function	src/lib/searchQuery.test.ts::bare	1
+function	src/lib/searchQuery.ts::scan	32
+function	src/lib/searchQuery.ts::day	10
+function	src/lib/searchQuery.ts::isAge	5
+function	src/lib/searchQuery.ts::isYear	3
+function	src/lib/searchQuery.ts::bytes	6
+function	src/lib/searchQuery.ts::parse	29
+function	src/lib/searchQuery.ts::splitQuery	10
+function	src/lib/searchQuery.ts::joinQuery	3
+function	src/lib/searchQuery.ts::addTyped	5
+function	src/lib/searchQuery.ts::typedOperator	9
+function	src/lib/searchQuery.ts::withCond	7
+function	src/lib/searchQuery.ts::operator	3
+function	src/lib/searchQuery.ts::quoted	4
+function	src/lib/searchQuery.ts::condToken	7
+function	src/lib/searchQuery.ts::dateText	5
+function	src/lib/searchQuery.ts::sizeText	4
+function	src/lib/searchQuery.ts::whenText	8
+function	src/lib/searchQuery.ts::contactName	5
+function	src/lib/searchQuery.ts::folderName	10
+function	src/lib/searchQuery.ts::condLabel	22
+function	src/lib/searchQuery.ts::describe	9
+function	src/lib/searchQuery.ts::capital	3
+function	src/lib/searchQuery.ts::contactOptions	15
+function	src/lib/searchQuery.ts::whenOptions	14
+function	src/lib/searchQuery.ts::sizeOptions	8
+function	src/lib/searchQuery.ts::condOptions	27
 function	src/lib/searchSuggest.test.ts::folder	1
 function	src/lib/searchSuggest.test.ts::ctx	7
 function	src/lib/searchSuggest.ts::lastToken	10
 function	src/lib/searchSuggest.ts::applyCompletion	4
-function	src/lib/searchSuggest.ts::completions	45
-function	src/lib/searchSuggest.ts::awaitsValue	7
+function	src/lib/searchSuggest.ts::completions	29
+function	src/lib/searchSuggest.ts::accountCompletions	7
+function	src/lib/searchSuggest.ts::labelCompletions	8
 function	src/lib/searchSuggest.ts::folderCompletions	16
 function	src/lib/searchSuggest.ts::yearRange	4
+function	src/lib/selection.svelte.test.ts::start	8
 function	src/lib/selection.svelte.ts::seen	6
 function	src/lib/selection.svelte.ts::flagged	5
 function	src/lib/sendChecks.ts::sendWarnings	12

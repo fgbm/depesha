@@ -28,7 +28,6 @@ mailboxes.accountColor
 mailboxes.accounts
 mailboxes.folder
 mailboxes.folders
-mailboxes.home
 mailboxes.loadAccounts
 mailboxes.outbox
 mailboxes.version
