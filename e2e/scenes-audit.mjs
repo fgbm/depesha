@@ -267,7 +267,7 @@ export async function auditShots(kit, out) {
     await press("/");
     await d.until("search focused", async () => (await d.exec("return document.activeElement?.closest('.search') ? 1 : 0")) === 1, 5000);
     await sleep(500);
-    await take("10-search-ready", "поиск в фокусе, строка пустая: готовые запросы, недавние поиски, операторы; светлая тема");
+    await take("10-search-ready", "поиск в фокусе, строка пустая: условия кнопками и недавние поиски; светлая тема");
     await d.type(await d.find(".search .input"), "в:");
     await d.until("suggestions", async () => (await d.findAll(".search .suggest .sg")).length > 0, 5000);
     await sleep(500);

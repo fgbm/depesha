@@ -2,7 +2,7 @@
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { root, profile, d, helper, screenshot, step, rowBySubject, openBySubject, openFolder, textOf, setInput, setSelect, altKey, invoke, press, composeClosed, closeSettings, openMailboxPage, sidebarText, section, stamp } from "../kit.mjs";
+import { root, profile, d, helper, screenshot, step, rowBySubject, openBySubject, openFolder, textOf, setInput, setSelect, altKey, invoke, press, composeClosed, closeSettings, openMailboxPage, sidebarText, section, stamp, endSearch, searchFor } from "../kit.mjs";
 
 export async function run() {
   section("second");
@@ -557,13 +557,10 @@ export async function run() {
 
     // The letter still carries the label: the keyword did not change with the name.
     if (letter) {
-      const box = await d.find(".unibar-search .search input");
-      await d.clear(box);
-      await d.type(box, `метка:${renamed}\uE007`);
+      await searchFor(`метка:${renamed}`);
       await rowBySubject(subj, 20000);
       await screenshot("labels-search");
-      await d.clear(box);
-      await press("Escape");
+      await endSearch();
     }
 
     // Deleting: a confirmation with the letter count, then the keyword is stripped in the background.

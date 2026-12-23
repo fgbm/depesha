@@ -29,6 +29,8 @@ export interface CondOption {
   token: string;
   title: string;
   detail: string;
+  /** The typed filter itself, not something found by it. */
+  literal?: boolean;
 }
 
 /** The operator of a date or size condition. */
@@ -188,6 +190,27 @@ export function joinQuery(words: string, conds: Cond[]): string {
   return [...conds.map((c) => c.token), words].filter(Boolean).join(" ");
 }
 
+// A lower and an upper bound of a date or a size live together.
+const bound = (c: Cond) => (c.key === "when" || c.key === "size" ? c.token.slice(0, c.token.indexOf(":")).toLowerCase() : "");
+
+/** The query of a box holding `typed` over the search `current`: its conditions stay unless typed anew. */
+export function addTyped(current: string, typed: string): string {
+  const next = splitQuery(typed);
+  const kept = splitQuery(current).conds.filter((h) => !next.conds.some((n) => n.key === h.key && bound(n) === bound(h)));
+  return joinQuery(next.words, [...kept, ...next.conds]);
+}
+
+/** The condition a token names before its colon, finished or not. */
+export function typedOperator(token: string): { key: CondKey; value: string } | null {
+  const colon = token.indexOf(":");
+  const name = token.slice(0, Math.max(colon, 0)).toLowerCase();
+  if (!Object.hasOwn(KEYS, name)) return null;
+  const op = KEYS[name];
+  const key: CondKey =
+    op === "has" ? "files" : op === "is" ? "unread" : op === "larger" || op === "smaller" ? "size" : op === "after" || op === "before" || op === "older" || op === "newer" || op === "year" ? "when" : op;
+  return { key, value: token.slice(colon + 1).replace(/"/g, "") };
+}
+
 /** The query with every condition of `key` replaced by `token`, or removed when null. */
 export function withCond(text: string, key: CondKey, token: string | null): string {
   const { words, conds } = splitQuery(text);
@@ -308,13 +331,13 @@ function contactOptions(key: "from" | "to", filter: string, ctx: CondContext): C
   const found = ctx.people
     .filter((p) => !p.hidden && [p.name, ...addresses(p)].some((s) => s.toLowerCase().includes(v)))
     .sort((a, b) => b.uses - a.uses);
-  const out = found.slice(0, MAX).map((p) => ({
+  const out: CondOption[] = found.slice(0, MAX).map((p) => ({
     token: condToken(key, addresses(p).join("|"), ctx.lang),
     title: p.name || p.email,
     detail: p.name ? p.email : "",
   }));
   const exact = found.some((p) => [p.name, ...addresses(p)].some((s) => s.toLowerCase() === v));
-  if (filter && !exact) out.push({ token: condToken(key, filter, ctx.lang), title: filter, detail: "" });
+  if (filter && !exact) out.push({ token: condToken(key, filter, ctx.lang), title: filter, detail: "", literal: true });
   return out;
 }
 

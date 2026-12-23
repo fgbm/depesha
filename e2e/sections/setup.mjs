@@ -2,7 +2,7 @@
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { profile, d, helper, screenshot, step, rowBySubject, textOf, setInput, setSelect, invoke, composeClosed, sidebarText, stamp } from "../kit.mjs";
+import { profile, d, helper, screenshot, step, rowBySubject, textOf, setInput, setSelect, invoke, composeClosed, sidebarText, stamp, endSearch, searchFor } from "../kit.mjs";
 
 export async function run() {
     await step("1.1", "мастер открывается на пустом профиле", async () => {
@@ -114,14 +114,11 @@ export async function run() {
   }, { retry: true });
 
   await step("6.5", "поиск на сервере находит письмо вне локального кэша", async () => {
-    const box = await d.find(".unibar-search .search input");
-    await d.clear(box);
-    await d.type(box, "Quarterly");
-    await d.until("search view", async () => (await textOf(".list h2")).trim() === "Поиск");
+    await searchFor("Quarterly");
     if ((await textOf(".list")).includes("Quarterly report archive")) throw new Error("письмо уже в кэше — тест ничего не проверит");
     await d.button("На сервере");
     await rowBySubject("Quarterly report archive", 20000);
-    await d.type(box, "\uE00C");
+    await endSearch();
   });
 
   await step("3.4", "первая синхронизация: свежие письма сразу, старые — при прокрутке", async () => {

@@ -313,6 +313,20 @@ export async function composeClosed() {
   await d.until("compose closed", async () => (await d.findAll(".compose")).length === 0, 15000);
 }
 
+/** Types a query into the search box and searches it by Enter; the conditions of a search shown stay. */
+export async function searchFor(query) {
+  const box = await d.find(".unibar-search .search input");
+  await d.clear(box);
+  await d.type(box, `${query}\uE007`);
+  await d.until("search view", async () => (await textOf(".list h2")).trim() === "Поиск");
+}
+
+/** Closes the search: the list goes back to where it was started from. */
+export async function endSearch() {
+  await d.click(await d.find(".unibar-search .search .clear"));
+  await d.until("search closed", async () => (await textOf(".list h2")).trim() !== "Поиск");
+}
+
 /** Closes the settings window without touching what it saves with its own button. */
 export async function closeSettings() {
   if ((await d.findAll(".prefs")).length === 0) return;

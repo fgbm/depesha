@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe as suite, expect, it } from "vitest";
 import { i18n } from "./i18n.svelte";
 import { blankPerson, type Person } from "./people";
-import { condLabel, condOptions, condToken, describe, joinQuery, splitQuery, withCond, type CondContext } from "./searchQuery";
+import { addTyped, condLabel, condOptions, condToken, describe, joinQuery, splitQuery, typedOperator, withCond, type CondContext } from "./searchQuery";
 
 beforeEach(() => {
   i18n.lang = "ru";
@@ -150,7 +150,7 @@ suite("condOptions", () => {
     expect(condOptions("from", "", ctx()).map((o) => o.title)).toEqual(["Олег", "Ирина Петрова"]);
     expect(condOptions("from", "ip@", ctx())).toEqual([
       { token: "от:irina@example.com|ip@example.org", title: "Ирина Петрова", detail: "irina@example.com" },
-      { token: "от:ip@", title: "ip@", detail: "" },
+      { token: "от:ip@", title: "ip@", detail: "", literal: true },
     ]);
     expect(rows("to", "ирина петрова", ctx())).toEqual([["Ирина Петрова", "кому:irina@example.com|ip@example.org"]]);
     const many = Array.from({ length: 12 }, (_, i) => blankPerson(`p${i}@x.example`));
@@ -205,5 +205,22 @@ suite("condOptions", () => {
 suite("tokens", () => {
   it("keeps a condition as typed", () => {
     expect(tokens('ОТ:"Ирина П" Year:2025')).toEqual(['ОТ:"Ирина П"', "Year:2025"]);
+  });
+});
+
+suite("what is typed over the search shown", () => {
+  it("replaces the condition of its key and keeps the others", () => {
+    expect(addTyped("от:ann есть:вложение договор", "from:bob счёт")).toBe("есть:вложение from:bob счёт");
+    expect(addTyped("от:ann договор", "")).toBe("от:ann");
+    expect(addTyped("после:2025-01-01", "до:2025-02-01")).toBe("после:2025-01-01 до:2025-02-01");
+    expect(addTyped("после:2025-01-01", "после:2025-02-01")).toBe("после:2025-02-01");
+  });
+
+  it("names the operator being typed", () => {
+    expect(typedOperator('в:"Мои')).toEqual({ key: "folder", value: "Мои" });
+    expect(typedOperator("год:20")).toEqual({ key: "when", value: "20" });
+    expect(typedOperator("has:")).toEqual({ key: "files", value: "" });
+    expect(typedOperator("http://x")).toBeNull();
+    expect(typedOperator("договор")).toBeNull();
   });
 });

@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { dropFixtures, dropOn, dropSteps, zonesStayInView } from "../drop-steps.mjs";
-import { root, profile, d, helper, screenshot, step, rowBySubject, openBySubject, openFolder, textOf, setInput, invoke, refused, pickFolder, press, pressIn, composeClosed, closeSettings, sidebarText, section, stamp } from "../kit.mjs";
+import { root, profile, d, helper, screenshot, step, rowBySubject, openBySubject, openFolder, textOf, setInput, invoke, refused, pickFolder, press, pressIn, composeClosed, closeSettings, sidebarText, section, stamp, endSearch, searchFor } from "../kit.mjs";
 
 export async function run() {
   section("list");
@@ -50,14 +50,11 @@ export async function run() {
     await screenshot("importance-reader");
     // An ordinary letter beside it has neither.
     if ((await d.exec(`return [...document.querySelectorAll('.list .row')].filter(r => r.querySelector('.imp')).length`)) !== 1) throw new Error("«!» не только у важного письма");
-    const box = await d.find(".unibar-search .search input");
-    await d.clear(box);
-    await d.type(box, "это:важное");
-    await d.until("search view", async () => (await textOf(".list h2")).trim() === "Поиск");
+    await searchFor("это:важное");
     await rowBySubject(subj, 15000);
     const found = await d.exec(`return document.querySelectorAll('.list .row').length`);
     if (found < 1) throw new Error("поиск «это:важное» ничего не нашёл");
-    await d.type(box, "\uE00C");
+    await endSearch();
   }, { retry: true });
 
   await step("108.2", "выбор и курсор не путаются: открытое письмо с кругом и полосой, выбранные с галочкой (#108, 2.5 Б), снимки в обеих темах", async () => {
@@ -1185,17 +1182,17 @@ export async function run() {
     await d.until("threshold saved", async () => (await invoke("settings_get")).large_mb === 1);
     await closeSettings();
 
-    // A ready query from the suggestions of the empty search box.
-    const box = await d.find(".unibar-search .search input");
-    await d.click(box);
-    const ready = await d.until("ready query", () =>
-      d.xpath("//div[contains(@class,'suggest')]//button[contains(., 'Крупные (больше 1 МБ)')]").catch(() => null),
-    );
-    await screenshot("search-suggestions");
-    await d.click(ready);
+    // «Ещё» → «Размер» of the empty search box: the threshold stands first.
+    const conds = () => d.exec("return [...document.querySelectorAll(\".chips[data-place='bar'] .cond.on .main\")].map((b) => b.innerText.replace(/\\s+/g, ' ').trim()).join('; ')");
+    await d.click(await d.find(".unibar-search .search input"));
+    await screenshot("search-menu");
+    await d.click(await d.find(".suggest [data-chip='more']"));
+    await d.click(await d.xpath("//div[contains(@class,'suggest')]//button[contains(@class,'mi') and contains(., 'Размер')]"));
+    const large = await d.until("threshold offered", () => d.xpath("//div[contains(@class,'suggest')]//button[@role='option'][contains(., 'Больше 1 МБ')]").catch(() => null));
+    await screenshot("search-size");
+    await d.click(large);
     await rowBySubject(subj, 10000);
-    const query = await d.exec("return document.querySelector('.unibar-search .search input').value");
-    if (query.trim() !== "больше:1М") throw new Error(`в поле: «${query}»`);
+    if ((await conds()) !== "больше 1 МБ") throw new Error(`условия: «${await conds()}»`);
     // "больше:" puts the largest first by itself; totals of the cache above the results.
     if (!(await textOf(".list .view .trigger")).includes("Крупные сначала")) throw new Error(`сортировка: ${await textOf(".list .view .trigger")}`);
     if (!/\d+ пис\S* · [\d,\s]+ (КБ|МБ|ГБ)/.test(await textOf(".list .server")) || !(await textOf(".list .server")).includes("по кэшу")) {
@@ -1205,21 +1202,16 @@ export async function run() {
     await screenshot("large-mail");
 
     // A folder with its subfolders, and the folder alone.
-    await d.clear(box);
-    await d.type(box, "больше:1М в:Работа/*\uE007");
+    await searchFor("в:Работа/*");
     await rowBySubject(subj, 10000);
-    await d.clear(box);
-    await d.type(box, "больше:1М в:Работа\uE007");
-    await d.until("the folder alone", async () => {
-      const value = await d.exec("return document.querySelector('.unibar-search .search input').value");
-      return value.trim() === "больше:1М в:Работа" && !(await textOf(".list .viewport")).includes(subj);
-    }, 10000);
+    if ((await conds()) !== "больше 1 МБ; Папка: Работа и подпапки") throw new Error(`условия: «${await conds()}»`);
+    await searchFor("в:Работа");
+    await d.until("the folder alone", async () => (await conds()) === "больше 1 МБ; Папка: Работа" && !(await textOf(".list .viewport")).includes(subj), 10000);
 
     // Nothing of this step stays for the next ones: the threshold, the letter, the recent searches.
     const settings = await invoke("settings_get");
     await invoke("settings_set", { settings: { ...settings, large_mb: 25 } });
-    await d.clear(box);
-    await d.type(box, "\uE00C");
+    await endSearch();
     await d.exec("localStorage.removeItem('depesha.search.recent')");
     helper("delete", "Работа.Проекты", subj);
     await openFolder("Проекты");

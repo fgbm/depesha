@@ -1,7 +1,7 @@
 // Section "send" of the run (see e2e/shard.mjs for the split into parts).
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { profile, d, helper, screenshot, step, injectFailure, rowBySubject, openBySubject, openFolder, viewOption, textOf, setInput, altKey, invoke, idOf, press, newMessage, composeClosed, section, stamp, subject } from "../kit.mjs";
+import { profile, d, helper, screenshot, step, injectFailure, rowBySubject, openBySubject, openFolder, viewOption, textOf, setInput, altKey, invoke, idOf, press, newMessage, composeClosed, section, stamp, subject, endSearch, searchFor } from "../kit.mjs";
 
 export async function run() {
   section("send");
@@ -210,18 +210,47 @@ export async function run() {
   });
 
   await step("6.4.2", "поиск по тексту открытых писем, по-русски", async () => {
-    const box = await d.find(".unibar-search .search input");
-    await d.clear(box);
-    await d.click(box);
-    await d.type(box, "пятниц");
+    await searchFor("пятниц");
     injectFailure("6.4.2");
     await d.until("search results", async () => {
       const t = await textOf(".list");
       return t.includes("Счёт за октябрь") && t.includes("Счёт на оплату");
     }, 10000);
     await screenshot("search");
-    await d.type(box, "\uE00C");
+    await endSearch();
   }, { retry: true });
+
+  await step("6.4.3", "меню поиска: набор не трогает список и письмо, Enter ставит курсор на первое найденное, условие выбирается с клавиатуры, Esc возвращает к письму", async () => {
+    await d.button("Входящие");
+    await openBySubject("Счёт за октябрь");
+    const title = async () => (await textOf(".list h2")).trim();
+    const subjectShown = async () => (await textOf(".reader h1").catch(() => "")).trim();
+    await press("/");
+    await d.until("menu", async () => (await d.findAll(".suggest [data-chip]")).length === 7);
+    const box = await d.find(".unibar-search .search input");
+    await d.type(box, "оплату");
+    await d.until("letters in the menu", async () => (await textOf(".suggest")).includes("Счёт на оплату"), 10000);
+    if ((await title()) !== "Входящие" || !(await subjectShown()).includes("Счёт за октябрь")) throw new Error("набор сменил список или закрыл письмо");
+    await screenshot("search-suggestions");
+    await d.pressKey("\uE007");
+    await d.until("search view", async () => (await title()) === "Поиск");
+    await d.until("keyboard on the first row", () => d.exec("return document.activeElement === document.querySelector('.list .row')"));
+    if (await subjectShown()) throw new Error("письмо открылось само");
+    // From the keyboard alone: the first button of the menu, its choice, a sender typed there.
+    await press("/");
+    await d.until("menu again", async () => (await d.findAll(".suggest [data-chip]")).length === 7);
+    await d.pressKey("\uE015");
+    await d.pressKey("\uE007");
+    await d.until("choice", () => d.exec("return document.activeElement?.closest('.picker') !== null"));
+    await screenshot("search-from");
+    await d.type(await d.find(".suggest .picker input"), "example.org\uE007");
+    await d.until("condition over the results", async () => (await d.findAll(".chips[data-place='bar'] .cond.on [data-chip='from']")).length === 1);
+    await screenshot("search-conditions");
+    await d.pressKey("\uE00C");
+    await d.until("back to the folder", async () => (await title()) === "Входящие");
+    await d.until("back to the letter", async () => (await subjectShown()).includes("Счёт за октябрь"));
+    await d.exec("localStorage.removeItem('depesha.search.recent')");
+  });
 
   await step("3.7", "флаг, поставленный другим клиентом, виден", async () => {
     await d.button("Входящие");
