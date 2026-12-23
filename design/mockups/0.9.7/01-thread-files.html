@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<title>0.9.7 — файлы цепочки и адрес контакта</title>
+<style>:root{--foreground:#222;--muted-foreground:#666}body{font:14px system-ui;margin:16px auto;max-width:1000px;padding:0 16px}</style>
+<style>
+ .w{--p:#f6f8fb;--p2:#edf1f6;--i:#141a23;--m:#5a6473;--l:#dce2ea;--s:#d7e3f2;--a:#1c4f8f;color:var(--foreground)}
+ .q{margin:0 0 22px}.q h3{font-size:14px;margin:0 0 8px;font-weight:650}
+ .g{display:grid;grid-template-columns:repeat(auto-fit,minmax(290px,1fr));gap:14px}
+ .v{display:flex;flex-direction:column;gap:6px}
+ .v>label{font-size:13px;display:flex;gap:7px;align-items:baseline;cursor:pointer}
+ .n{font-size:12px;color:var(--muted-foreground);margin:0}
+ .f{background:var(--p2);color:var(--i);border:1px solid var(--l);border-radius:8px;padding:10px;font-size:12.5px;height:330px;box-sizing:border-box;overflow:hidden;position:relative}
+ .f.s{height:210px}
+ .sub{font-size:15px;font-weight:650;margin-bottom:8px}
+ .box{background:var(--p);border:1px solid var(--l);border-radius:7px}
+ .r{display:flex;gap:7px;align-items:center;padding:7px 9px;border-bottom:1px solid var(--l)}
+ .r:last-child{border-bottom:0}
+ .r .t{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--m)}
+ .mu{color:var(--m)}
+ .av{width:22px;height:22px;border-radius:50%;background:#7a5ea8;color:#fff;font-size:10px;font-weight:700;display:inline-flex;align-items:center;justify-content:center;flex:none}
+ .av.g2{background:#2d7d6b}
+ .cs{display:flex;flex-wrap:wrap;gap:5px;padding:4px 9px 7px}
+ .f button{font:inherit;color:var(--a);background:var(--p);border:1px solid var(--l);border-radius:6px;padding:4px 8px;cursor:pointer;height:auto;min-height:0;box-shadow:none}
+ .f button.on{border-color:var(--a);box-shadow:inset 0 0 0 1px var(--a);background:var(--s)}
+ .f button.pr{background:var(--a);color:#fff}
+ .vw{margin:0 9px 9px;border:1px solid var(--l);border-radius:6px;background:#fff}
+ .vh{display:flex;gap:8px;padding:5px 8px;border-bottom:1px solid var(--l);font-size:12px}
+ .vh span:first-child{flex:1;font-weight:600}
+ .pg{padding:10px 14px}.pg i{display:block;height:6px;border-radius:3px;background:#dfe4ea;margin:0 0 7px}
+ .ad{display:flex;align-items:center;gap:8px;padding:5px 7px;border-radius:5px;width:100%;box-sizing:border-box}
+ .f button.ad{border:0;background:none;color:var(--i);text-align:left}
+ .f button.ad:hover,.f button.ad:focus-visible{background:var(--s)}
+ .ad b{font-weight:400;flex:1}
+ .toast{position:absolute;left:50%;bottom:10px;transform:translateX(-50%);background:#17222e;color:#fff;border-radius:7px;padding:6px 12px;font-size:12px;white-space:nowrap}
+ .toast[hidden]{display:none}
+ .h5{font-size:11px;color:var(--m);margin:10px 7px 3px}
+</style>
+<div class="w">
+<section class="q"><h3>1. Где открывается файл письма из цепочки (имена файлов нажимаются)</h3><div class="g">
+ <div class="v"><label><input type="radio" name="q1" value="1А"><span><b>1А.</b> Внутри письма, цепочка остаётся вокруг</span></label>
+  <div class="f"><div class="sub">Договор на поставку</div><div class="box">
+   <div class="r"><span class="av">ИП</span><b>Ирина П.</b><span class="t">Высылаю договор и смету…</span></div>
+   <div class="cs" data-c="a"><button type="button" class="on">📎 Договор.pdf</button><button type="button">📎 Смета.xlsx</button></div>
+   <div class="vw" data-w="a"><div class="vh"><span>Договор.pdf</span><span class="mu">‹ 1/2 › ⤓ ✕</span></div><div class="pg" style="height:78px;overflow:hidden"><i style="width:55%"></i><i></i><i></i><i style="width:80%"></i><i></i></div></div>
+   <div class="r"><span class="av g2">ОК</span><b>Олег К.</b><span class="t">Есть правки по п. 4…</span>📎</div>
+   <div class="r"><span class="av">ИП</span><b>Ирина П.</b><span class="t">Приняли, новая версия…</span>📎</div></div></div>
+  <p class="n">Видно соседние письма, но документу тесно, прокрутка в прокрутке.</p></div>
+ <div class="v"><label><input type="radio" name="q1" value="1Б" checked><span><b>1Б.</b> На всю читалку, как у открытого письма сейчас <b>(советую)</b></span></label>
+  <div class="f"><div class="sub">Договор на поставку</div>
+   <div style="display:flex;gap:7px;align-items:center;padding:0 9px 5px"><span class="av">ИП</span><b>Ирина П.</b><span class="mu">12 дек, 10:14</span></div>
+   <div class="cs" data-c="b"><button type="button" class="on">📎 Договор.pdf</button><button type="button">📎 Смета.xlsx</button></div>
+   <div class="vw" data-w="b"><div class="vh"><span>Договор.pdf</span><span class="mu">‹ 1/2 › ⤓ ✕</span></div><div class="pg" style="height:172px;overflow:hidden"><i style="width:55%"></i><i></i><i></i><i style="width:80%"></i><i></i><i></i><i style="width:65%"></i><i></i><i></i><i style="width:40%"></i><i></i><i></i><i></i></div></div></div>
+  <p class="n">←/→ по файлам письма. Esc возвращает в то же место цепочки, письмо остаётся раскрытым.</p></div>
+</div></section>
+<section class="q"><h3>2. Все файлы цепочки одним списком под темой</h3><div class="g">
+ <div class="v"><label><input type="radio" name="q2" value="2А" checked><span><b>2А.</b> Кнопка «Файлы цепочки» <b>(советую)</b></span></label>
+  <div class="f s"><div style="display:flex;align-items:center;gap:8px;margin-bottom:6px"><span class="sub" style="margin:0">Договор на поставку</span><button type="button" class="on">📎 Файлы цепочки · 4 ⌄</button></div>
+   <div class="box" style="box-shadow:0 8px 20px rgb(0 0 0/14%)">
+   <div class="r" style="background:var(--s)">📎 <span>Договор_v2.pdf</span><span class="t" style="text-align:right">Ирина П. · сегодня</span></div>
+   <div class="r">📎 <span>Правки.docx</span><span class="t" style="text-align:right">Олег К. · вчера</span></div>
+   <div class="r">📎 <span>Договор.pdf</span><span class="t" style="text-align:right">Ирина П. · 12 дек</span></div>
+   <div class="r">📎 <span>Смета.xlsx</span><span class="t" style="text-align:right">Ирина П. · 12 дек</span></div></div></div>
+  <p class="n">Письма раскрывать не надо: ↑/↓, Enter открывает, свежие сверху.</p></div>
+ <div class="v"><label><input type="radio" name="q2" value="2Б"><span><b>2Б.</b> Без списка, только скрепка у свёрнутых писем</span></label>
+  <div class="f s"><div class="sub">Договор на поставку</div><div class="box">
+   <div class="r"><span class="av">ИП</span><b>Ирина П.</b><span class="t">Высылаю договор и смету…</span>📎<span class="mu">12 дек</span></div>
+   <div class="r"><span class="av g2">ОК</span><b>Олег К.</b><span class="t">Есть правки по п. 4…</span>📎<span class="mu">вчера</span></div>
+   <div class="r"><span class="av g2">ОК</span><b>Олег К.</b><span class="t">И ещё вопрос по срокам</span><span class="mu">вчера</span></div>
+   <div class="r"><span class="av">ИП</span><b>Ирина П.</b><span class="t">Приняли, новая версия…</span>📎<span class="mu">10:02</span></div></div></div>
+  <p class="n">Сначала найти письмо, раскрыть, потом файл. Скрепку добавим и при 2А.</p></div>
+</div></section>
+<section class="q"><h3>3. Скопировать адрес в карточке контакта (нажми, проверь)</h3><div class="g">
+ <div class="v"><label><input type="radio" name="q3" value="3А" checked><span><b>3А.</b> Нажатие на сам адрес <b>(советую)</b></span></label>
+  <div class="f s"><div style="display:flex;gap:9px;align-items:center"><span class="av" style="width:32px;height:32px">ИП</span><div><b>Ирина Петрова</b><div class="mu">irina@example.com · 48 писем</div></div></div>
+   <div style="margin:9px 0 0"><button type="button" class="pr">Все письма</button> <button type="button">Написать</button></div>
+   <div class="h5">Адреса</div><button type="button" class="ad" data-t="ta"><span>◉</span><b>irina@example.com</b><span class="mu">основной</span><span>⧉</span></button><button type="button" class="ad" data-t="ta"><span>○</span><b>petrova@example.org</b><span class="mu">6 писем</span><span>⧉</span></button>
+   <div class="toast" id="ta" role="status" hidden>Адрес скопирован</div></div>
+  <p class="n">Работает для каждого адреса. Enter на строке адреса и Ctrl+C в списке контактов делают то же.</p></div>
+ <div class="v"><label><input type="radio" name="q3" value="3Б"><span><b>3Б.</b> Отдельная кнопка вверху</span></label>
+  <div class="f s"><div style="display:flex;gap:9px;align-items:center"><span class="av" style="width:32px;height:32px">ИП</span><div><b>Ирина Петрова</b><div class="mu">irina@example.com · 48 писем</div></div></div>
+   <div style="margin:9px 0 0"><button type="button" class="pr">Все письма</button> <button type="button">Написать</button> <button type="button" data-t="tb">Скопировать адрес</button></div>
+   <div class="h5">Адреса</div><div class="ad"><span>◉</span><b>irina@example.com</b><span class="mu">основной</span></div><div class="ad"><span>○</span><b>petrova@example.org</b><span class="mu">6 писем</span></div>
+   <div class="toast" id="tb" role="status" hidden>Адрес скопирован</div></div>
+  <p class="n">Заметнее, но копирует только основной адрес.</p></div>
+</div></section>
+</div>
+<script>
+(function(){
+ document.querySelectorAll("[data-c]").forEach(function(c){var w=document.querySelector('[data-w="'+c.dataset.c+'"]');
+  c.querySelectorAll("button").forEach(function(b,i){b.addEventListener("click",function(){c.querySelectorAll("button").forEach(function(x){x.classList.toggle("on",x===b)});
+   w.querySelector(".vh span").textContent=b.textContent.replace("📎 ","");w.querySelector(".vh .mu").textContent="‹ "+(i+1)+"/2 › ⤓ ✕"})})});
+ var tm={};document.querySelectorAll("[data-t]").forEach(function(b){b.addEventListener("click",function(){var t=document.getElementById(b.dataset.t);t.hidden=false;clearTimeout(tm[t.id]);tm[t.id]=setTimeout(function(){t.hidden=true},1800)})});
+})();
+</script>
+</html>
