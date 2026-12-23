@@ -18,6 +18,16 @@ interface MergeDialog {
   after?: (merged: Person) => void;
 }
 
+/** A refused clipboard is reported, not swallowed. */
+export async function copyAddress(address: string): Promise<void> {
+  try {
+    await navigator.clipboard.writeText(address);
+    app.ui.toast(t("person.copied"));
+  } catch (e) {
+    app.ui.fail(e);
+  }
+}
+
 class PeopleOps {
   /** The merge dialog; null when none is open. */
   dialog = $state<MergeDialog | null>(null);

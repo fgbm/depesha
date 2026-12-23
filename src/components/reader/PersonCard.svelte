@@ -17,11 +17,12 @@
   import { allMailQuery, blankPerson, type Person } from "../../lib/people";
   import { duplicateIn } from "../../lib/peopleMerge";
   import { peopleBook } from "../../lib/peopleBook.svelte";
-  import { peopleOps } from "../../lib/peopleOps.svelte";
+  import { copyAddress, peopleOps } from "../../lib/peopleOps.svelte";
   import type { BodyFormat, MessageRow, ViewRule } from "../../lib/types";
   import Trash2 from "@lucide/svelte/icons/trash-2";
   import EyeOff from "@lucide/svelte/icons/eye-off";
   import Check from "@lucide/svelte/icons/check";
+  import Copy from "@lucide/svelte/icons/copy";
 
   let {
     email,
@@ -118,12 +119,7 @@
 
   /** The short card of the compose window copies the address instead of writing to it. */
   async function copy() {
-    try {
-      await navigator.clipboard.writeText(email);
-      app.ui.toast(t("person.copied"));
-    } catch {
-      /* the clipboard is closed to the page: nothing to say */
-    }
+    await copyAddress(email);
     onClose?.();
   }
 
@@ -397,10 +393,11 @@
     <h5>{t("people.addresses")}</h5>
     {#each addresses as a (a.email.toLowerCase())}
       <div class="addr" data-address={a.email}>
-        <button class="line" role="menuitem" data-r={`a:${a.email.toLowerCase()}`}>
+        <button class="line" role="menuitem" data-r={`a:${a.email.toLowerCase()}`} onclick={() => copyAddress(a.email)} title={t("person.copy")}>
           <span class="radio" class:on={a.primary} aria-hidden="true"></span>
           <span class="em">{a.email}</span>
           <span class="m">{a.primary ? t("people.primary") : a.uses ? tn("people.letters", a.uses) : ""}</span>
+          <span class="cp" aria-hidden="true"><Copy size={13} /></span>
         </button>
         {#if !a.primary}
           <button class="mini" onclick={() => makePrimary(a.email)} title={t("people.makePrimary")} aria-label={t("people.makePrimary")}><Check size={13} /></button>
@@ -627,6 +624,12 @@
     font-size: 11.5px;
     color: var(--muted);
     white-space: nowrap;
+  }
+
+  .cp {
+    flex: none;
+    display: inline-flex;
+    color: var(--muted);
   }
 
   .mini {

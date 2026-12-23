@@ -13,7 +13,7 @@
   import { blankPerson, filterPeople, formatMark, matchPerson, type PeopleFilter, type Person } from "../../lib/people";
   import { personKey } from "../../lib/peopleMerge";
   import { peopleBook } from "../../lib/peopleBook.svelte";
-  import { peopleOps } from "../../lib/peopleOps.svelte";
+  import { copyAddress, peopleOps } from "../../lib/peopleOps.svelte";
   import { allMailQuery } from "../../lib/people";
   import { tick, untrack } from "svelte";
   import PersonCard from "../reader/PersonCard.svelte";
@@ -150,9 +150,15 @@
     return null;
   }
 
+  /** Ctrl+C is the list's only while no text is selected: a selection is the browser's to copy. */
+  function copyAction(e: KeyboardEvent): (() => void) | null {
+    if (pressName(e) !== "Mod+c" || !current || window.getSelection()?.toString()) return null;
+    const { email } = current;
+    return () => void copyAddress(email);
+  }
+
   function onListKey(e: KeyboardEvent) {
-    if (e.ctrlKey || e.metaKey || e.altKey) return;
-    const act = listAction(e);
+    const act = copyAction(e) ?? (e.ctrlKey || e.metaKey || e.altKey ? null : listAction(e));
     if (!act) return;
     e.preventDefault();
     e.stopPropagation();

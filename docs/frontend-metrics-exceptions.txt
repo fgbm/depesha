@@ -131,3 +131,5 @@ function	plugins/calendar/map.test.ts::event	18	поля link и description в�
 function	plugins/calendar/remind.ts::followReminders	10	напоминание о встрече со ссылкой на звонок предлагает «Подключиться» вместо «Открыть», и «Подключиться» системного уведомления спрашивает о ссылке через тот же openLink (0.9.0, 4.1 А)
 function	plugins/calendar/remind.test.ts::follow	15	фикстура контекста ловит openLink: «Подключиться» напоминания и уведомления открывает ссылку звонка после вопроса (0.9.0, 4.1 А)
 function	src/lib/markdown/markdownEditor.ts::fieldOf	40	кнопки отмены и повтора используют историю редактора Markdown и возвращают ему фокус (#207)
+component	src/components/reader/PersonCard.svelte	777	нажатие на строку адреса копирует его: onclick и подсказка у строки, значок копирования и его стиль (0.9.7, 3А)
+component	src/components/people/PeopleView.svelte	584	Ctrl+C в списке контактов копирует основной адрес: copyAction отдельно от listAction, потому что остальные клавиши списка с Ctrl не работают (0.9.7, 3А)

@@ -602,3 +602,100 @@ describe("the book on the channel", () => {
     expect(document.activeElement).toBe(first.querySelector("input[type=search]"));
   });
 });
+
+/** jsdom has no clipboard: a stub stands in for it through one `describe`. */
+function stubClipboard() {
+  const write = vi.fn<(text: string) => Promise<void>>();
+  let original: PropertyDescriptor | undefined;
+
+  beforeEach(() => {
+    original = Object.getOwnPropertyDescriptor(navigator, "clipboard");
+    write.mockReset().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText: write } });
+    app.ui.toasts = [];
+  });
+
+  afterEach(() => {
+    if (original) Object.defineProperty(navigator, "clipboard", original);
+    else delete (navigator as { clipboard?: unknown }).clipboard;
+    window.getSelection()?.removeAllRanges();
+    vi.restoreAllMocks();
+  });
+
+  return write;
+}
+
+const settle = () => new Promise((done) => setTimeout(done));
+const said = () => app.ui.toasts.map((t) => t.text);
+
+describe("copying an address from the card", () => {
+  const write = stubClipboard();
+
+  it("copies the address of the pressed row and keeps the focus there (0.9.7, 3А)", async () => {
+    await book([olga()]);
+    const onClose = vi.fn();
+    const root = show(PersonCard, { email: "olga@example.org", name: "", onAllMail: () => {}, inBook: true, onClose });
+    const second = rowOf(root, "a:o.smirnova@example.com");
+    expect(second.title).toBe("Скопировать адрес");
+    expect(second.querySelector(".cp[aria-hidden='true'] svg")).not.toBeNull();
+    second.focus();
+    second.click();
+    await settle();
+    expect(write.mock.calls).toEqual([["o.smirnova@example.com"]]);
+    expect(said()).toEqual(["Адрес скопирован"]);
+    expect(onClose).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(second);
+  });
+
+  it("keeps the short card copying its address and closing", async () => {
+    await book([olga()]);
+    const onClose = vi.fn();
+    const root = show(PersonCard, { email: "olga@example.org", name: "", onAllMail: () => {}, short: true, onClose });
+    rowOf(root, "write").click();
+    await settle();
+    expect(write.mock.calls).toEqual([["olga@example.org"]]);
+    expect(said()).toEqual(["Адрес скопирован"]);
+    expect(onClose).toHaveBeenCalled();
+  });
+
+  it("reports a refused clipboard", async () => {
+    await book([olga()]);
+    const refused = new Error("refused");
+    write.mockRejectedValue(refused);
+    const fail = vi.spyOn(app.ui, "fail").mockImplementation(() => {});
+    const root = show(PersonCard, { email: "olga@example.org", name: "", onAllMail: () => {}, inBook: true });
+    rowOf(root, "a:olga@example.org").click();
+    await settle();
+    expect(fail).toHaveBeenCalledWith(refused);
+    expect(said()).toEqual([]);
+  });
+});
+
+describe("copying an address from the list of contacts", () => {
+  const write = stubClipboard();
+
+  it("copies the primary address of the contact under the cursor with Ctrl+C, on any layout", async () => {
+    await book([ivan(), olga()]);
+    const root = show(PeopleView);
+    const list = root.querySelector<HTMLElement>("[role=listbox]")!;
+    press(list, "ArrowDown");
+    const latin = press(list, "c", { ctrlKey: true });
+    expect(latin.defaultPrevented).toBe(true);
+    press(list, "с", { ctrlKey: true, code: "KeyC" });
+    await settle();
+    expect(write.mock.calls).toEqual([["olga@example.org"], ["olga@example.org"]]);
+    expect(said()).toContain("Адрес скопирован");
+  });
+
+  it("leaves Ctrl+C to the browser over selected text and in the search field", async () => {
+    await book([olga()]);
+    const root = show(PeopleView);
+    const search = root.querySelector<HTMLInputElement>("input[type=search]")!;
+    expect(press(search, "c", { ctrlKey: true }).defaultPrevented).toBe(false);
+    const list = root.querySelector<HTMLElement>("[role=listbox]")!;
+    window.getSelection()!.selectAllChildren(list);
+    expect(press(list, "c", { ctrlKey: true }).defaultPrevented).toBe(false);
+    await settle();
+    expect(write).not.toHaveBeenCalled();
+  });
+});
