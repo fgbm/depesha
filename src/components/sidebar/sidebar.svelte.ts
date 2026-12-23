@@ -4,6 +4,7 @@
 // the layout are); the mail itself stays in `app.*`, the only entry to app state.
 
 import type { Component } from "svelte";
+import { splitQuery } from "../../lib/searchQuery";
 import Inbox from "@lucide/svelte/icons/inbox";
 import Send from "@lucide/svelte/icons/send";
 import FilePen from "@lucide/svelte/icons/file-pen";
@@ -43,6 +44,12 @@ const ROLE_ICON: Record<FolderRole, Component> = {
 /** The folder's icon: by its role, the plain folder for the rest. */
 export function roleIcon(role: FolderRole | null): Component {
   return role ? ROLE_ICON[role] : Folder;
+}
+
+/** The label a search asks for, when it asks for nothing else. */
+function labelOf(text: string): string | null {
+  const { words, conds } = splitQuery(text);
+  return !words && conds.length === 1 && conds[0].key === "label" ? conds[0].value : null;
 }
 
 class SidebarUi {
@@ -123,7 +130,8 @@ class SidebarUi {
     if (c.kind === "unified" && v.kind === "unified")
       return c.role === v.role && !!c.unread === !!v.unread && !!c.flagged === !!v.flagged;
     if (c.kind === "folder" && v.kind === "folder") return c.account_id === v.account_id && c.folder === v.folder;
-    if (c.kind === "search" && v.kind === "search") return c.text === v.text;
+    // A label's search keeps the operator of the language it was started in.
+    if (c.kind === "search" && v.kind === "search") return c.text === v.text || (labelOf(c.text) !== null && labelOf(c.text) === labelOf(v.text));
     if (c.kind === "plugin" && v.kind === "plugin") return c.id === v.id;
     if (c.kind === "page" && v.kind === "page") return c.id === v.id;
     return true;

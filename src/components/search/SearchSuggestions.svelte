@@ -39,6 +39,8 @@
     enter?: boolean;
     /** Lit first: Enter must take what the user typed, not a longer or shorter name above it. */
     exact?: boolean;
+    /** The server's name of a folder shown by its role. */
+    server?: string;
     pick: () => void;
   }
 
@@ -46,33 +48,67 @@
   const optionId = (i: number) => `${uid}-option-${i}`;
   const PICKED: CondKey[] = ["from", "to", "subject", "folder", "account", "label"];
 
+  // "is:" and "has:" name a flag, not a value to complete.
+  const FLAGS: Partial<Record<CondKey, CondKey[]>> = { files: ["files"], unread: ["unread", "flagged", "important"] };
+
   const context = $derived(condContext());
   const query = $derived(addTyped(current, field));
 
+  function flagOptions(keys: CondKey[], value: string) {
+    const want = value.toLowerCase();
+    return keys
+      .map((key) => ({ key, token: condToken(key, "", context.lang), title: t(`search.cond.${key}`), detail: "" }))
+      .filter((o) =>
+        [o.title, ...(["ru", "en"] as const).map((lang) => splitQuery(condToken(o.key, "", lang)).conds[0].value)].some((said) => said.toLowerCase().startsWith(want)),
+      );
+  }
+
+  function options(value: string, key: CondKey): { token: string; title: string; detail: string; server?: string }[] {
+    const flags = FLAGS[key];
+    if (flags) return flagOptions(flags, value);
+    if (PICKED.includes(key)) return condOptions(key, value.replace(/\/\*$/, ""), context);
+    return completions(field, context)
+      .filter((c) => c.kind === "year" || c.kind === "size")
+      .map((c) => ({ token: c.token, title: c.token, detail: c.detail }));
+  }
+
+  /** The values of the operator being typed, none for one still to be finished by hand; null for any other word. */
   function valueRows(): Row[] | null {
     const last = lastToken(field);
     const typed = typedOperator(last.token);
     if (!typed) return null;
-    const found = PICKED.includes(typed.key)
-      ? condOptions(typed.key, typed.value.replace(/\/\*$/, ""), context)
-      : completions(field, context)
-          .filter((c) => c.kind === "year" || c.kind === "size")
-          .map((c) => ({ token: c.token, title: c.token, detail: c.detail }));
+    const found = options(typed.value, typed.key);
     // A finished value with nothing to offer is searched like any text.
-    if (!found.length) return typed.value ? null : [];
+    if (!found.length) return typed.value && (FLAGS[typed.key] || splitQuery(last.token).conds.length) ? null : [];
     const head = field.slice(0, last.start);
     const words = splitQuery(head).words;
+    const want = typed.value.toLowerCase();
     return found.map((o) => ({
       key: `value:${o.token}`,
       group: "",
       title: o.title,
       detail: o.detail,
-      exact: splitQuery(o.token).conds[0].value.toLowerCase() === typed.value.toLowerCase(),
+      server: o.server,
+      exact: [splitQuery(o.token).conds[0].value, o.title].some((said) => said.toLowerCase() === want),
       pick: () => oncond(addTyped(current, head + o.token), words && `${words} `),
     }));
   }
 
+  /** How to write the value of the operator being typed. */
+  function format(): string {
+    const { token } = lastToken(field);
+    const { key } = typedOperator(token)!;
+    const name = token.slice(0, token.indexOf(":")).toLowerCase();
+    if (key === "size") return t("suggest.sizeFormat");
+    if (key === "when") {
+      if (["year", "год"].includes(name)) return t("suggest.yearFormat");
+      return t(["older", "старше", "newer", "новее", "моложе"].includes(name) ? "suggest.ageFormat" : "suggest.dateFormat");
+    }
+    return t(`search.pick.${key === "from" || key === "to" ? "contact" : (key as "subject" | "folder" | "account" | "label")}`);
+  }
+
   const values = $derived(valueRows());
+  const hint = $derived(values && !values.length ? format() : "");
 
   let found = $state.raw<{ query: string; letters: MessageRow[] }>({ query: "", letters: [] });
   const wanted = $derived(values ? "" : query);
@@ -171,7 +207,7 @@
   const active = $derived(Math.max(0, rows.findIndex((r) => (chosen ? r.key === chosen : r.exact))));
 
   export function count(): number {
-    return rows.length;
+    return rows.length || (hint ? 1 : 0);
   }
 
   export function lit(): string | undefined {
@@ -185,9 +221,10 @@
     document.getElementById(optionId(next))?.scrollIntoView?.({ block: "nearest" });
   }
 
+  /** True when Enter is ours: a row is taken, or an operator is still to be finished. */
   export function enter(): boolean {
     rows[active]?.pick();
-    return rows.length > 0;
+    return count() > 0;
   }
 
   /** Completes the operator, or takes the value: false when Tab is not ours. */
@@ -212,6 +249,7 @@
           role="option"
           aria-selected={i === active}
           tabindex="-1"
+          title={r.server}
           onpointerdown={(e) => e.preventDefault()}
           onpointermove={() => (chosen = r.key)}
           onclick={r.pick}
@@ -224,9 +262,16 @@
       {/each}
     </div>
   {/each}
+  {#if hint}<div class="hint" role="option" aria-selected="false" aria-disabled="true">{hint}</div>{/if}
 </div>
 
 <style>
+  .hint {
+    padding: 6px 10px;
+    color: var(--muted);
+    font-size: 13px;
+  }
+
   .head {
     padding: 6px 10px 2px;
     font-size: 12px;

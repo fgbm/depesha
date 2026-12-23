@@ -21,6 +21,8 @@
   const optionId = (i: number) => `${uid}-option-${i}`;
 
   let text = $state("");
+  /** The text as the box itself last set it: untouched, whatever its trailing space. */
+  let put = $state("");
   let open = $state(false);
   let root = $state<HTMLDivElement | null>(null);
   let chips = $state<ReturnType<typeof SearchChips> | null>(null);
@@ -28,7 +30,7 @@
 
   const searching = $derived(app.list.view.kind === "search");
   const current = $derived(app.list.view.kind === "search" ? app.list.view.text : "");
-  const dirty = $derived(!!text.trim() && text.trim().replace(/\s+/g, " ") !== splitQuery(current).words);
+  const dirty = $derived(!!text.trim() && text !== put && text.replace(/\s+/g, " ").trimStart() !== splitQuery(current).words);
   const query = $derived(addTyped(current, text));
   const shown = $derived(open && (!dirty || (typed?.count() ?? 0) > 0));
 
@@ -48,6 +50,7 @@
     const words = view.kind === "search" ? splitQuery(view.text).words : "";
     const held = untrack(() => splitQuery(text));
     if (held.conds.length || held.words !== words) text = words;
+    put = untrack(() => text);
   });
 
   function edit(value: string, caret: number, deleting = false) {
@@ -68,7 +71,7 @@
     // Before closing: a choice that held the focus would give it back later and open the menu again.
     input?.focus();
     open = false;
-    text = words;
+    text = put = words;
     // Svelte skips a value equal to the last one it rendered, as after an operator pasted whole.
     if (input) input.value = words;
     if (!next.trim()) return void app.selection.leaveSearch();
@@ -81,7 +84,7 @@
   async function search(q: string): Promise<boolean> {
     recentSearches.remember(q);
     open = false;
-    text = splitQuery(q).words;
+    text = put = splitQuery(q).words;
     const read = app.selection.setView({ kind: "search", text: q });
     const view = app.list.view;
     await read;
@@ -92,13 +95,19 @@
   function focusFirst() {
     const first = app.list.placed()[0];
     if (!first) return;
-    app.selection.anchor = first.m.id;
+    app.selection.point(first.m.id);
     layout.showList();
     arrivals.focus = first.m.id;
   }
 
   async function run(q: string) {
-    if (!q.trim()) return;
+    if (!q.trim()) {
+      // An emptied search is left; the app's keys need the focus out of the box.
+      if (!searching) return;
+      open = false;
+      input?.blur();
+      return app.selection.leaveSearch();
+    }
     // The focus or the typing of the user is not taken from them.
     if ((await search(q.trim())) && !open && document.activeElement === input) focusFirst();
   }
@@ -116,7 +125,7 @@
       open = false;
       void app.selection.leaveSearch();
     } else {
-      text = "";
+      text = put = "";
       input?.focus();
     }
   }
@@ -163,12 +172,27 @@
     // Not stopped: the app takes the focus out of the box.
     open = false;
     if (searching) void app.selection.leaveSearch();
-    else text = "";
+    else text = put = "";
+  }
+
+  /** Escape from a button or a row of the menu; an open choice keeps its own to itself. */
+  function onInsideKey(e: KeyboardEvent) {
+    if (e.key !== "Escape" || e.defaultPrevented || !shown) return;
+    e.preventDefault();
+    e.stopPropagation();
+    input?.focus();
+    open = false;
+  }
+
+  /** Delete or Backspace on a lit button that holds a condition takes it off. */
+  function drop(e: KeyboardEvent) {
+    if (shown && !dirty && active >= 0 && active < MENU_CHIPS && chips?.remove(active)) e.preventDefault();
   }
 
   function onKey(e: KeyboardEvent) {
     if (e.isComposing || e.ctrlKey || e.metaKey || e.altKey) return;
     if (e.key === "Escape") escape(e);
+    else if (e.key === "Delete" || e.key === "Backspace") drop(e);
     else if (e.key === "Enter") {
       e.preventDefault();
       enter();
@@ -191,7 +215,8 @@
   }
 </script>
 
-<div class="search" bind:this={root} onfocusout={onFocusOut}>
+<!-- svelte-ignore a11y_no_static_element_interactions -->
+<div class="search" bind:this={root} onfocusout={onFocusOut} onkeydown={onInsideKey}>
   <input
     class="input"
     placeholder={t("search.placeholder")}

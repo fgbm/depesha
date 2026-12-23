@@ -29,6 +29,8 @@ export interface CondOption {
   token: string;
   title: string;
   detail: string;
+  /** The server's name of a folder shown by its role. */
+  server?: string;
   /** The typed filter itself, not something found by it. */
   literal?: boolean;
 }
@@ -386,7 +388,7 @@ export function condOptions(key: CondKey, filter: string, ctx: CondContext): Con
       return list(op, typed, ctx).map((c) => {
         const value = splitQuery(c.token).conds[0].value;
         const title = key === "folder" ? folderName(value.replace(/(?<=.)\/\*$/, ""), ctx) : value;
-        return { token: c.token, title, detail: c.detail };
+        return { token: c.token, title, detail: c.detail, server: c.title };
       });
     }
     default:

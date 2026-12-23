@@ -8,7 +8,8 @@
   import { slide } from "svelte/transition";
   import Tag from "@lucide/svelte/icons/tag";
   import { app, type View } from "../../lib/store.svelte";
-  import { t } from "../../lib/i18n.svelte";
+  import { i18n, t } from "../../lib/i18n.svelte";
+  import { condToken } from "../../lib/searchQuery";
   import { roleLabel } from "../../lib/format";
   import { favourites, splitPath, type Favourite } from "../../lib/favourites.svelte";
   import type { AccountView } from "../../lib/types";
@@ -30,7 +31,7 @@
   const gone = $derived(!isLabel && sidebarUi.listed(account) && !found?.selectable);
   const Icon = $derived(isLabel ? Tag : roleIcon(found?.role ?? null));
   const v = $derived(
-    (isLabel ? { kind: "search", text: `метка:${fav.name}` } : { kind: "folder", account_id: account.id, folder: fav.name }) as View,
+    (isLabel ? { kind: "search", text: condToken("label", fav.name, i18n.lang) } : { kind: "folder", account_id: account.id, folder: fav.name }) as View,
   );
   const where = $derived(splitPath(found?.display_name ?? fav.display, found?.delimiter ?? fav.delimiter));
   const labelColor = $derived(labels.of(account.id).find((l) => l.name === fav.name)?.color ?? "");

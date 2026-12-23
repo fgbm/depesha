@@ -163,12 +163,34 @@ describe("the conditions over the results", () => {
     expect(onchange).toHaveBeenCalledWith("до:2025-02-01 договор");
   });
 
-  it("replace every condition of a key by a new value", async () => {
+  it("replace only the condition of the button, in its place", async () => {
     draw("bar", "после:2025-01-01 до:2025-02-01 договор");
     click(main()[1]);
     await frame();
     key("Enter");
-    expect(onchange).toHaveBeenCalledWith("новее:7д договор");
+    expect(onchange).toHaveBeenCalledWith("после:2025-01-01 новее:7д договор");
+  });
+
+  it("offer «Когда» under «Ещё» to a date with one bound, and add the other", async () => {
+    draw("bar", "после:2025-01-01 договор");
+    click(chip("Ещё"));
+    click(item("Когда"));
+    await frame();
+    type(document.querySelector<HTMLInputElement>(".pop input")!, "01.03.2025");
+    key("ArrowDown");
+    key("Enter");
+    expect(onchange).toHaveBeenCalledWith("после:2025-01-01 до:01.03.2025 договор");
+  });
+
+  it("offer no second date to a year or two bounds", () => {
+    for (const text of ["год:2025", "после:2025-01-01 до:2025-02-01"]) {
+      draw("bar", text);
+      click(chip("Ещё"));
+      expect(item("Когда")).toBeUndefined();
+      unmount(view!);
+      view = null;
+      document.body.innerHTML = "";
+    }
   });
 
   it("leave out of «Ещё» what is shown", () => {

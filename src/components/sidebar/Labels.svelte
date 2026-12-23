@@ -4,7 +4,8 @@
   import { onMount } from "svelte";
   import Tag from "@lucide/svelte/icons/tag";
   import { app, type View } from "../../lib/store.svelte";
-  import { t } from "../../lib/i18n.svelte";
+  import { i18n, t } from "../../lib/i18n.svelte";
+  import { condToken } from "../../lib/searchQuery";
   import type { Favourite } from "../../lib/favourites.svelte";
   import type { AccountView, Label } from "../../lib/types";
   import { sidebarUi } from "./sidebar.svelte";
@@ -16,7 +17,7 @@
   onMount(() => void labelStore.loadCounts(account.id));
 
   const labels = $derived(labelStore.of(account.id));
-  const view = (name: string): View => ({ kind: "search", text: `метка:${name}` });
+  const view = (name: string): View => ({ kind: "search", text: condToken("label", name, i18n.lang) });
   const fav = (l: Label): Favourite => ({ name: l.name, display: l.name, delimiter: null, kind: "label" });
 </script>
 

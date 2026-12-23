@@ -200,17 +200,17 @@ describe("archiving through the list", () => {
   });
 });
 
-describe("leaving a search", () => {
-  const inbox = { kind: "folder", account_id: "a", folder: "INBOX" } as const;
-  const start = async () => {
-    api.messages.mockResolvedValue(rows(1, 5));
-    api.search.mockResolvedValue(rows(1, 5));
-    api.open.mockImplementation(async (id: number) => opened(row(id)));
-    const s = new AppStore();
-    await s.selection.setView(inbox);
-    return s;
-  };
+const inbox = { kind: "folder", account_id: "a", folder: "INBOX" } as const;
+const start = async () => {
+  api.messages.mockResolvedValue(rows(1, 5));
+  api.search.mockResolvedValue(rows(1, 5));
+  api.open.mockImplementation(async (id: number) => opened(row(id)));
+  const s = new AppStore();
+  await s.selection.setView(inbox);
+  return s;
+};
 
+describe("leaving a search", () => {
   it("brings back the folder and the letter it was started from", async () => {
     const s = await start();
     await s.selection.select(3);
@@ -219,6 +219,7 @@ describe("leaving a search", () => {
     // A search from a search keeps the way back.
     await s.selection.setView({ kind: "search", text: "ab" });
     expect(s.selection.searchedFrom).toEqual(inbox);
+    api.messagesById.mockResolvedValue(rows(3, 1));
     await s.selection.leaveSearch();
     expect(s.list.view).toEqual(inbox);
     expect(s.reader.opened?.row.id).toBe(3);
@@ -255,11 +256,52 @@ describe("leaving a search", () => {
     await back;
     expect(s.reader.opened).toBeNull();
   });
+});
 
-  it("moves from the anchor when nothing is selected or open", async () => {
+describe("coming back to a letter", () => {
+  it("comes back without a letter that is gone", async () => {
     const s = await start();
-    s.selection.anchor = 3;
+    await s.selection.select(3);
+    await s.selection.setView({ kind: "search", text: "a" });
+    api.open.mockClear();
+    api.messagesById.mockResolvedValue([]);
+    await s.selection.leaveSearch();
+    expect(s.list.view).toEqual(inbox);
+    expect(api.open).not.toHaveBeenCalled();
+  });
+
+  it("opens nothing over a letter chosen meanwhile", async () => {
+    const s = await start();
+    await s.selection.select(3);
+    await s.selection.setView({ kind: "search", text: "a" });
+    api.messagesById.mockImplementation(async () => {
+      await s.selection.select(5);
+      return rows(3, 1);
+    });
+    await s.selection.leaveSearch();
+    expect(s.reader.opened?.row.id).toBe(5);
+  });
+});
+
+describe("the cursor of the keys", () => {
+  it("does not move from a row left behind in another view", async () => {
+    const s = await start();
+    await s.selection.select(3);
+    await s.selection.setView({ kind: "unified", role: "sent" });
     s.selection.move(1);
-    expect([...s.selection.selected]).toEqual([4]);
+    expect([...s.selection.selected]).toEqual([1]);
+  });
+
+  it("puts the cursor on a row without opening it", async () => {
+    const s = await start();
+    await s.selection.setView({ kind: "search", text: "a" });
+    api.open.mockClear();
+    s.selection.point(1);
+    expect([...s.selection.selected]).toEqual([1]);
+    expect(s.selection.anchor).toBe(1);
+    expect(api.open).not.toHaveBeenCalled();
+    expect(api.setFlag).not.toHaveBeenCalled();
+    s.selection.move(1);
+    expect([...s.selection.selected]).toEqual([2]);
   });
 });

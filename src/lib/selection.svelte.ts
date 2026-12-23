@@ -147,8 +147,11 @@ export class SelectionController {
     const back = this.origin;
     const view = back?.view ?? this.host.mailboxes.home();
     await this.setView(view);
-    // The list is read meanwhile: the user may have gone on.
-    if (back?.letter != null && this.host.list.view === view) await this.select(back.letter);
+    if (back?.letter == null) return;
+    // The letter may be gone since, and the user may have gone on while the list was read.
+    const rows = await api.messagesById([back.letter]).catch(() => null);
+    const moved = this.host.list.view !== view || this.selected.size || this.host.reader.openingRow || this.host.reader.opened;
+    if (rows?.length && !moved) await this.select(back.letter);
   }
 
   /** Syncs a folder only once the user stopped on it: clicking through folders asks for one. */
@@ -205,13 +208,23 @@ export class SelectionController {
     await this.host.reader.open(id);
   }
 
+  /** Puts the cursor of the keys on a row; the letter stays unopened. */
+  point(id: number) {
+    this.openSoon.cancel();
+    this.pendingOpen = null;
+    // Another letter left open would not be the one the keys act on.
+    if (this.host.reader.opened?.row.id !== id) this.host.reader.close();
+    this.selected = new Set([id]);
+    this.anchor = id;
+  }
+
   move(step: 1 | -1) {
     // The rows the list shows now: the letters of an unfolded thread are rows of it too (#179).
     const rows = this.host.list.placed().map((r) => r.m);
     if (rows.length === 0) return;
     // The selection follows the keys at once; `opened` is the previous letter until the
     // open returns, so it must not be what the next move counts from (#71).
-    const current = [...this.selected][0] ?? this.host.reader.openingRow?.id ?? this.host.reader.opened?.row.id ?? this.anchor;
+    const current = [...this.selected][0] ?? this.host.reader.openingRow?.id ?? this.host.reader.opened?.row.id;
     const i = rows.findIndex((m) => m.id === current);
     const next = rows[Math.min(rows.length - 1, Math.max(0, i < 0 ? 0 : i + step))];
     if (next) void this.select(next.id, "single", true);

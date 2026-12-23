@@ -14,7 +14,9 @@ import { arrivals } from "../lib/arrivals.svelte";
 import { recentSearches } from "../lib/recentSearches.svelte";
 import { i18n } from "../lib/i18n.svelte";
 import { api, resetFakes, row, settings } from "../lib/testing";
-import { book, click, frame, key, type } from "./search/testkit";
+import { book, click, frame, irina, key, type } from "./search/testkit";
+import { blankPerson } from "../lib/people";
+import { peopleBook } from "../lib/peopleBook.svelte";
 
 let view: ReturnType<typeof mount> | null = null;
 let input: HTMLInputElement;
@@ -136,6 +138,51 @@ describe("the values of an operator", () => {
     open();
     type(input, "в:");
     expect(said()[0]).toContain("Входящие");
+    expect(rows()[0].title).toBe("INBOX");
+  });
+
+});
+
+describe("an operator being finished", () => {
+  it("light the name typed, not a longer one above it", () => {
+    peopleBook.list = [irina, { ...blankPerson("i@example.com"), name: "Ирина", uses: 1 }];
+    const setView = spy();
+    open();
+    type(input, "от:ирина");
+    press("Enter");
+    expect(setView).toHaveBeenLastCalledWith(searched("от:i@example.com"));
+  });
+
+  it("are the flags after «это:» and the attachment after «есть:»", () => {
+    const setView = spy();
+    open();
+    type(input, "есть:");
+    expect(said()).toEqual(["С вложением"]);
+    type(input, "это:");
+    expect(said()).toEqual(["Непрочитанные", "С флагом", "Важное"]);
+    press("ArrowDown");
+    press("Enter");
+    expect(setView).toHaveBeenLastCalledWith(searched("это:флаг"));
+  });
+
+  it("are a format to follow while there is nothing to offer", () => {
+    const setView = spy();
+    open();
+    for (const [typed, hint] of [
+      ["тема:", "Слово из темы"],
+      ["после:", "Дата: 2025-03-01 или 01.03.2026"],
+      ["до:2025-0", "Дата: 2025-03-01 или 01.03.2026"],
+      ["старше:", "Срок: 7д, 2н, 1м, 1г"],
+      ["новее:", "Срок: 7д, 2н, 1м, 1г"],
+    ]) {
+      type(input, typed);
+      expect(menu()!.textContent!.trim()).toBe(hint);
+      expect(lit()).toBeNull();
+      press("Enter");
+    }
+    expect(setView).not.toHaveBeenCalled();
+    type(input, "после:2025-03-01");
+    expect(said()[0]).toContain("Найти");
   });
 
   it("lights the value typed whole, not the first of the list", () => {
@@ -239,8 +286,9 @@ describe("the keyboard after a search", () => {
     press("Enter");
     await settle();
     expect(arrivals.focus).toBe(3);
-    expect(app.selection.anchor).toBe(3);
+    expect([...app.selection.selected]).toEqual([3]);
     expect(select).not.toHaveBeenCalled();
+    expect(api.open).not.toHaveBeenCalled();
     expect(menu()).toBeNull();
   });
 
@@ -283,6 +331,15 @@ describe("the letters of a contact", () => {
 });
 
 describe("leaving the search", () => {
+  it("is Enter on an emptied box", async () => {
+    await app.selection.setView(searched("letter") as never);
+    const leave = vi.spyOn(app.selection, "leaveSearch");
+    open();
+    type(input, "");
+    press("Enter");
+    expect(leave).toHaveBeenCalledTimes(1);
+  });
+
   it("is Escape with the menu closed", async () => {
     await app.selection.setView(searched("letter") as never);
     const leave = vi.spyOn(app.selection, "leaveSearch");
@@ -373,6 +430,39 @@ describe("the buttons of an untouched box", () => {
     expect(setView).toHaveBeenLastCalledWith(searched("от:irina@example.com"));
     expect(document.activeElement).toBe(input);
     expect(menu()).toBeNull();
+  });
+
+  it("takes a set condition off by Delete or Backspace on its button", async () => {
+    const setView = spy();
+    for (const name of ["Delete", "Backspace"]) {
+      await app.selection.setView(searched("есть:вложение договор") as never);
+      open();
+      for (let i = 0; i < 4; i++) press(i ? "ArrowRight" : "ArrowDown");
+      expect(lit()).toContain("С вложением");
+      press(name);
+      expect(setView).toHaveBeenLastCalledWith(searched("договор"));
+      unmount(view!);
+      view = null;
+    }
+  });
+
+  it("closes by Escape from anywhere inside, the focus back in the box", () => {
+    open();
+    const chip = document.querySelector<HTMLButtonElement>("button[data-chip]")!;
+    chip.focus();
+    key("Escape", chip);
+    expect(menu()).toBeNull();
+    expect(document.activeElement).toBe(input);
+  });
+
+});
+
+describe("the menu and the words", () => {
+  it("is not come back to by a space after the words searched", async () => {
+    await app.selection.setView(searched("счёт") as never);
+    open();
+    type(input, "счёт ");
+    expect(said()[0]).toContain("Найти «счёт»");
   });
 
   it("closes when the focus leaves the box", async () => {

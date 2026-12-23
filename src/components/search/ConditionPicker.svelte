@@ -100,7 +100,7 @@
       role="option"
       aria-selected={i === active}
       tabindex="-1"
-      title={o.detail ? `${o.title} · ${o.detail}` : o.title}
+      title={o.server ?? (o.detail ? `${o.title} · ${o.detail}` : o.title)}
       onpointerdown={(e) => e.preventDefault()}
       onpointermove={() => (active = i)}
       onclick={() => onpick(o.token)}

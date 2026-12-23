@@ -12,7 +12,7 @@
   import Check from "@lucide/svelte/icons/check";
   import { tick } from "svelte";
   import { i18n, t } from "../../lib/i18n.svelte";
-  import { condLabel, condToken, joinQuery, splitQuery, withCond } from "../../lib/searchQuery";
+  import { addTyped, condLabel, condToken, joinQuery, splitQuery, withCond } from "../../lib/searchQuery";
   import Popover from "../Popover.svelte";
   import ConditionPicker from "./ConditionPicker.svelte";
   import { condContext } from "./context";
@@ -47,6 +47,8 @@
     title: string;
     /** The query without what this button holds. */
     without: string;
+    /** The one condition a button of the bar holds, by its place in the query. */
+    at?: number;
   }
 
   const query = $derived(splitQuery(text));
@@ -84,14 +86,19 @@
     const { words, conds } = query;
     const set = conds.map((c, at) => {
       const without = FLAGS.has(c.key) ? withCond(text, c.key, null) : joinQuery(words, conds.filter((_, i) => i !== at));
-      return { id: `set-${at}`, key: c.key, set: true, ...said(at), without };
+      return { id: `set-${at}`, key: c.key, set: true, at, ...said(at), without };
     });
     return [...set, ...IN_BAR.filter((k) => !conds.some((c) => c.key === k)).map(unset)];
   }
 
   const chips = $derived(place === "menu" ? IN_MENU.map(inMenu) : inBar());
-  /** What «More» offers: the conditions that have no button of their own. */
-  const rest = $derived(ALL.filter((k) => !chips.some((c) => c.key === k)));
+  /** A date bounded on one side only: the bar offers to bound the other. */
+  const halfDated = $derived.by(() => {
+    const dates = query.conds.filter((c) => c.key === "when");
+    return place === "bar" && dates.length === 1 && !/^(year|год):/i.test(dates[0].token);
+  });
+  /** What «More» offers: the conditions that have no button of their own, and the other bound of a date. */
+  const rest = $derived(ALL.filter((k) => !chips.some((c) => c.key === k) || (k === "when" && halfDated)));
 
   let open = $state<string | null>(null);
   /** The condition chosen under «More», its values shown in the same popover. */
@@ -117,6 +124,16 @@
     });
   }
 
+  function replaced(chip: Chip, token: string): string {
+    if (chip.at === undefined) return withCond(text, chip.key, token);
+    return joinQuery(query.words, query.conds.map((c, i) => (i === chip.at ? { ...c, token } : c)));
+  }
+
+  /** A date chosen under «More» stands beside the bound that is set. */
+  function added(key: CondKey, token: string): string {
+    return key === "when" ? addTyped(text, joinQuery(query.words, [{ key, token, value: "" }])) : withCond(text, key, token);
+  }
+
   const flag = (key: CondKey) => withCond(text, key, condToken(key, "", i18n.lang));
 
   function activate(chip: Chip) {
@@ -133,6 +150,13 @@
   export function press(i: number) {
     if (i === chips.length) toggle("more");
     else if (chips[i]) activate(chips[i]);
+  }
+
+  /** Takes off the condition of the i-th button; false when it holds none. */
+  export function remove(i: number): boolean {
+    const chip = chips[i];
+    if (chip?.set) change(chip.without, chip.key);
+    return !!chip?.set;
   }
 
   // In the menu the focus stays in the search box.
@@ -172,7 +196,7 @@
       </span>
       <Popover align="left" bind:open={() => open === c.id, (v) => !v && close(c.id)}>
         <div class="choice">
-          <ConditionPicker cond={c.key} onpick={(token) => change(withCond(text, c.key, token), c.key)} onclose={() => close(c.id)} />
+          <ConditionPicker cond={c.key} onpick={(token) => change(replaced(c, token), c.key)} onclose={() => close(c.id)} />
         </div>
       </Popover>
     </span>
@@ -196,7 +220,7 @@
       <div class="choice">
         {#if step}
           {@const key = step}
-          <ConditionPicker cond={key} onpick={(token) => change(withCond(text, key, token), key)} onclose={() => close("more")} />
+          <ConditionPicker cond={key} onpick={(token) => change(added(key, token), key)} onclose={() => close("more")} />
         {:else}
           {#each rest as key (key)}
             {@const on = query.conds.some((c) => c.key === key)}

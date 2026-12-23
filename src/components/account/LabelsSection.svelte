@@ -6,7 +6,8 @@
   import Pencil from "@lucide/svelte/icons/pencil";
   import Ellipsis from "@lucide/svelte/icons/ellipsis";
   import { app } from "../../lib/store.svelte";
-  import { t } from "../../lib/i18n.svelte";
+  import { i18n, t } from "../../lib/i18n.svelte";
+  import { condToken } from "../../lib/searchQuery";
   import { readOnly } from "../../lib/labels";
   import type { Label } from "../../lib/types";
   import type { SectionProps } from "./sections";
@@ -73,7 +74,7 @@
   /** Письма с меткой — сохранённый поиск `метка:Имя` (#42, кадр 6А). */
   function find(label: Label) {
     app.ui.settingsOpen = false;
-    app.selection.setView({ kind: "search", text: `метка:${label.name}` });
+    app.selection.setView({ kind: "search", text: condToken("label", label.name, i18n.lang) });
   }
 
   /** Удаление: ключ снимается со всех писем на сервере, фоном (#42, кадр 4Б). */

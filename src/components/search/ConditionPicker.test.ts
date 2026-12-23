@@ -102,3 +102,14 @@ describe("choosing the value of a condition", () => {
     expect(onpick).toHaveBeenCalledWith("больше:10М");
   });
 });
+
+describe("a folder with a role", () => {
+  afterEach(() => (app.mailboxes.folders = []));
+
+  it("keeps the server's name in the row's hint", () => {
+    app.mailboxes.folders = [{ account_id: "a", name: "INBOX", display_name: "INBOX", delimiter: "/", role: "inbox" }] as never;
+    draw("folder");
+    expect(rows()[0].textContent).toContain("Входящие");
+    expect(rows()[0].title).toBe("INBOX");
+  });
+});

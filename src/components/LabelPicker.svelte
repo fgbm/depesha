@@ -1,7 +1,8 @@
 <script lang="ts">
   import Ellipsis from "@lucide/svelte/icons/ellipsis";
   import { app } from "../lib/store.svelte";
-  import { t } from "../lib/i18n.svelte";
+  import { i18n, t } from "../lib/i18n.svelte";
+  import { condToken } from "../lib/searchQuery";
   import { labelState, labelStorage, pickAccount } from "../lib/labels";
   import type { Label, MessageRow } from "../lib/types";
   import LabelMenu from "./LabelMenu.svelte";
@@ -56,7 +57,7 @@
   }
 
   function find(l: Label) {
-    app.selection.setView({ kind: "search", text: `метка:${l.name}` });
+    app.selection.setView({ kind: "search", text: condToken("label", l.name, i18n.lang) });
   }
 
   async function remove(l: Label) {
