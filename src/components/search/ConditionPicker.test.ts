@@ -10,9 +10,10 @@ import { flushSync, mount, unmount } from "svelte";
 import ConditionPicker from "./ConditionPicker.svelte";
 import { app } from "../../lib/store.svelte";
 import { i18n } from "../../lib/i18n.svelte";
-import { settings } from "../../lib/testing";
+import { blankPerson } from "../../lib/people";
+import { api, settings } from "../../lib/testing";
 import type { CondKey } from "../../lib/searchQuery";
-import { book, click, frame, key, type } from "./testkit";
+import { book, click, frame, irina, key, oleg, type } from "./testkit";
 
 let view: ReturnType<typeof mount> | null = null;
 const onpick = vi.fn();
@@ -100,6 +101,14 @@ describe("choosing the value of a condition", () => {
     key("ArrowDown");
     key("Enter");
     expect(onpick).toHaveBeenCalledWith("больше:10М");
+  });
+});
+
+describe("the contacts to choose from", () => {
+  it("offers a contact who wrote after the book was read", async () => {
+    api.people.mockResolvedValue([irina, oleg, { ...blankPerson("new@example.com"), name: "Новый" }]);
+    draw("from");
+    await vi.waitFor(() => expect(document.body.textContent).toContain("Новый"));
   });
 });
 

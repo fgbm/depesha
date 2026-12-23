@@ -228,7 +228,7 @@ export async function run() {
     await press("/");
     await d.until("menu", async () => (await d.findAll(".suggest [data-chip]")).length === 7);
     const box = await d.find(".unibar-search .search input");
-    await d.type(box, "оплату");
+    await d.type(box, "Счёт");
     await d.until("letters in the menu", async () => (await textOf(".suggest")).includes("Счёт на оплату"), 10000);
     if ((await title()) !== "Входящие" || !(await subjectShown()).includes("Счёт за октябрь")) throw new Error("набор сменил список или закрыл письмо");
     await screenshot("search-suggestions");
@@ -242,9 +242,14 @@ export async function run() {
     await d.pressKey("\uE015");
     await d.pressKey("\uE007");
     await d.until("choice", () => d.exec("return document.activeElement?.closest('.picker') !== null"));
+    await d.until("contacts to choose", async () => (await textOf(".suggest .picker")).includes("Иван Петров"));
     await screenshot("search-from");
-    await d.type(await d.find(".suggest .picker input"), "example.org\uE007");
+    await d.type(await d.find(".suggest .picker input"), "Иван Петров\uE007");
     await d.until("condition over the results", async () => (await d.findAll(".chips[data-place='bar'] .cond.on [data-chip='from']")).length === 1);
+    await d.until("letters of the contact alone", async () => {
+      const list = await textOf(".list");
+      return list.includes("Счёт за октябрь") && !list.includes("Счёт на оплату");
+    });
     await screenshot("search-conditions");
     await d.pressKey("\uE00C");
     await d.until("back to the folder", async () => (await title()) === "Входящие");

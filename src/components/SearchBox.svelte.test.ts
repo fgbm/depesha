@@ -143,6 +143,15 @@ describe("the values of an operator", () => {
 
 });
 
+describe("the contacts of the menu", () => {
+  it("include one who wrote after the book was read", async () => {
+    api.people.mockResolvedValue([irina, { ...blankPerson("new@example.com"), name: "Новый" }]);
+    open();
+    type(input, "нов");
+    await vi.waitFor(() => expect(said().join()).toContain("Новый"));
+  });
+});
+
 describe("an operator being finished", () => {
   it("light the name typed, not a longer one above it", () => {
     peopleBook.list = [irina, { ...blankPerson("i@example.com"), name: "Ирина", uses: 1 }];

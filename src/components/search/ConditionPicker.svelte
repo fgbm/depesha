@@ -1,9 +1,10 @@
 <script lang="ts">
   // The value of one condition of a search: a filter and the rows it leaves. It keeps its
   // keys to itself, so Escape closes this choice alone and no shortcut of the app fires.
+  import { untrack } from "svelte";
   import { t } from "../../lib/i18n.svelte";
   import { condOptions, type CondKey } from "../../lib/searchQuery";
-  import { condContext } from "./context";
+  import { condContext, freshContacts } from "./context";
 
   let { cond, onpick, onclose }: { cond: CondKey; onpick: (token: string) => void; onclose: () => void } = $props();
 
@@ -20,6 +21,8 @@
     label: "search.pick.label",
   } as const;
   const hint = $derived(cond in HINTS ? HINTS[cond as keyof typeof HINTS] : null);
+
+  if (untrack(() => cond === "from" || cond === "to")) freshContacts();
 
   let filter = $state("");
   const options = $derived(condOptions(cond, filter, condContext()));

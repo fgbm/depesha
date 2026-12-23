@@ -1,4 +1,4 @@
-import { i18n } from "../../lib/i18n.svelte";
+import { i18n, t } from "../../lib/i18n.svelte";
 import { labels } from "../../lib/labels.svelte";
 import { threshold } from "../../lib/largeMail";
 import { peopleBook } from "../../lib/peopleBook.svelte";
@@ -18,4 +18,9 @@ export function condContext(): CondContext {
     people: peopleBook.list,
     threshold: threshold(app.settingsCtl.settings.large_mb),
   };
+}
+
+/** Reads the contacts again: a letter from a new address does not tell the book. */
+export function freshContacts() {
+  peopleBook.refresh().catch((e) => app.ui.fail(e, t("people.readFailed")));
 }

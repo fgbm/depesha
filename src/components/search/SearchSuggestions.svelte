@@ -9,7 +9,7 @@
   import { applyCompletion, completions, lastToken } from "../../lib/searchSuggest";
   import { app } from "../../lib/store.svelte";
   import type { MessageRow } from "../../lib/types";
-  import { condContext } from "./context";
+  import { condContext, freshContacts } from "./context";
 
   let {
     field,
@@ -51,6 +51,7 @@
   // "is:" and "has:" name a flag, not a value to complete.
   const FLAGS: Partial<Record<CondKey, CondKey[]>> = { files: ["files"], unread: ["unread", "flagged", "important"] };
 
+  freshContacts();
   const context = $derived(condContext());
   const query = $derived(addTyped(current, field));
 
