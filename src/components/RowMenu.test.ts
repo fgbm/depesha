@@ -102,3 +102,19 @@ describe("forwarding the files alone", () => {
     expect(d.attachments.map((a) => a.name)).toEqual(["счёт.pdf"]);
   });
 });
+
+describe("answering from the menu", () => {
+  it("answers the letter of the row, not the one whose file fills the pane", () => {
+    const m = row(1);
+    const target = draw(m, open(m));
+    app.reader.viewed = open(row(2));
+    const answer = vi.spyOn(app.compose, "replyTo").mockImplementation(() => {});
+    const forward = vi.spyOn(app.compose, "forwardOpened").mockImplementation(() => {});
+    for (const label of ["Ответить", "Ответить всем", "Переслать"]) item(target, label)!.click();
+    const letters = [...answer.mock.calls.map((c) => c[1]), ...forward.mock.calls.map((c) => c[0])];
+    expect(letters.map((l) => l?.row.id)).toEqual([1, 1, 1]);
+    answer.mockRestore();
+    forward.mockRestore();
+    app.reader.viewed = null;
+  });
+});

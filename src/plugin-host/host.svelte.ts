@@ -206,7 +206,7 @@ function context(plugin: Plugin, disposers: (() => void)[], live: () => boolean)
       showPage: (page) => app.selection.setView({ kind: "page", id: page }),
       viewing: (view) => app.list.view.kind === "plugin" && app.list.view.id === view,
       compose: () => app.compose.newMessage(),
-      reply: (all) => app.compose.replyTo(all),
+      reply: (all) => app.compose.replyTo(all, app.reader.opened),
       saveDraft: (draft) => app.compose.saveDraft(draft),
       editDraft: (copy) => app.compose.editDraft(copy),
       draftToSend: (copy) => app.compose.draftToSend(copy),

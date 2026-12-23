@@ -134,3 +134,4 @@ function	src/lib/markdown/markdownEditor.ts::fieldOf	40	кнопки отмен�
 component	src/components/reader/PersonCard.svelte	777	нажатие на строку адреса копирует его: onclick и подсказка у строки, значок копирования и его стиль (0.9.7, 3А)
 component	src/components/people/PeopleView.svelte	584	Ctrl+C в списке контактов копирует основной адрес: copyAction отдельно от listAction, потому что остальные клавиши списка с Ctrl не работают (0.9.7, 3А)
 component	src/components/AttachmentMenu.svelte	191	список служит и файлам цепочки (0.9.7, 2А): поздно приходящие строки (key, loading, status, wide, курсор не уезжает) и кнопка строки, которой нет у части писем
+function	src/components/reader/useAttachmentViewer.svelte.ts::useAttachmentViewer	8	пока открыт файл соседнего письма цепочки, читалка называет его в app.reader.viewed, чтобы R, A и F отвечали на него (0.9.7, 1Б); эффект живёт здесь, а не в классе, который тесты создают вне компонента

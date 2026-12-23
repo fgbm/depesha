@@ -149,5 +149,10 @@ export class AttachmentViewerState {
 
 /** The attachment viewer of the reading pane: the shown file, its place and the way back. */
 export function useAttachmentViewer(host: AttachmentViewerHost): AttachmentViewerState {
-  return new AttachmentViewerState(host);
+  const viewer = new AttachmentViewerState(host);
+  $effect(() => {
+    app.reader.viewed = viewer.letter === viewer.msg ? null : viewer.letter;
+    return () => (app.reader.viewed = null);
+  });
+  return viewer;
 }

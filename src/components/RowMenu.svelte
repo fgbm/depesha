@@ -111,9 +111,9 @@
 
 <Popover at={at} bind:open={() => sub === null, (v) => !v && sub === null && onclose()}>
   {#if single && !isDraft}
-    <button class="mi" onclick={() => withOpened(() => app.compose.replyTo(false))}><Reply size={15} /> {t("act.reply")}<span class="hint"><Keys of="core.reply" /></span></button>
-    <button class="mi" onclick={() => withOpened(() => app.compose.replyTo(true))}><ReplyAll size={15} /> {t("menu.replyAll")}<span class="hint"><Keys of="core.reply-all" /></span></button>
-    <button class="mi" onclick={() => withOpened(() => app.compose.forwardOpened())}><Forward size={15} /> {t("act.forward")}<span class="hint"><Keys of="core.forward" /></span></button>
+    <button class="mi" onclick={() => withOpened(() => app.compose.replyTo(false, app.reader.opened))}><Reply size={15} /> {t("act.reply")}<span class="hint"><Keys of="core.reply" /></span></button>
+    <button class="mi" onclick={() => withOpened(() => app.compose.replyTo(true, app.reader.opened))}><ReplyAll size={15} /> {t("menu.replyAll")}<span class="hint"><Keys of="core.reply-all" /></span></button>
+    <button class="mi" onclick={() => withOpened(() => app.compose.forwardOpened(app.reader.opened))}><Forward size={15} /> {t("act.forward")}<span class="hint"><Keys of="core.forward" /></span></button>
     {#if canForwardFiles}
       <button class="mi" onclick={() => withOpened(() => app.compose.forwardAttachmentsOpened())}><Paperclip size={15} /> {t("act.forwardAttachments")}</button>
     {/if}

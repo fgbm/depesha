@@ -24,6 +24,8 @@ export interface ReaderHost {
 
 export class Reader {
   opened = $state<OpenedMessage | null>(null);
+  /** Another letter of the conversation while its file fills the pane: answers and forwards are of it. */
+  viewed = $state.raw<OpenedMessage | null>(null);
   openError = $state<CmdError | null>(null);
   opening = $state(false);
   /** The list row of the message being opened: its header shows at once, before the body arrives. */

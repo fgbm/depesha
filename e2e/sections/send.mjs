@@ -369,6 +369,10 @@ export async function run() {
     await d.click(chip);
     await d.until("viewer of the chip", async () => (await d.findAll(".viewer")).length === 1);
     await screenshot("thread-file-viewer");
+    await press("r");
+    await d.until("answer to the letter of the file", async () => (await textOf(".compose")).includes("Мария Соколова"));
+    await d.click(await d.find(".compose header > button:last-child"));
+    await composeClosed();
     await press("Escape");
     await d.until("viewer closed", async () => (await d.findAll(".viewer")).length === 0);
     if (!(await d.findAll(".thread .letter .head[aria-expanded='true']")).length) throw new Error("письмо свернулось");

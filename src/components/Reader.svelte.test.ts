@@ -26,7 +26,7 @@ const row = (id: number) => ({ id, account_id: "a", folder: "INBOX", from: { nam
 const opened = (id: number): OpenedMessage =>
   ({
     row: row(id),
-    view: { summary: { message_id: null, subject: `Тема ${id}`, from: { name: "Иван", email: "ivan@x.example" }, to: [], cc: [], date: 1000 }, attachments: [], text: "text", views: ["text"], calendar: null },
+    view: { summary: { message_id: null, subject: `Тема ${id}`, from: { name: "Иван", email: "ivan@x.example" }, to: [], cc: [], reply_to: [], references: [], date: 1000 }, attachments: [], text: "text", views: ["text"], calendar: null },
   }) as unknown as OpenedMessage;
 
 let view: ReturnType<typeof mount> | null = null;
@@ -299,14 +299,17 @@ function key(k: string) {
 }
 const viewerName = () => document.querySelector(".viewer .name")?.textContent;
 
+/** The pane again, listening to the keys of the real window. */
+async function remountWithKeys() {
+  await unmount(view!);
+  document.body.innerHTML = "";
+  vi.stubGlobal("window", realWindow);
+  view = mount(Reader, { target: document.body, props: { onReply: reply, onForward: forward } });
+  flushSync();
+}
+
 describe("a file of a letter unfolded in the conversation (0.9.7, 1Б)", () => {
-  beforeEach(async () => {
-    await unmount(view!);
-    document.body.innerHTML = "";
-    vi.stubGlobal("window", realWindow);
-    view = mount(Reader, { target: document.body, props: { onReply: reply, onForward: forward } });
-    flushSync();
-  });
+  beforeEach(remountWithKeys);
 
   it("opens in the pane's viewer under that letter's header, without the open letter's buttons", async () => {
     const chips = await unfoldWithFiles();
@@ -345,6 +348,49 @@ describe("a file of a letter unfolded in the conversation (0.9.7, 1Б)", () => {
     expect(viewerName()).toBe("заметки.txt");
     key("ArrowLeft");
     expect(viewerName()).toBe("список.txt");
+  });
+});
+
+describe("answering while a file of another letter is shown (0.9.7, 1Б)", () => {
+  const OPEN = Array(3).fill("the open letter");
+  const GUEST = Array(3).fill("the letter of the file");
+  /** The letters the drafts of a reply, a reply to all and a forward are of. */
+  const answered = () => {
+    app.compose.windows.length = 0;
+    app.compose.replyTo(false);
+    app.compose.replyTo(true);
+    app.compose.forwardOpened();
+    return app.compose.windows.map((w) => (JSON.stringify(w.draft).includes("s5@x.example") ? GUEST[0] : OPEN[0]));
+  };
+  beforeEach(async () => {
+    await remountWithKeys();
+    app.mailboxes.accounts = [{ id: "a", email: "me@x.example", display_name: "Я" }] as typeof app.mailboxes.accounts;
+  });
+  afterEach(() => {
+    app.compose.windows.length = 0;
+  });
+
+  it("goes to the letter of the file, and to the open one again after Esc", async () => {
+    const chips = await unfoldWithFiles();
+    expect(answered()).toEqual(OPEN);
+    await show(chips()[0]);
+    expect(answered()).toEqual(GUEST);
+    key("Escape");
+    await flush();
+    expect(answered()).toEqual(OPEN);
+  });
+
+  it("goes to the open letter once another one is opened or the pane is gone", async () => {
+    const chips = await unfoldWithFiles();
+    await show(chips()[0]);
+    app.reader.opened = opened(9);
+    flushSync();
+    expect(app.reader.viewed).toBeNull();
+    app.reader.viewed = letterWithFiles(5);
+    app.reader.close();
+    await unmount(view!);
+    view = null;
+    expect(app.reader.viewed).toBeNull();
   });
 });
 

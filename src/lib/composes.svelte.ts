@@ -45,7 +45,7 @@ export interface ComposeWindow extends ComposeState {
 export interface ComposeHost {
   readonly mailboxes: Pick<MailboxController, "account" | "outbox">;
   readonly settingsCtl: Pick<SettingsController, "settings">;
-  readonly reader: Pick<Reader, "opened" | "saw">;
+  readonly reader: Pick<Reader, "opened" | "viewed" | "saw">;
   readonly ui: Pick<UiController, "fail" | "retext" | "toast" | "wizard">;
   /** The letter of a separate message window, where compositions open full screen; null in the main window. */
   readonly windowOf: number | null;
@@ -135,8 +135,7 @@ export class ComposeManager {
     this.open({ account_id: acc.id, draft, draft_id: null });
   }
 
-  replyTo(all: boolean) {
-    const msg = this.host.reader.opened;
+  replyTo(all: boolean, msg = this.host.reader.viewed ?? this.host.reader.opened) {
     const acc = msg && this.host.mailboxes.account(msg.row.account_id);
     if (!msg || !acc) return;
     // An answer already being written to this letter comes back instead of a second one.
@@ -217,8 +216,7 @@ export class ComposeManager {
     return { at: queued.at, to: emails };
   }
 
-  forwardOpened() {
-    const msg = this.host.reader.opened;
+  forwardOpened(msg = this.host.reader.viewed ?? this.host.reader.opened) {
     const acc = msg && this.host.mailboxes.account(msg.row.account_id);
     if (!msg || !acc) return;
     this.host.reader.saw([msg.row.id]);
