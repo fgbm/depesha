@@ -20,6 +20,7 @@
   import Segments from "./Segments.svelte";
   import ViewMenu from "./ViewMenu.svelte";
   import SearchBox from "./SearchBox.svelte";
+  import SearchChips from "./search/SearchChips.svelte";
   import { registry } from "../plugin-host/registry.svelte";
   import type { RowTag } from "../plugin-api";
   import { addrName, listDate, size } from "../lib/format";
@@ -122,6 +123,11 @@
     if (!totals) return "";
     return tn("search.found", totals.count, { n: new Intl.NumberFormat(locale()).format(totals.count), size: size(totals.size) });
   });
+  function refine(text: string) {
+    if (text) void app.selection.setView({ kind: "search", text });
+    else void app.selection.leaveSearch();
+  }
+
   const isSentLike = $derived.by(() => {
     const v = app.list.view;
     if (v.kind === "plugin") return !!pluginView?.showRecipients;
@@ -307,6 +313,7 @@
   </header>
 
   {#if app.list.view.kind === "search" && app.list.view.text.trim()}
+    <SearchChips place="bar" text={app.list.view.text} onchange={refine} />
     <!-- Totals of what the cache has; the servers are asked on demand, for mail older than the cache. -->
     <div class="server">
       <span class="totals">
