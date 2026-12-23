@@ -388,11 +388,17 @@ export async function run() {
 
   await step("4.9.6", "адрес в карточке контакта копируется нажатием", async () => {
     await d.button("Контакты");
-    await d.until("card of a contact", async () => (await d.findAll(".pcard.book .addr .line")).length > 0, 15000);
-    await d.click(await d.find(".pcard.book .addr .line"));
-    await d.until("the address is copied", async () => (await d.exec("return document.body.innerText")).includes("Адрес скопирован"));
-    await screenshot("contact-address-copied");
-    await d.button("Входящие");
+    try {
+      // The stand's letters go to the mailbox itself: the book has nobody until one is added.
+      await d.button("Добавить контакт");
+      await d.type(await d.until("field of the address", () => d.find("#people-new").catch(() => null)), "olga@example.org\uE007");
+      await d.until("card of the contact", async () => (await d.findAll(".pcard.book .addr .line")).length === 1, 15000);
+      await d.click(await d.find(".pcard.book .addr .line"));
+      await d.until("the address is copied", async () => (await d.exec("return document.body.innerText")).includes("Адрес скопирован"));
+      await screenshot("contact-address-copied");
+    } finally {
+      await d.button("Входящие");
+    }
   });
 
   await step("13.1, 13.2", "люди и рассылки отдельно, у каждого списка свой выбор; отписка письмом", async () => {
