@@ -24,6 +24,7 @@
   import ReaderBody from "./reader/ReaderBody.svelte";
   import ReaderStates from "./reader/ReaderStates.svelte";
   import Conversation from "./reader/Conversation.svelte";
+  import ThreadFiles from "./reader/ThreadFiles.svelte";
   import MeetingCard from "./reader/MeetingCard.svelte";
   import QuickReply from "./reader/QuickReply.svelte";
   import ReplyActions from "./reader/ReplyActions.svelte";
@@ -192,7 +193,10 @@
     <div class="scroll" class:viewing bind:this={viewer.scrollBox}>
       <!-- The subject of the conversation stands once, above all its letters (4.5): a letter of
            the thread carries no heading of its own. -->
-      <h1 class="subject selectable">{msg.view.summary.subject || t("noSubject")}</h1>
+      <div class="subject-row">
+        <h1 class="subject selectable">{msg.view.summary.subject || t("noSubject")}</h1>
+        <ThreadFiles {viewer} />
+      </div>
       <!-- The thread stays mounted while a file is shown: what is unfolded and the scroll come back with it. -->
       {#if before.length}
         <div class="thread" class:away={viewing} aria-label={t("conv.label")}>
@@ -317,9 +321,19 @@
   }
 
   /* The subject of the conversation, once, above its letters (4.5). */
-  .subject {
-    margin: 0;
+  .subject-row {
+    display: flex;
+    flex: none;
+    align-items: flex-start;
+    gap: 12px;
     padding: 4px 22px 12px;
+  }
+
+  .subject {
+    flex: 1;
+    min-width: 0;
+    overflow-wrap: anywhere;
+    margin: 0;
     font-size: 20px;
     font-weight: 650;
     line-height: 1.3;

@@ -163,3 +163,23 @@ describe("a file of another letter of the conversation (0.9.7, 1Б)", () => {
     app.mailboxes.accounts = [];
   });
 });
+
+describe("the focus after the viewer closes (0.9.7, 2А)", () => {
+  it("goes to the thread's files when the strip has neither the chip nor «+N»", async () => {
+    const ics = { index: 3, name: "invite.ics", size: 1, inline: false, content_id: null, mime: "text/calendar" };
+    app.reader.opened = { row: { id: 1, account_id: "a" }, view: { attachments: [ics] } } as unknown as OpenedMessage;
+    let state!: AttachmentViewerState;
+    stop = $effect.root(() => {
+      state = new AttachmentViewerState({} as AttachmentViewerHost);
+    });
+    const box = document.createElement("div");
+    box.innerHTML = '<button data-thread-files></button><div data-letter-files="1"><button data-file="0" class="file-name"></button></div>';
+    document.body.append(box);
+    state.scrollBox = box;
+    state.viewAttachment(ics);
+    state.closeViewer();
+    await Promise.resolve();
+    expect(document.activeElement).toBe(box.querySelector("[data-thread-files]"));
+    box.remove();
+  });
+});

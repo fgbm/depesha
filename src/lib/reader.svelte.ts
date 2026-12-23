@@ -338,6 +338,11 @@ export function unverifiedTip(why: Unverified | null, serverChecks = false): Key
   }
 }
 
+/** Another letter of the conversation has files: the open one's stand on its own strip. */
+export function hasThreadFiles(conversation: MessageRow[], openId: number): boolean {
+  return conversation.some((m) => m.has_attachments && m.id !== openId);
+}
+
 /** One entry per letter, oldest first: a copy in the folder of the opened one wins over the one in Sent. */
 export function shownConversation(conversation: MessageRow[], id: number, folder: string): MessageRow[] {
   const shown = new Map<string, MessageRow>();

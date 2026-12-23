@@ -66,12 +66,13 @@ export class AttachmentViewerState {
   }
 
   /** The row works as a switch: the shown attachment again takes back to the letter.
-   *  `from` is a letter of the conversation; without it the open one. */
-  viewAttachment(a: AttachmentInfo, from = this.msg) {
+   *  `from` is a letter of the conversation; without it the open one. `place` is where to come
+   *  back to, when the caller scrolled the pane on the way here. */
+  viewAttachment(a: AttachmentInfo, from = this.msg, place?: number) {
     if (!this.msg || !from) return;
     const at = Math.max(0, filesOf(from).indexOf(a));
     if (this.viewingId === from.row.id && this.at === at) return this.closeViewer();
-    if (this.viewingId === null) this.scrollBefore = this.scrollBox?.scrollTop ?? 0;
+    if (this.viewingId === null) this.scrollBefore = place ?? this.scrollBox?.scrollTop ?? 0;
     this.guest = from.row.id === this.msg.row.id ? null : from;
     this.viewingId = from.row.id;
     this.at = at;
@@ -86,11 +87,13 @@ export class AttachmentViewerState {
     queueMicrotask(() => {
       if (this.scrollBox) this.scrollBox.scrollTop = this.scrollBefore;
       // Focus goes back to the attachment the viewer ended on, in its own letter's strip;
-      // a folded one, to «+N more»; a letter without a strip on screen, to the list of the thread's files.
+      // a folded one, to «+N more»; with neither on screen, to the list of the thread's files.
       const strip = this.scrollBox?.querySelector<HTMLElement>(`[data-letter-files="${id}"]`);
-      const target = strip
-        ? (strip.querySelector<HTMLElement>(`[data-file="${index}"] .file-name`) ?? strip.querySelector<HTMLElement>(".more"))
-        : this.scrollBox?.querySelector<HTMLElement>("[data-thread-files]");
+      // A meeting's `.ics` has no chip in its strip: its card stands for it.
+      const target =
+        strip?.querySelector<HTMLElement>(`[data-file="${index}"] .file-name`) ??
+        strip?.querySelector<HTMLElement>(".more") ??
+        this.scrollBox?.querySelector<HTMLElement>("[data-thread-files]");
       target?.focus({ preventScroll: true });
     });
   }

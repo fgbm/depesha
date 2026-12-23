@@ -129,6 +129,7 @@
     "core.search": () => (app.focusSearch()),
     "core.people": () => void app.openPeople(),
     "core.sender-card": () => app.openSenderCard(),
+    "core.thread-files": () => bus.emit("reader.thread-files"),
     "core.undo": () => app.actions.undo(),
     "core.sync": () => api.syncNow().catch((e) => app.ui.fail(e)),
     "core.next": () => app.selection.move(1),

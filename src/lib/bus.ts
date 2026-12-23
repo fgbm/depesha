@@ -34,6 +34,7 @@ export interface UiEvents {
   "list.row-menu": void;
   /** Show the card of the open letter's sender (its key, #104). */
   "reader.sender-card": void;
+  "reader.thread-files": void;
   /** `openSettings` was called: an open settings window turns to this page. */
   "settings.open": { page: string };
   /** A quit or a closing window asks every open draft to be kept (#71). */

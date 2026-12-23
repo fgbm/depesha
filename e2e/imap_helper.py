@@ -660,6 +660,18 @@ def main():
         c.logout()
         print("ok")
         return
+    if cmd == "thread-files":
+        # Two read letters; only the earlier one has a file, and it is long enough to scroll (0.9.7, 2А).
+        c = conn()
+        subject, now = sys.argv[2], time.time()
+        root = f"files-{abs(hash(subject))}@example.org"
+        append(c, "INBOX", msg(subject, "Смета во вложении.\n" + "Строка сметы.\n" * 80, sender="Мария Соколова <maria@example.org>", when=now - 200,
+                               mid=root, attach=("estimate.txt", "text/plain", "Итого 100".encode())), "(\\Seen)", now - 200)
+        append(c, "INBOX", msg(f"Re: {subject}", "Спасибо, принято.", when=now - 100, mid=f"re-{root}",
+                               extra=f"In-Reply-To: <{root}>\r\nReferences: <{root}>\r\n"), "(\\Seen)", now - 100)
+        c.logout()
+        print("ok")
+        return
     if cmd == "deliver-markdown":
         c = conn()
         append(c, "INBOX", markdown(sys.argv[2]))

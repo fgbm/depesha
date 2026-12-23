@@ -80,7 +80,7 @@ describe("reading a conversation (0.8.4, #180)", () => {
     expect(h1s).toHaveLength(1);
     expect(h1s[0].textContent).toContain("Тема 7");
     // The heading stands above the thread, not inside a letter of it.
-    expect(document.querySelector(".reader .scroll > h1.subject")).not.toBeNull();
+    expect(document.querySelector(".reader .scroll > .subject-row > h1.subject")).not.toBeNull();
     expect(document.querySelector(".thread h1")).toBeNull();
   });
 

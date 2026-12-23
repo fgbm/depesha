@@ -54,6 +54,8 @@ export const CORE_KEYS: CoreKey[] = [
   row("core.meeting-answer", "cmd.meetingAnswer", ["y"], "list"),
   // The card of the open letter's sender (#104, 2.4 А): p is free; the Russian з sits on the same key.
   row("core.sender-card", "cmd.senderCard", ["p"], "list"),
+  // The files of the conversation (0.9.7, 2А): o is free; the Russian щ sits on the same key.
+  row("core.thread-files", "cmd.threadFiles", ["o"], "list"),
   // One key for "Stop waiting" and "Bring back now": the plugins that own the letter's state run it.
   row("core.release", "cmd.release", ["w"], "list"),
   // The composition window: single keys type there, so only with Ctrl or Alt, and Esc.

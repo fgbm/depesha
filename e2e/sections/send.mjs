@@ -338,6 +338,63 @@ export async function run() {
     await screenshot("thread-long-html");
   });
 
+  await step("4.9.5", "«Файлы цепочки»: файл прежнего письма открывается по o и из раскрытого письма, Esc возвращает на место", async () => {
+    const subj = `Смета с файлом ${stamp}`;
+    helper("thread-files", subj);
+    await d.button("Входящие");
+    await openBySubject(subj);
+    await d.until("one folded row", async () => (await d.findAll(".thread .letter .head")).length === 1, 20000);
+    await d.until("button of the files", async () => !!(await d.find("[data-thread-files]").catch(() => null)));
+    await press("o");
+    await d.until("file with its sender", async () => {
+      const row = await d.exec("return document.querySelector(\"[data-att='0']\")?.innerText ?? ''");
+      return row.includes("estimate.txt") && row.includes("Мария Соколова");
+    }, 20000);
+    await d.until("cursor on the file", () => d.exec("return document.activeElement?.dataset.att === '0'"));
+    await screenshot("thread-files-menu");
+    await d.pressKey("\uE007");
+    await d.until("viewer", async () => (await d.findAll(".viewer")).length === 1);
+    await press("Escape");
+    await d.until("viewer closed", async () => (await d.findAll(".viewer")).length === 0);
+    if (!(await textOf(".reader .body")).includes("Спасибо, принято.")) throw new Error("письмо цепочки не вернулось");
+    if ((await d.findAll(".thread .letter .head[aria-expanded='true']")).length) throw new Error("раскрылось лишнее письмо");
+    await d.click((await d.findAll(".thread .letter .head"))[0]);
+    const chip = await d.until("chip of the letter", () => d.xpath("//div[contains(@class,'thread')]//button[contains(@class,'file-name')][contains(., 'estimate.txt')]"), 20000);
+    // Scrolled a little, with the chip still in sight: the click itself scrolls nothing.
+    const top = () => d.exec("return document.querySelector('.reader .scroll').scrollTop");
+    await d.exec("document.querySelector('.reader .scroll').scrollTop = 40");
+    const before = await top();
+    if (before < 40) throw new Error(`письмо не прокручивается: ${before}`);
+    await screenshot("thread-letter-files");
+    await d.click(chip);
+    await d.until("viewer of the chip", async () => (await d.findAll(".viewer")).length === 1);
+    await screenshot("thread-file-viewer");
+    await press("Escape");
+    await d.until("viewer closed", async () => (await d.findAll(".viewer")).length === 0);
+    if (!(await d.findAll(".thread .letter .head[aria-expanded='true']")).length) throw new Error("письмо свернулось");
+    await d.until("the same place", async () => Math.abs((await top()) - before) <= 2);
+    // The button is out of sight here: o brings it back, and Esc returns to the text being read.
+    await d.exec("document.querySelector('.reader .scroll').scrollTop = 600");
+    const deep = await top();
+    if (deep < 600) throw new Error(`письмо не прокручивается: ${deep}`);
+    await press("o");
+    await d.until("cursor on the file again", () => d.exec("return document.activeElement?.dataset.att === '0'"));
+    await d.pressKey("\uE007");
+    await d.until("viewer from the list", async () => (await d.findAll(".viewer")).length === 1);
+    await press("Escape");
+    await d.until("viewer closed", async () => (await d.findAll(".viewer")).length === 0);
+    await d.until("the text being read", async () => Math.abs((await top()) - deep) <= 2);
+  });
+
+  await step("4.9.6", "адрес в карточке контакта копируется нажатием", async () => {
+    await d.button("Контакты");
+    await d.until("card of a contact", async () => (await d.findAll(".pcard.book .addr .line")).length > 0, 15000);
+    await d.click(await d.find(".pcard.book .addr .line"));
+    await d.until("the address is copied", async () => (await d.exec("return document.body.innerText")).includes("Адрес скопирован"));
+    await screenshot("contact-address-copied");
+    await d.button("Входящие");
+  });
+
   await step("13.1, 13.2", "люди и рассылки отдельно, у каждого списка свой выбор; отписка письмом", async () => {
     // The counter by the option: unread newsletters of the open list — one in this inbox.
     await d.click(await d.find(".list .view .trigger"));

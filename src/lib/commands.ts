@@ -13,11 +13,13 @@ import { readyQueries } from "./largeMail";
 import { isCancelled } from "./meeting";
 import { addMeeting, copyMeetingLink, meetingFile, saveMeeting } from "./meetingActions";
 import { meetingAnswers } from "./meetingAnswers.svelte";
+import { hasThreadFiles } from "./reader.svelte";
 import { recentSearches } from "./recentSearches.svelte";
 import { printOpened } from "./print";
 import { PRESETS, RELEVANCE, reversed } from "./sort";
 import { app, type View } from "./store.svelte";
 import { labels } from "./labels.svelte";
+import { layout } from "./layout.svelte";
 import type { OpenedMessage } from "./types";
 
 const go = (v: View) => () => app.selection.setView(v);
@@ -170,6 +172,11 @@ export function coreCommands(): Command[] {
   for (const p of registry.shownPages()) list.push({ id: `core.go.${p.id}`, title: where(p.title()), run: go({ kind: "page", id: p.id }) });
   if (msg?.view.summary.from?.email) {
     list.push({ id: "core.sender-card", title: () => t("cmd.senderCard"), run: () => app.openSenderCard() });
+  }
+  // The button has to be on screen: a narrow window showing the list, and the wide pages, have none.
+  const readerShown = app.windowOf !== null || (!["outbox", "people", "page"].includes(app.list.view.kind) && (!layout.single || layout.pane === "message"));
+  if (msg && readerShown && app.selection.selected.size <= 1 && hasThreadFiles(app.reader.conversation, msg.row.id)) {
+    list.push({ id: "core.thread-files", title: () => t("cmd.threadFiles"), run: () => bus.emit("reader.thread-files") });
   }
 
   const many = app.mailboxes.accounts.length > 1;

@@ -6,6 +6,8 @@
     label: string;
     icon: Component<{ size?: number }>;
     run: (i: number) => void;
+    /** Absent: every row has the button. */
+    shown?: (i: number) => boolean;
   }
 </script>
 
@@ -31,10 +33,14 @@
     onPick,
     onRowKey,
     footer,
+    status,
+    loading,
+    wide = false,
   }: {
     open: boolean;
     title: string;
-    files: { name: string; size: number }[];
+    /** `key` keeps a row's element, and the focus on it, when rows appear above it. */
+    files: { name: string; size: number; key?: string }[];
     /** The row of the file shown now (the opened letter's viewer). */
     current?: number;
     /** The row the cursor starts on when no file is shown: the first folded one. */
@@ -42,26 +48,44 @@
     /** The tooltip of a row: what Enter does to it. */
     rowTitle?: string;
     /** The grey text at the row's end; the file's size by default. */
-    hint?: (file: { name: string; size: number }) => string;
+    hint?: (file: { name: string; size: number }, i: number) => string;
     /** The row's own buttons, after the name: reached by →. */
     actions?: RowAction[];
     onPick: (i: number) => void;
     onRowKey?: (e: KeyboardEvent, i: number) => void;
     /** Under a rule at the end of the list: «Add files», «Save all». */
     footer?: Snippet;
+    /** Under the rows, with no rule: what is still being read or did not read. */
+    status?: Snippet;
+    /** Rows are still coming; the cursor settles when they have. */
+    loading?: boolean;
+    /** A fixed width: the popover is placed once, before late rows could widen it. */
+    wide?: boolean;
   } = $props();
 
   // The Popover focuses only a key's menu, on its current or first item. The list focuses the file
   // shown now, or the `start` one, however it opened: a frame later, once it is shown. ↑↓ go on from there.
   let box = $state<HTMLElement | null>(null);
+  /** The element the list itself focused first. */
+  let settled: Element | null = null;
   $effect(() => {
-    if (!open || !box) return;
+    if (!open || !box) {
+      settled = null;
+      return;
+    }
+    if (loading) void files.length;
     const frame = requestAnimationFrame(() => {
-      const row = box?.querySelector<HTMLElement>(`[data-att="${current >= 0 ? current : start}"]`);
+      const active = document.activeElement;
+      // Once settled, only the title gives the cursor up: late rows do not move it off a file.
+      if (settled && box?.contains(active) && !active?.classList.contains("mt")) return;
+      const row =
+        box?.querySelector<HTMLElement>(`[data-att="${current >= 0 ? current : start}"]`) ??
+        (loading === undefined ? null : ((loading ? null : box?.querySelector<HTMLElement>("[role='menuitem']")) ?? box?.querySelector<HTMLElement>(".mt")));
       const pop = row?.closest<HTMLElement>(".pop");
       if (!row || !pop) return;
       // Without preventScroll the page scrolls too, and a scrolled page closes the list.
       row.focus({ preventScroll: true });
+      settled = row;
       pop.scrollTop = scrollToRow({ top: row.offsetTop, height: row.offsetHeight, scrollTop: pop.scrollTop, viewHeight: pop.clientHeight });
     });
     return () => cancelAnimationFrame(frame);
@@ -87,17 +111,18 @@
 
 <Popover bind:open align="left">
   <div class="list" bind:this={box}>
-  <div class="mt">{title}</div>
-  {#each files as a, i (i)}
+  <div class="mt" class:wide tabindex="-1">{title}</div>
+  {#each files as a, i (a.key ?? i)}
     <div class="menu-row" data-menu-row onkeydown={(e) => onKey(e, i)} role="presentation">
       <button class="mi" role="menuitem" data-att={i} class:current={i === current} aria-current={i === current ? "true" : undefined} onclick={() => onPick(i)} title={rowTitle}>
-        <span class="fname">{a.name}</span><span class="hint">{hint ? hint(a) : size(a.size)}</span>
+        <span class="fname">{a.name}</span><span class="hint">{hint ? hint(a, i) : size(a.size)}</span>
       </button>
-      {#each actions as act (act.label)}
+      {#each actions.filter((x) => x.shown?.(i) ?? true) as act (act.label)}
         <button class="act" data-act tabindex="-1" onclick={() => act.run(i)} title={act.label} aria-label={`${act.label}: ${a.name}`}><act.icon size={14} /></button>
       {/each}
     </div>
   {/each}
+  {@render status?.()}
   {#if footer}
     <hr />
     {@render footer()}
@@ -109,6 +134,14 @@
   /* No box of its own: the rows stay items of the popover's column. */
   .list {
     display: contents;
+  }
+
+  .wide {
+    width: min(400px, calc(100vw - 32px));
+  }
+
+  .mt:focus {
+    outline: none;
   }
 
   .menu-row {

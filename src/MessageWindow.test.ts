@@ -29,6 +29,7 @@ import { registry } from "./plugin-host/registry.svelte";
 import { extensions } from "./lib/extensions.svelte";
 import { allCommands } from "./plugin-host/host.svelte";
 import { bus } from "./lib/bus";
+import { meetingAnswers } from "./lib/meetingAnswers.svelte";
 
 (globalThis as { CSS?: unknown }).CSS ??= { escape: (s: string) => s };
 
@@ -59,6 +60,21 @@ afterEach(() => {
 });
 
 const people = () => [blankPerson("a@example.org"), blankPerson("b@example.org")].map((p, i) => ({ ...p, id: i + 1, name: i ? "Б" : "А" }));
+
+// Before the palette is tried: it stays open for the windows mounted after it.
+describe("the answer key of the window of one letter (0.9.7)", () => {
+  it("skips the card of a letter kept out of sight while a file is shown", () => {
+    const menu = vi.spyOn(meetingAnswers, "openMenu").mockImplementation(() => {});
+    const press = () => window.dispatchEvent(new KeyboardEvent("keydown", { key: "y", code: "KeyY", bubbles: true, cancelable: true }));
+    document.body.insertAdjacentHTML("beforeend", '<div class="away"><div data-meeting-answers></div></div>');
+    press();
+    expect(menu).not.toHaveBeenCalled();
+    document.body.insertAdjacentHTML("beforeend", "<div data-meeting-answers></div>");
+    press();
+    expect(menu).toHaveBeenCalledTimes(1);
+    menu.mockRestore();
+  });
+});
 
 describe("the window of one letter", () => {
   it("shows the merge dialog and the choice of the second person", async () => {

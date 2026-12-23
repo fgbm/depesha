@@ -10,6 +10,7 @@
   import { watchDrops } from "./lib/drops";
   import { t } from "./lib/i18n.svelte";
   import { shortcuts } from "./lib/shortcuts.svelte";
+  import { bus } from "./lib/bus";
   import { printKey } from "./lib/print";
   import Reader from "./components/Reader.svelte";
   import Dock from "./components/Dock.svelte";
@@ -107,10 +108,12 @@
       "core.labels": () => opened && labels.openPick([opened.row.id]),
       // The card of the sender, and the way back from a merge made in its card (#104).
       "core.sender-card": () => app.openSenderCard(),
+      "core.thread-files": () => bus.emit("reader.thread-files"),
       "core.undo": () => app.actions.undo(),
       // Hangs on the card's answer row: this window has no list row to hang on.
       "core.meeting-answer": () => {
-        const row = document.querySelector("[data-meeting-answers]");
+        // A letter kept out of sight while a file is shown keeps its card in the page.
+        const row = [...document.querySelectorAll("[data-meeting-answers]")].find((el) => !el.closest(".away"));
         if (row) meetingAnswers.openMenu(anchorOf(row.getBoundingClientRect()));
       },
     };

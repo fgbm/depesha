@@ -59,8 +59,8 @@
     /** Hands the file to the calendar of the system. */
     onAdd?: (a: AttachmentInfo) => void;
     onSave?: (a: AttachmentInfo) => void;
-    /** Shows the file itself in place of the letter; absent where the letter has no viewer, as in
-     *  the chain of a conversation, and then the card offers no way into the file's text. */
+    /** Shows the file itself in place of the letter; absent where there is no viewer, as in the
+     *  calendar's grid, and then the card offers no way into the file's text. */
     onOpenAsText?: (a: AttachmentInfo) => void;
   } = $props();
 
