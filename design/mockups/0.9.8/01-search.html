@@ -1,0 +1,106 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<title>Поиск — меню и условия</title>
+<style>:root{--foreground:#222;--muted-foreground:#666}body{font:14px system-ui;margin:16px auto;max-width:760px;padding:0 16px}</style>
+<style>
+ .w{--p:#f6f8fb;--p2:#edf1f6;--i:#141a23;--m:#5a6473;--l:#dce2ea;--s:#d7e3f2;--a:#1c4f8f;color:var(--foreground)}
+ .q{margin:0 0 22px}.q h3{font-size:14px;margin:0 0 8px;font-weight:650}
+ .g{display:grid;grid-template-columns:repeat(auto-fit,minmax(290px,1fr));gap:14px}
+ .v{display:flex;flex-direction:column;gap:6px;min-width:0}
+ .v>label{font-size:13px;display:flex;gap:7px;align-items:baseline;cursor:pointer}
+ .n{font-size:12px;color:var(--muted-foreground);margin:0}
+ .f{background:var(--p2);color:var(--i);border:1px solid var(--l);border-radius:8px;padding:10px;font-size:12.5px;height:318px;box-sizing:border-box;overflow:hidden}
+ .f.s{height:236px}
+ .in{display:flex;align-items:center;flex-wrap:wrap;gap:4px;background:#fff;border:1px solid var(--a);border-radius:7px;padding:5px 8px;min-height:30px;box-sizing:border-box}
+ .in .x{margin-left:auto;color:var(--m)}
+ .mu{color:var(--m)}
+ .in i{display:inline-block;width:1px;height:14px;background:var(--i)}
+ .mn{background:var(--p);border:1px solid var(--l);border-radius:8px;margin-top:4px;padding:4px;box-shadow:0 8px 20px rgb(0 0 0/14%)}
+ .h{font-size:11px;color:var(--m);padding:6px 8px 3px}
+ .r{display:flex;gap:8px;align-items:center;padding:5px 8px;border-radius:5px}
+ .r.on{background:var(--s)}
+ .r .t{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+ .r .d{color:var(--m);font-size:11.5px;white-space:nowrap}
+ .ic{width:16px;text-align:center;color:var(--m);flex:none}
+ .av{width:20px;height:20px;border-radius:50%;background:#7a5ea8;color:#fff;font-size:9px;font-weight:700;display:inline-flex;align-items:center;justify-content:center;flex:none}
+ .av.g2{background:#2d7d6b}
+ .cs{display:flex;flex-wrap:wrap;gap:5px;padding:4px 8px 7px}
+ .c{display:inline-flex;gap:5px;align-items:center;background:#fff;border:1px solid var(--l);border-radius:12px;padding:2px 9px;white-space:nowrap}
+ .c.on{background:var(--s);border-color:var(--a)}
+ .c em{font-style:normal;color:var(--m)}
+ hr{border:0;border-top:1px solid var(--l);margin:4px 2px}
+ .li{background:var(--p);border:1px solid var(--l);border-radius:7px;margin-top:8px}
+ .li .r{border-radius:0;border-bottom:1px solid var(--l);padding:7px 8px}.li .r:last-child{border:0}
+ .fo{display:grid;grid-template-columns:74px 1fr;gap:6px 8px;padding:7px 8px;align-items:center}
+ .fo span:nth-child(odd){color:var(--m)}
+ .fo b{font-weight:400;background:#fff;border:1px solid var(--l);border-radius:5px;padding:3px 7px;min-height:17px}
+ .pr{background:var(--a);color:#fff;border-radius:6px;padding:4px 10px;margin-left:auto}
+ mark{background:#fbe7a8;color:inherit;border-radius:2px}
+ .mono{font-family:var(--font-mono,monospace);font-size:12px}
+</style>
+<div class="w">
+<section class="q"><h3>1. Щёлкнул в пустое поле</h3><div class="g">
+ <div class="v"><label><input type="radio" name="q1" value="1А" checked><span><b>1А.</b> Условия кнопками и недавние <b>(советую)</b></span></label>
+  <div class="f"><div class="in"><i></i><span class="mu">Поиск по почте</span></div>
+   <div class="mn"><div class="h">Искать</div>
+    <div class="cs"><span class="c on">От кого</span><span class="c">Кому</span><span class="c">Когда</span><span class="c">С вложением</span><span class="c">Непрочитанные</span><span class="c">Папка</span><span class="c">Ещё ▾</span></div><hr>
+    <div class="h">Недавние</div>
+    <div class="r"><span class="ic">↺</span><span class="t">договор поставка</span></div>
+    <div class="r"><span class="ic">↺</span><span class="t">от Ирины Петровой, с вложением</span></div>
+    <div class="r"><span class="ic">↺</span><span class="t">счёт, в этом году</span></div></div></div>
+  <p class="n">↓ ведёт в кнопки, ←/→ по ним, ниже недавние. В «Ещё»: тема, размер, метка, ящик, флаг, важное. «Крупные письма» уходят в «Размер».</p></div>
+ <div class="v"><label><input type="radio" name="q1" value="1Б"><span><b>1Б.</b> Форма, как расширенный поиск</span></label>
+  <div class="f"><div class="in"><i></i><span class="mu">Поиск по почте</span></div>
+   <div class="mn"><div class="fo"><span>От кого</span><b></b><span>Кому</span><b></b><span>Слова</span><b></b><span>Когда</span><b>Любое время ▾</b><span>Папка</span><b>Везде ▾</b><span>Признаки</span><span>☐ с вложением ☐ непрочитанные</span></div>
+   <div class="r"><span class="mu">Сбросить</span><span class="pr">Найти</span></div></div></div>
+  <p class="n">Всё видно сразу, но это анкета: недавним места нет, путь длиннее для простого поиска.</p></div>
+</div></section>
+
+<section class="q"><h3>2. Набрал слово «ирина»</h3><div class="g">
+ <div class="v"><label><input type="radio" name="q2" value="2А"><span><b>2А.</b> Только люди и где искать</span></label>
+  <div class="f"><div class="in">ирина<i></i><span class="x">×</span></div>
+   <div class="mn"><div class="r on"><span class="ic">⌕</span><span class="t">Найти «ирина» везде</span><span class="d">Enter</span></div>
+    <div class="r"><span class="ic">⌕</span><span class="t">Найти в папке «Проекты»</span></div><hr><div class="h">Контакты</div>
+    <div class="r"><span class="av">ИП</span><span class="t">Письма от: <mark>Ирина</mark> Петрова</span></div>
+    <div class="r"><span class="av g2">ИС</span><span class="t">Письма от: <mark>Ирина</mark> Соколова</span></div></div>
+   <div class="li"><div class="r"><span class="t mu">Список уже меняется под меню…</span></div></div></div>
+  <p class="n">Письма ищутся в списке на ходу, как сейчас. Меню закрывает верх списка, а открытое письмо пропадает с третьей буквы.</p></div>
+ <div class="v"><label><input type="radio" name="q2" value="2Б" checked><span><b>2Б.</b> Люди и сразу найденные письма <b>(советую)</b></span></label>
+  <div class="f"><div class="in">ирина<i></i><span class="x">×</span></div>
+   <div class="mn"><div class="r on"><span class="ic">⌕</span><span class="t">Найти «ирина» везде</span><span class="d">Enter</span></div>
+    <div class="r"><span class="ic">⌕</span><span class="t">Найти в папке «Проекты»</span></div><hr><div class="h">Контакты</div>
+    <div class="r"><span class="av">ИП</span><span class="t">Письма от: <mark>Ирина</mark> Петрова</span></div><hr><div class="h">Письма</div>
+    <div class="r"><span class="ic">✉</span><span class="t">Договор на поставку</span><span class="d">Ирина П. · сегодня</span></div>
+    <div class="r"><span class="ic">✉</span><span class="t">Смета, вторая версия</span><span class="d">Ирина П. · 12 дек</span></div>
+    <div class="r"><span class="ic">✉</span><span class="t">Встреча с <mark>Ириной</mark></span><span class="d">Олег К. · 3 дек</span></div></div></div>
+  <p class="n">Список и открытое письмо не трогаются, пока не нажат Enter. Нужное письмо часто открывается прямо отсюда.</p></div>
+</div></section>
+
+<section class="q"><h3>3. Где видны выбранные условия</h3><div class="g">
+ <div class="v"><label><input type="radio" name="q3" value="3А" checked><span><b>3А.</b> Кнопками над результатами <b>(советую)</b></span></label>
+  <div class="f s"><div class="in">договор<span class="x">×</span></div>
+   <div class="cs" style="padding:8px 0 0"><span class="c on"><em>От:</em> Ирина Петрова ×</span><span class="c on">С вложением ×</span><span class="c">Когда ▾</span><span class="c">Везде ▾</span><span class="c">Ещё ▾</span></div>
+   <div class="li"><div class="r on"><span class="av">ИП</span><span class="t">Договор на поставку</span><span class="d">📎 сегодня</span></div><div class="r"><span class="av">ИП</span><span class="t">Договор, правки к п. 4</span><span class="d">📎 12 дек</span></div><div class="r"><span class="mu t">2 письма · 1,4 МБ</span><span class="d">Искать на сервере</span></div></div></div>
+  <p class="n">В поле только слова. Условие меняется или снимается одним нажатием. Набранное «от:ирина» и пробел тоже становятся кнопкой.</p></div>
+ <div class="v"><label><input type="radio" name="q3" value="3Б"><span><b>3Б.</b> Внутри поля</span></label>
+  <div class="f s"><div class="in"><span class="c on"><em>От:</em> Ирина П. ×</span><span class="c on">С вложением ×</span>договор<i></i><span class="x">×</span></div>
+   <div class="li"><div class="r on"><span class="av">ИП</span><span class="t">Договор на поставку</span><span class="d">📎 сегодня</span></div><div class="r"><span class="av">ИП</span><span class="t">Договор, правки к п. 4</span><span class="d">📎 12 дек</span></div></div></div>
+  <p class="n">Привычно, Backspace снимает условие. Но поле шириной со список: после двух условий оно растёт в высоту.</p></div>
+ <div class="v"><label><input type="radio" name="q3" value="3В"><span><b>3В.</b> Текстом в поле, как сейчас</span></label>
+  <div class="f s"><div class="in mono" style="flex-wrap:nowrap;overflow:hidden;white-space:nowrap">от:irina@example.com есть:вложение дог</div>
+   <div class="li"><div class="r on"><span class="av">ИП</span><span class="t">Договор на поставку</span><span class="d">📎 сегодня</span></div><div class="r"><span class="av">ИП</span><span class="t">Договор, правки к п. 4</span><span class="d">📎 12 дек</span></div></div></div>
+  <p class="n">Меньше всего работы. Длинный запрос не виден целиком, правится посимвольно.</p></div>
+</div></section>
+<p style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin:0"><button type="button" id="go">Вставить выбор в сообщение</button><span class="n" id="st" role="status">Выбрано: 1А, 2Б, 3А</span></p>
+</div>
+<script>
+(function(){
+ var st=document.getElementById("st");
+ function pick(){return ["q1","q2","q3"].map(function(n){return document.querySelector('input[name="'+n+'"]:checked').value}).join(", ")}
+ function put(){var a=pick(),ok=window.genui&&genui.answer("Поиск, делаем: "+a);st.textContent="Выбрано: "+a+(ok?". Вставлено в сообщение":"")}
+ document.querySelectorAll("input[type=radio]").forEach(function(r){r.addEventListener("change",put)});
+ document.getElementById("go").addEventListener("click",put);
+})();
+</script>
+</html>
